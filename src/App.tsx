@@ -101,9 +101,15 @@ export default function App() {
     <div className="min-h-screen bg-[#FAF6F2] text-[#22181C] flex flex-col lg:flex-row">
       {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 border-r border-[#EAE0D8] bg-white">
-        <div className="flex h-16 items-center px-6 border-b border-[#EFE6DF]">
-          <span className="font-display text-lg font-bold tracking-tight text-[#22181C] whitespace-nowrap">
-            Pinterest Etsy Manager
+        <div className="flex h-16 items-center gap-3 px-5 border-b border-[#EFE6DF]">
+          <img
+            src="/src/assets/images/bloomcraft_app_logo_1796805695103.jpg"
+            alt="BloomCraft Etsy Studio"
+            referrerPolicy="no-referrer"
+            className="h-8 w-8 rounded-lg border border-[#EAE0D8] object-cover shrink-0"
+          />
+          <span className="font-display text-base font-bold tracking-tight text-[#22181C] whitespace-nowrap truncate">
+            BloomCraft Etsy Studio
           </span>
         </div>
 
@@ -145,7 +151,15 @@ export default function App() {
           <div className="fixed inset-0 bg-black/35" onClick={() => setMobileMenuOpen(false)} />
           <aside className="relative z-10 flex h-full w-72 flex-col bg-white border-r border-[#EAE0D8]">
             <div className="flex h-16 items-center justify-between px-5 border-b border-[#EFE6DF]">
-              <span className="font-display text-base font-bold text-[#22181C]">Pinterest Etsy Manager</span>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <img
+                  src="/src/assets/images/bloomcraft_app_logo_1796805695103.jpg"
+                  alt="BloomCraft Etsy Studio"
+                  referrerPolicy="no-referrer"
+                  className="h-7 w-7 rounded-lg border border-[#EAE0D8] object-cover shrink-0"
+                />
+                <span className="font-display text-base font-bold text-[#22181C] truncate">BloomCraft Etsy Studio</span>
+              </div>
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(false)}

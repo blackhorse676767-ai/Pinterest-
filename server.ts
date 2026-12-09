@@ -556,7 +556,7 @@ async function startServer() {
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Privacy Policy — Pinterest Etsy AI Manager</title>
+    <title>Privacy Policy — BloomCraft Etsy Studio</title>
     <style>
       body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #FAF6F2; color: #22181C; margin: 0; padding: 40px 20px; line-height: 1.65; }
       main { max-width: 720px; margin: 0 auto; background: #FFFFFF; border: 1px solid #EAE0D8; border-radius: 16px; padding: 36px; }
@@ -568,9 +568,9 @@ async function startServer() {
   </head>
   <body>
     <main>
-      <h1>Privacy Policy — Pinterest Etsy AI Manager</h1>
+      <h1>Privacy Policy — BloomCraft Etsy Studio</h1>
       <p><strong>Effective Date:</strong> December 8, 2026</p>
-      <p>Pinterest Etsy AI Manager ("the Application") helps Etsy digital PDF creators design, review, and publish Pinterest pins for their own Etsy listings using the official Pinterest API v5.</p>
+      <p>BloomCraft Etsy Studio ("the Application") helps Etsy digital PDF creators design, review, and publish pins for their own Etsy listings using the official Pinterest API v5.</p>
       <h2>1. Information We Access</h2>
       <ul>
         <li><strong>Pinterest Account &amp; Boards:</strong> When you authorize the Application via Pinterest OAuth 2.0, we access your Pinterest username, profile image, and board list so you can choose which board receives your pins.</li>
@@ -586,6 +586,27 @@ async function startServer() {
     </main>
   </body>
 </html>`);
+  });
+
+  app.get('/logo.png', async (req, res) => {
+    try {
+      const candidates = [
+        path.resolve(process.cwd(), 'src/assets/images/bloomcraft_app_logo_1796805695103.jpg'),
+        path.resolve(process.cwd(), 'dist/src/assets/images/bloomcraft_app_logo_1796805695103.jpg'),
+      ];
+      const logoFile = candidates.find((p) => fs.existsSync(p));
+      if (!logoFile) {
+        res.status(404).json({ error: 'App logo not found.' });
+        return;
+      }
+      const pngBuffer = await sharp(logoFile).resize(512, 512, { fit: 'cover' }).png().toBuffer();
+      if (req.query.download === '1') {
+        res.setHeader('Content-Disposition', 'attachment; filename="bloomcraft-app-logo.png"');
+      }
+      res.type('image/png').send(pngBuffer);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to serve app logo.' });
+    }
   });
 
   // Mount Vite middleware in development or serve production build

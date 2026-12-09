@@ -13,7 +13,11 @@ import type {
   PublishingMode,
 } from '../src/types.ts';
 
-export const DATA_DIR = path.resolve(process.env.DATA_DIR?.trim() || path.join(process.cwd(), 'data'));
+export const DATA_DIR = path.resolve(
+  process.env.DATA_DIR?.trim() ||
+    process.env.RAILWAY_VOLUME_MOUNT_PATH?.trim() ||
+    path.join(process.cwd(), 'data')
+);
 export const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 export const PINS_DIR = path.join(DATA_DIR, 'pins');
 const DB_PATH = path.join(DATA_DIR, 'app.db');

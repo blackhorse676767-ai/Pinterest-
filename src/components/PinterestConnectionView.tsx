@@ -285,10 +285,31 @@ export function PinterestConnectionView({ status, onRefresh }: PinterestConnecti
             <li>
               Set <span className="font-mono text-[11px]">PINTEREST_CLIENT_ID</span> and{' '}
               <span className="font-mono text-[11px]">PINTEREST_CLIENT_SECRET</span> in AI Studio{' '}
-              <strong>Settings &gt; Secrets</strong>. (Optional: set{' '}
-              <span className="font-mono text-[11px]">PINTEREST_API_BASE=https://api-sandbox.pinterest.com</span> when testing with a Pinterest Sandbox app.)
+              <strong>Settings &gt; Secrets</strong> (or Railway Variables).
             </li>
           </ol>
+
+          <div className="border-t border-[#EFE6DF] pt-4 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <img
+                src="/src/assets/images/bloomcraft_app_logo_1796805695103.jpg"
+                alt="BloomCraft App Logo"
+                referrerPolicy="no-referrer"
+                className="h-10 w-10 rounded-lg border border-[#EAE0D8] object-cover shrink-0"
+              />
+              <div>
+                <div className="text-xs font-semibold text-[#22181C]">App Logo (512×512 PNG)</div>
+                <div className="text-[11px] text-[#6B5860]">Ready for Pinterest App setup</div>
+              </div>
+            </div>
+            <a
+              href="/logo.png?download=1"
+              download="bloomcraft-app-logo.png"
+              className="rounded-lg border border-[#DFD2C8] bg-[#FAF6F2] px-3 py-1.5 text-xs font-semibold text-[#22181C] hover:bg-[#F2EAE2] whitespace-nowrap shrink-0"
+            >
+              Download PNG
+            </a>
+          </div>
         </aside>
       </div>
     </div>
