@@ -1,0 +1,6 @@
+{
+  "name": "Pinterest Etsy AI Manager",
+  "description": "Manage Etsy digital PDF product libraries, generate 1000x1500 Pinterest pins with Gemini AI, automate fair product rotation, and publish directly via the Pinterest API.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

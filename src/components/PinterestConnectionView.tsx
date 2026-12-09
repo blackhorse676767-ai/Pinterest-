@@ -1,0 +1,296 @@
+import { useEffect, useState } from 'react';
+import { Check, CheckCircle2, Copy, ExternalLink, Link2, RefreshCw, Unlink } from 'lucide-react';
+import { api } from '../api';
+import type { PinterestStatus } from '../types';
+
+interface PinterestConnectionViewProps {
+  status: PinterestStatus | null;
+  onRefresh: (includeBoards?: boolean) => Promise<void>;
+}
+
+export function PinterestConnectionView({ status, onRefresh }: PinterestConnectionViewProps) {
+  const [connecting, setConnecting] = useState(false);
+  const [loadingBoards, setLoadingBoards] = useState(false);
+  const [savingBoard, setSavingBoard] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [selectedBoardId, setSelectedBoardId] = useState(status?.selectedBoardId ?? '');
+  const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
+
+  useEffect(() => {
+    if (status?.selectedBoardId) {
+      setSelectedBoardId(status.selectedBoardId);
+    }
+  }, [status?.selectedBoardId]);
+
+  useEffect(() => {
+    const handleMessage = async (event: MessageEvent) => {
+      const origin = event.origin;
+      if (!origin.endsWith('.run.app') && !origin.includes('localhost')) {
+        return;
+      }
+      if (event.data?.type === 'PINTEREST_OAUTH_SUCCESS') {
+        setConnecting(false);
+        setFeedback({ type: 'success', message: 'Pinterest account connected successfully.' });
+        await onRefresh(true);
+      } else if (event.data?.type === 'PINTEREST_OAUTH_ERROR') {
+        setConnecting(false);
+        setFeedback({ type: 'error', message: event.data.error || 'Pinterest authorization failed.' });
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, [onRefresh]);
+
+  const handleConnect = async () => {
+    setConnecting(true);
+    setFeedback(null);
+    try {
+      const { url } = await api.getPinterestAuthUrl();
+      const popup = window.open(url, 'pinterest_oauth_popup', 'width=620,height=720');
+      if (!popup) {
+        setConnecting(false);
+        setFeedback({
+          type: 'error',
+          message: 'Popup window was blocked by your browser. Please allow popups for this site and click Connect again.',
+        });
+      }
+    } catch (err) {
+      setConnecting(false);
+      setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Unable to start Pinterest OAuth.' });
+    }
+  };
+
+  const handleReloadBoards = async () => {
+    setLoadingBoards(true);
+    setFeedback(null);
+    try {
+      await onRefresh(true);
+      setFeedback({ type: 'success', message: 'Boards refreshed from Pinterest API v5.' });
+    } catch (err) {
+      setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Could not fetch boards.' });
+    } finally {
+      setLoadingBoards(false);
+    }
+  };
+
+  const handleSaveBoard = async () => {
+    const board = status?.boards.find((b) => b.id === selectedBoardId);
+    if (!board) return;
+    setSavingBoard(true);
+    setFeedback(null);
+    try {
+      await api.selectPinterestBoard(board.id, board.name);
+      await onRefresh(true);
+      setFeedback({ type: 'success', message: `Default board set to "${board.name}".` });
+    } catch (err) {
+      setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Could not save board.' });
+    } finally {
+      setSavingBoard(false);
+    }
+  };
+
+  const handleDisconnect = async () => {
+    await api.disconnectPinterest();
+    setSelectedBoardId('');
+    setFeedback({ type: 'success', message: 'Pinterest account disconnected.' });
+    await onRefresh(false);
+  };
+
+  const handleCopyCallback = async () => {
+    if (!status?.callbackUrl) return;
+    await navigator.clipboard.writeText(status.callbackUrl);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
+        {/* Account & Board Controls */}
+        <section className="lg:col-span-7 rounded-xl border border-[#EAE0D8] bg-white p-6 space-y-6">
+          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#EFE6DF] pb-4">
+            <div>
+              <h2 className="font-display text-xl font-semibold text-[#22181C]">Pinterest OAuth & Board Selection</h2>
+              <p className="mt-1 text-sm text-[#6B5860]">
+                Authorize your Pinterest Business or Creator account to publish approved 1000×1500 image pins directly via Pinterest API v5.
+              </p>
+            </div>
+          </div>
+
+          {feedback && (
+            <div
+              className={`rounded-xl border px-4 py-3 text-xs font-medium ${
+                feedback.type === 'error'
+                  ? 'border-[#F5C2D1] bg-[#FDF2F5] text-[#9D174D]'
+                  : 'border-[#BBF7D0] bg-[#F0FDF4] text-[#15803D]'
+              }`}
+            >
+              {feedback.message}
+            </div>
+          )}
+
+          {status?.lastError && (
+            <div className="rounded-xl border border-[#F5C2D1] bg-[#FDF2F5] px-4 py-3 text-xs text-[#9D174D]">
+              Last API notice: {status.lastError}
+            </div>
+          )}
+
+          {/* Account Card */}
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#EAE0D8] bg-[#FAF6F2] p-4">
+            <div className="flex items-center gap-3.5">
+              {status?.profileImage ? (
+                <img
+                  src={status.profileImage}
+                  alt={status.username || 'Pinterest profile'}
+                  referrerPolicy="no-referrer"
+                  className="h-12 w-12 rounded-full border border-[#EAE0D8] object-cover"
+                />
+              ) : (
+                <div className="flex h-12 w-12 items-center justify-center rounded-full border border-[#EAE0D8] bg-white text-[#C83E6B]">
+                  <Link2 className="h-5 w-5" />
+                </div>
+              )}
+
+              <div>
+                <div className="flex items-center gap-2 text-sm font-semibold text-[#22181C]">
+                  {status?.connected ? (
+                    <>
+                      <CheckCircle2 className="h-4 w-4 text-[#15803D]" />
+                      <span>Connected{status.username ? ` as @${status.username}` : ''}</span>
+                    </>
+                  ) : (
+                    <span>Pinterest Not Connected</span>
+                  )}
+                </div>
+                <p className="text-xs text-[#6B5860]">
+                  {status?.connected
+                    ? `API Endpoint: ${status.apiBase}`
+                    : status?.configured
+                    ? 'OAuth credentials detected. Click Connect to authorize.'
+                    : 'Add PINTEREST_CLIENT_ID and PINTEREST_CLIENT_SECRET in AI Studio Secrets.'}
+                </p>
+              </div>
+            </div>
+
+            {status?.connected ? (
+              <button
+                type="button"
+                onClick={handleDisconnect}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#DFD2C8] bg-white px-3.5 py-2 text-xs font-semibold text-[#6B5860] hover:text-[#B91C1C]"
+              >
+                <Unlink className="h-3.5 w-3.5" />
+                Disconnect
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={connecting || !status?.configured}
+                onClick={handleConnect}
+                className="inline-flex items-center gap-2 rounded-lg bg-[#C83E6B] px-4 py-2 text-xs font-semibold text-white hover:bg-[#B0305B] disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                <Link2 className="h-3.5 w-3.5" />
+                {connecting ? 'Waiting for Pinterest...' : 'Connect Pinterest'}
+              </button>
+            )}
+          </div>
+
+          {/* Board Picker */}
+          {status?.connected && (
+            <div className="space-y-3 border-t border-[#EFE6DF] pt-5">
+              <div className="flex items-center justify-between">
+                <label className="block text-xs font-semibold text-[#22181C]">Default Destination Pinterest Board</label>
+                <button
+                  type="button"
+                  onClick={handleReloadBoards}
+                  disabled={loadingBoards}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#C83E6B] hover:underline"
+                >
+                  <RefreshCw className={`h-3 w-3 ${loadingBoards ? 'animate-spin' : ''}`} />
+                  Refresh Boards
+                </button>
+              </div>
+
+              {status.boards.length === 0 ? (
+                <div className="rounded-lg border border-[#EAE0D8] bg-[#FAF6F2] p-4 text-xs text-[#6B5860]">
+                  No boards found yet. Click Refresh Boards or create a board in your Pinterest account first.
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-3">
+                  <select
+                    value={selectedBoardId}
+                    onChange={(e) => setSelectedBoardId(e.target.value)}
+                    className="flex-1 min-w-[220px] rounded-lg border border-[#DFD2C8] bg-white px-3.5 py-2 text-sm text-[#22181C] focus:border-[#C83E6B] focus:outline-none"
+                  >
+                    <option value="">Select a Pinterest board...</option>
+                    {status.boards.map((board) => (
+                      <option key={board.id} value={board.id}>
+                        {board.name} ({board.privacy} · {board.pinCount} pins)
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!selectedBoardId || savingBoard}
+                    onClick={handleSaveBoard}
+                    className="rounded-lg bg-[#C83E6B] px-4 py-2 text-xs font-semibold text-white hover:bg-[#B0305B] disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    {savingBoard ? 'Saving...' : 'Set Default Board'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+
+        {/* Connection Setup Guide */}
+        <aside className="lg:col-span-5 rounded-xl border border-[#EAE0D8] bg-white p-6 space-y-4">
+          <h3 className="font-display text-lg font-semibold text-[#22181C]">Pinterest Developer App Setup</h3>
+          <p className="text-xs leading-relaxed text-[#6B5860]">
+            Tokens and secrets are stored exclusively on the server. To enable live Pinterest API publishing:
+          </p>
+
+          <ol className="space-y-3 text-xs text-[#47383D] list-decimal pl-4">
+            <li>
+              Create an app in the{' '}
+              <a
+                href="https://developers.pinterest.com/apps/"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 font-semibold text-[#C83E6B] hover:underline"
+              >
+                Pinterest Developer Portal <ExternalLink className="h-3 w-3" />
+              </a>
+              .
+            </li>
+            <li>
+              Add this exact OAuth Redirect URI to your Pinterest app settings:
+              <div className="mt-1.5 flex items-center gap-2 rounded-lg border border-[#EAE0D8] bg-[#FAF6F2] p-2">
+                <code className="flex-1 truncate font-mono text-[11px] text-[#22181C]">
+                  {status?.callbackUrl || 'Loading callback URL...'}
+                </code>
+                <button
+                  type="button"
+                  onClick={handleCopyCallback}
+                  className="inline-flex items-center gap-1 rounded border border-[#DFD2C8] bg-white px-2 py-1 text-[11px] font-semibold text-[#22181C] hover:bg-[#F5EDE6] shrink-0"
+                >
+                  {copied ? <Check className="h-3 w-3 text-[#15803D]" /> : <Copy className="h-3 w-3" />}
+                  {copied ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+            </li>
+            <li>
+              Enable OAuth scopes: <span className="font-mono text-[11px]">boards:read, boards:write, pins:read, pins:write, user_accounts:read</span>.
+            </li>
+            <li>
+              Set <span className="font-mono text-[11px]">PINTEREST_CLIENT_ID</span> and{' '}
+              <span className="font-mono text-[11px]">PINTEREST_CLIENT_SECRET</span> in AI Studio{' '}
+              <strong>Settings &gt; Secrets</strong>. (Optional: set{' '}
+              <span className="font-mono text-[11px]">PINTEREST_API_BASE=https://api-sandbox.pinterest.com</span> when testing with a Pinterest Sandbox app.)
+            </li>
+          </ol>
+        </aside>
+      </div>
+    </div>
+  );
+}

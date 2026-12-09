@@ -1,0 +1,435 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type { GeneratedPin, PinterestBoard, PinterestStatus } from '../src/types.ts';
+import { addHistoryEntry, db, PINS_DIR } from './db.ts';
+
+const PINTEREST_SCOPES = 'boards:read,boards:write,pins:read,pins:write,user_accounts:read';
+
+export function getPinterestApiBase(): string {
+  const configured = process.env.PINTEREST_API_BASE?.trim();
+  if (configured && configured.startsWith('https://')) {
+    return configured.replace(/\/+$/, '');
+  }
+  return 'https://api.pinterest.com';
+}
+
+export function getAppBaseUrl(): string {
+  const envUrl = process.env.APP_URL?.trim();
+  if (envUrl && envUrl !== 'MY_APP_URL' && (envUrl.startsWith('https://') || envUrl.startsWith('http://'))) {
+    return envUrl.replace(/\/+$/, '');
+  }
+  const railwayDomain = process.env.RAILWAY_PUBLIC_DOMAIN?.trim();
+  if (railwayDomain) {
+    return `https://${railwayDomain.replace(/\/+$/, '')}`;
+  }
+  return 'http://localhost:3000';
+}
+
+export function getPinterestCallbackUrl(): string {
+  return `${getAppBaseUrl()}/api/pinterest/callback`;
+}
+
+export function isPinterestConfigured(): boolean {
+  const clientId = process.env.PINTEREST_CLIENT_ID?.trim();
+  const clientSecret = process.env.PINTEREST_CLIENT_SECRET?.trim();
+  return Boolean(clientId && clientSecret);
+}
+
+interface PinterestAuthRow {
+  access_token: string | null;
+  refresh_token: string | null;
+  expires_at: string | null;
+  token_type: string | null;
+  scope: string | null;
+  username: string | null;
+  account_type: string | null;
+  profile_image: string | null;
+  selected_board_id: string | null;
+  selected_board_name: string | null;
+  last_error: string | null;
+  updated_at: string | null;
+}
+
+function getAuthRow(): PinterestAuthRow {
+  return db.prepare(`SELECT * FROM pinterest_auth WHERE id = 1`).get() as PinterestAuthRow;
+}
+
+export function createPinterestAuthUrl(): string {
+  const clientId = process.env.PINTEREST_CLIENT_ID?.trim();
+  const clientSecret = process.env.PINTEREST_CLIENT_SECRET?.trim();
+  if (!clientId || !clientSecret) {
+    throw new Error('PINTEREST_CLIENT_ID and PINTEREST_CLIENT_SECRET must be set in environment secrets before connecting.');
+  }
+
+  const redirectUri = getPinterestCallbackUrl();
+  const state = crypto.randomBytes(24).toString('hex');
+
+  // Clean up expired OAuth states older than 15 minutes
+  db.prepare(`DELETE FROM oauth_states WHERE datetime(created_at) < datetime('now', '-15 minutes')`).run();
+  db.prepare(`INSERT INTO oauth_states (state, redirect_uri) VALUES (?, ?)`).run(state, redirectUri);
+
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    response_type: 'code',
+    scope: PINTEREST_SCOPES,
+    state,
+  });
+
+  return `https://www.pinterest.com/oauth/?${params.toString()}`;
+}
+
+export async function exchangePinterestCode(code: string, state: string): Promise<{ username: string | null }> {
+  const stateRow = db
+    .prepare(`SELECT state, redirect_uri FROM oauth_states WHERE state = ? AND datetime(created_at) >= datetime('now', '-15 minutes')`)
+    .get(state) as { state: string; redirect_uri: string } | undefined;
+
+  if (!stateRow) {
+    throw new Error('Invalid or expired OAuth state parameter.');
+  }
+
+  db.prepare(`DELETE FROM oauth_states WHERE state = ?`).run(state);
+
+  const clientId = process.env.PINTEREST_CLIENT_ID?.trim();
+  const clientSecret = process.env.PINTEREST_CLIENT_SECRET?.trim();
+  if (!clientId || !clientSecret) {
+    throw new Error('Pinterest OAuth credentials are not configured on the server.');
+  }
+
+  const apiBase = getPinterestApiBase();
+  const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
+
+  const body = new URLSearchParams({
+    grant_type: 'authorization_code',
+    code,
+    redirect_uri: stateRow.redirect_uri,
+  });
+
+  const tokenRes = await fetch(`${apiBase}/v5/oauth/token`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Basic ${basicAuth}`,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: body.toString(),
+  });
+
+  const tokenData = (await tokenRes.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!tokenRes.ok || !tokenData.access_token) {
+    const errMsg = String(tokenData.message || tokenData.error_description || tokenData.error || `HTTP ${tokenRes.status}`);
+    db.prepare(`UPDATE pinterest_auth SET last_error = ?, updated_at = datetime('now') WHERE id = 1`).run(errMsg);
+    throw new Error(`Pinterest token exchange failed: ${errMsg}`);
+  }
+
+  const accessToken = String(tokenData.access_token);
+  const refreshToken = tokenData.refresh_token ? String(tokenData.refresh_token) : null;
+  const expiresIn = Number(tokenData.expires_in ?? 2592000);
+  const expiresAt = new Date(Date.now() + expiresIn * 1000).toISOString();
+  const tokenType = tokenData.token_type ? String(tokenData.token_type) : 'bearer';
+  const scope = tokenData.scope ? String(tokenData.scope) : PINTEREST_SCOPES;
+
+  // Fetch Pinterest User Account Profile
+  let username: string | null = null;
+  let accountType: string | null = null;
+  let profileImage: string | null = null;
+
+  const userRes = await fetch(`${apiBase}/v5/user_account`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (userRes.ok) {
+    const userJson = (await userRes.json()) as Record<string, unknown>;
+    username = userJson.username ? String(userJson.username) : null;
+    accountType = userJson.account_type ? String(userJson.account_type) : null;
+    profileImage = userJson.profile_image ? String(userJson.profile_image) : null;
+  }
+
+  db.prepare(
+    `UPDATE pinterest_auth
+     SET access_token = ?,
+         refresh_token = ?,
+         expires_at = ?,
+         token_type = ?,
+         scope = ?,
+         username = ?,
+         account_type = ?,
+         profile_image = ?,
+         last_error = NULL,
+         updated_at = datetime('now')
+     WHERE id = 1`
+  ).run(accessToken, refreshToken, expiresAt, tokenType, scope, username, accountType, profileImage);
+
+  return { username };
+}
+
+async function getValidAccessToken(): Promise<string> {
+  const row = getAuthRow();
+  if (!row.access_token) {
+    throw new Error('Pinterest account is not connected.');
+  }
+
+  const expiresAtMs = row.expires_at ? Date.parse(row.expires_at) : 0;
+  const needsRefresh = expiresAtMs > 0 && expiresAtMs - Date.now() < 5 * 60 * 1000;
+
+  if (!needsRefresh) {
+    return row.access_token;
+  }
+
+  if (!row.refresh_token) {
+    throw new Error('Pinterest access token expired and no refresh token is stored. Please reconnect Pinterest.');
+  }
+
+  const clientId = process.env.PINTEREST_CLIENT_ID?.trim();
+  const clientSecret = process.env.PINTEREST_CLIENT_SECRET?.trim();
+  if (!clientId || !clientSecret) {
+    throw new Error('Pinterest OAuth credentials are missing on the server.');
+  }
+
+  const apiBase = getPinterestApiBase();
+  const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
+  const body = new URLSearchParams({
+    grant_type: 'refresh_token',
+    refresh_token: row.refresh_token,
+  });
+
+  const refreshRes = await fetch(`${apiBase}/v5/oauth/token`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Basic ${basicAuth}`,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: body.toString(),
+  });
+
+  const refreshData = (await refreshRes.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!refreshRes.ok || !refreshData.access_token) {
+    const errMsg = String(refreshData.message || refreshData.error_description || `HTTP ${refreshRes.status}`);
+    db.prepare(`UPDATE pinterest_auth SET last_error = ?, updated_at = datetime('now') WHERE id = 1`).run(errMsg);
+    throw new Error(`Pinterest token refresh failed: ${errMsg}`);
+  }
+
+  const newAccessToken = String(refreshData.access_token);
+  const newRefreshToken = refreshData.refresh_token ? String(refreshData.refresh_token) : row.refresh_token;
+  const expiresIn = Number(refreshData.expires_in ?? 2592000);
+  const expiresAt = new Date(Date.now() + expiresIn * 1000).toISOString();
+
+  db.prepare(
+    `UPDATE pinterest_auth
+     SET access_token = ?,
+         refresh_token = ?,
+         expires_at = ?,
+         last_error = NULL,
+         updated_at = datetime('now')
+     WHERE id = 1`
+  ).run(newAccessToken, newRefreshToken, expiresAt);
+
+  return newAccessToken;
+}
+
+export async function fetchPinterestBoards(): Promise<PinterestBoard[]> {
+  const row = getAuthRow();
+  if (!row.access_token) {
+    return [];
+  }
+
+  const token = await getValidAccessToken();
+  const apiBase = getPinterestApiBase();
+
+  const res = await fetch(`${apiBase}/v5/boards?page_size=50`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!res.ok) {
+    const errMsg = String(data.message || `Failed to load Pinterest boards (HTTP ${res.status})`);
+    db.prepare(`UPDATE pinterest_auth SET last_error = ?, updated_at = datetime('now') WHERE id = 1`).run(errMsg);
+    throw new Error(errMsg);
+  }
+
+  const items = Array.isArray(data.items) ? (data.items as Record<string, unknown>[]) : [];
+  return items.map((b) => ({
+    id: String(b.id),
+    name: String(b.name || 'Untitled Board'),
+    description: b.description ? String(b.description) : '',
+    privacy: b.privacy ? String(b.privacy) : 'PUBLIC',
+    pinCount: Number(b.pin_count ?? 0),
+  }));
+}
+
+export async function getPinterestStatus(includeBoards = false): Promise<PinterestStatus> {
+  const row = getAuthRow();
+  const connected = Boolean(row.access_token);
+  let boards: PinterestBoard[] = [];
+  let lastError = row.last_error;
+
+  if (connected && includeBoards) {
+    try {
+      boards = await fetchPinterestBoards();
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : 'Unable to fetch Pinterest boards.';
+    }
+  }
+
+  return {
+    configured: isPinterestConfigured(),
+    connected,
+    username: row.username,
+    accountType: row.account_type,
+    profileImage: row.profile_image,
+    selectedBoardId: row.selected_board_id,
+    selectedBoardName: row.selected_board_name,
+    tokenExpiresAt: row.expires_at,
+    apiBase: getPinterestApiBase(),
+    callbackUrl: getPinterestCallbackUrl(),
+    boards,
+    lastError,
+  };
+}
+
+export function selectDefaultPinterestBoard(boardId: string, boardName: string): void {
+  db.prepare(
+    `UPDATE pinterest_auth
+     SET selected_board_id = ?, selected_board_name = ?, updated_at = datetime('now')
+     WHERE id = 1`
+  ).run(boardId, boardName);
+}
+
+export function disconnectPinterest(): void {
+  db.prepare(
+    `UPDATE pinterest_auth
+     SET access_token = NULL,
+         refresh_token = NULL,
+         expires_at = NULL,
+         token_type = NULL,
+         scope = NULL,
+         username = NULL,
+         account_type = NULL,
+         profile_image = NULL,
+         selected_board_id = NULL,
+         selected_board_name = NULL,
+         last_error = NULL,
+         updated_at = datetime('now')
+     WHERE id = 1`
+  ).run();
+}
+
+export async function publishPinToPinterest(
+  pin: GeneratedPin,
+  overrideBoardId?: string | null,
+  overrideBoardName?: string | null
+): Promise<{ success: boolean; pinterestPinId?: string; pinterestUrl?: string; error?: string }> {
+  const auth = getAuthRow();
+  const targetBoardId = overrideBoardId || pin.boardId || auth.selected_board_id;
+  const targetBoardName = overrideBoardName || pin.boardName || auth.selected_board_name || 'Selected Board';
+
+  if (!auth.access_token) {
+    const err = 'Pinterest is not connected. Connect your Pinterest account before publishing.';
+    db.prepare(`UPDATE pins SET publish_error = ? WHERE id = ?`).run(err, pin.id);
+    return { success: false, error: err };
+  }
+
+  if (!targetBoardId) {
+    const err = 'No Pinterest board selected. Choose a destination board in Pinterest Settings or on the pin.';
+    db.prepare(`UPDATE pins SET publish_error = ? WHERE id = ?`).run(err, pin.id);
+    return { success: false, error: err };
+  }
+
+  try {
+    const filename = path.basename(pin.imagePath);
+    const resolvedPath = path.resolve(PINS_DIR, filename);
+    if (!resolvedPath.startsWith(PINS_DIR + path.sep) || !fs.existsSync(resolvedPath)) {
+      throw new Error('Pin image file was not found on the server.');
+    }
+
+    const pngBuffer = fs.readFileSync(resolvedPath);
+    const base64Data = pngBuffer.toString('base64');
+
+    const token = await getValidAccessToken();
+    const apiBase = getPinterestApiBase();
+
+    const fullDescription = [pin.seoDescription.trim(), pin.hashtags.join(' ').trim()].filter(Boolean).join('\n\n').slice(0, 800);
+
+    const payload = {
+      board_id: targetBoardId,
+      title: pin.seoTitle.slice(0, 100),
+      description: fullDescription,
+      link: pin.etsyUrl,
+      alt_text: `${pin.productName} - ${pin.headlineOverlay}`.slice(0, 500),
+      media_source: {
+        source_type: 'image_base64',
+        content_type: 'image/png',
+        data: base64Data,
+      },
+    };
+
+    const res = await fetch(`${apiBase}/v5/pins`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    });
+
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok || !data.id) {
+      const apiErr = String(data.message || data.error || `Pinterest API rejected publish (HTTP ${res.status})`);
+      db.prepare(
+        `UPDATE pins SET status = 'failed', publish_error = ?, board_id = ?, board_name = ? WHERE id = ?`
+      ).run(apiErr, targetBoardId, targetBoardName, pin.id);
+
+      addHistoryEntry({
+        pinId: pin.id,
+        productId: pin.productId,
+        productName: pin.productName,
+        designConcept: pin.conceptName,
+        seoTitle: pin.seoTitle,
+        eventType: 'publish_failed',
+        details: apiErr,
+      });
+
+      return { success: false, error: apiErr };
+    }
+
+    const pinterestPinId = String(data.id);
+    const pinterestUrl = `https://www.pinterest.com/pin/${pinterestPinId}/`;
+
+    db.prepare(
+      `UPDATE pins
+       SET status = 'published',
+           board_id = ?,
+           board_name = ?,
+           pinterest_pin_id = ?,
+           pinterest_url = ?,
+           publish_error = NULL,
+           published_at = datetime('now')
+       WHERE id = ?`
+    ).run(targetBoardId, targetBoardName, pinterestPinId, pinterestUrl, pin.id);
+
+    addHistoryEntry({
+      pinId: pin.id,
+      productId: pin.productId,
+      productName: pin.productName,
+      designConcept: pin.conceptName,
+      seoTitle: pin.seoTitle,
+      eventType: 'published',
+      details: `Published to board "${targetBoardName}" via Pinterest API v5`,
+      pinterestUrl,
+    });
+
+    return { success: true, pinterestPinId, pinterestUrl };
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'Unexpected Pinterest publishing error.';
+    db.prepare(`UPDATE pins SET status = 'failed', publish_error = ? WHERE id = ?`).run(errMsg, pin.id);
+    addHistoryEntry({
+      pinId: pin.id,
+      productId: pin.productId,
+      productName: pin.productName,
+      designConcept: pin.conceptName,
+      seoTitle: pin.seoTitle,
+      eventType: 'publish_failed',
+      details: errMsg,
+    });
+    return { success: false, error: errMsg };
+  }
+}

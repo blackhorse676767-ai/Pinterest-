@@ -1,0 +1,118 @@
+export interface EtsyProduct {
+  id: number;
+  name: string;
+  etsyUrl: string;
+  description: string;
+  images: string[];
+  targetAudience: string;
+  keywords: string[];
+  isActive: boolean;
+  promotionCount: number;
+  lastPromotedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type PinStatus = 'pending_approval' | 'approved' | 'published' | 'rejected' | 'failed';
+export type ImageSourceMode = 'gemini_ai' | 'editorial_composite';
+
+export interface GeneratedPin {
+  id: number;
+  productId: number;
+  productName: string;
+  etsyUrl: string;
+  conceptIndex: number;
+  conceptName: string;
+  conceptAngle: string;
+  visualPrompt: string;
+  headlineOverlay: string;
+  subheadlineOverlay: string;
+  seoTitle: string;
+  seoDescription: string;
+  keywords: string[];
+  hashtags: string[];
+  imagePath: string;
+  imageMode: ImageSourceMode;
+  status: PinStatus;
+  boardId: string | null;
+  boardName: string | null;
+  pinterestPinId: string | null;
+  pinterestUrl: string | null;
+  publishError: string | null;
+  generationBatchId: string;
+  sellingPoints: string[];
+  createdAt: string;
+  publishedAt: string | null;
+}
+
+export interface PinterestBoard {
+  id: string;
+  name: string;
+  description: string;
+  privacy: string;
+  pinCount: number;
+}
+
+export interface PinterestStatus {
+  configured: boolean;
+  connected: boolean;
+  username: string | null;
+  accountType: string | null;
+  profileImage: string | null;
+  selectedBoardId: string | null;
+  selectedBoardName: string | null;
+  tokenExpiresAt: string | null;
+  apiBase: string;
+  callbackUrl: string;
+  boards: PinterestBoard[];
+  lastError: string | null;
+}
+
+export type PublishingMode = 'manual' | 'auto';
+
+export interface AutomationSettings {
+  enabled: boolean;
+  pinsPerDay: 2 | 3;
+  runTimeUtc: string; // HH:mm in 24h format
+  timezoneLabel: string;
+  publishingMode: PublishingMode;
+  autoPublishConfirmed: boolean;
+  preferredImageMode: ImageSourceMode;
+  lastRunAt: string | null;
+  lastRunDate: string | null;
+  lastRunSummary: string | null;
+  nextScheduledAt: string | null;
+}
+
+export interface HistoryEntry {
+  id: number;
+  pinId: number | null;
+  productId: number | null;
+  productName: string;
+  designConcept: string;
+  seoTitle: string;
+  eventType: 'generated' | 'approved' | 'rejected' | 'published' | 'publish_failed' | 'scheduler_run';
+  details: string;
+  pinterestUrl: string | null;
+  createdAt: string;
+}
+
+export interface DashboardSummary {
+  totalProducts: number;
+  activeProducts: number;
+  totalPinsCreated: number;
+  pinsPublished: number;
+  pinsAwaitingApproval: number;
+  productsPromoted: number;
+  nextScheduledPromotion: {
+    nextRunAt: string | null;
+    enabled: boolean;
+    pinsPerDay: number;
+    publishingMode: PublishingMode;
+    nextProduct: EtsyProduct | null;
+  };
+  rotationQueue: EtsyProduct[];
+  recentActivity: HistoryEntry[];
+  pinterestConnected: boolean;
+  selectedBoardName: string | null;
+}

@@ -1,0 +1,142 @@
+import type {
+  AutomationSettings,
+  DashboardSummary,
+  EtsyProduct,
+  GeneratedPin,
+  HistoryEntry,
+  ImageSourceMode,
+  PinStatus,
+  PinterestBoard,
+  PinterestStatus,
+} from './types';
+
+async function apiRequest<T>(url: string, options?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    headers: {
+      'Content-Type': 'application/json',
+      ...(options?.headers || {}),
+    },
+    ...options,
+  });
+
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed with status ${res.status}`);
+  }
+  return data;
+}
+
+export const api = {
+  getDashboard: () => apiRequest<DashboardSummary>('/api/dashboard'),
+
+  getProducts: () => apiRequest<{ products: EtsyProduct[]; rotationQueue: EtsyProduct[] }>('/api/products'),
+
+  createProduct: (payload: {
+    name: string;
+    etsyUrl: string;
+    description: string;
+    images: string[];
+    targetAudience: string;
+    keywords: string[];
+    isActive: boolean;
+  }) => apiRequest<{ product: EtsyProduct }>('/api/products', { method: 'POST', body: JSON.stringify(payload) }),
+
+  updateProduct: (
+    id: number,
+    payload: Partial<{
+      name: string;
+      etsyUrl: string;
+      description: string;
+      images: string[];
+      targetAudience: string;
+      keywords: string[];
+      isActive: boolean;
+    }>
+  ) => apiRequest<{ product: EtsyProduct }>(`/api/products/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+
+  deleteProduct: (id: number) => apiRequest<{ deleted: boolean }>(`/api/products/${id}`, { method: 'DELETE' }),
+
+  uploadProductImage: (dataUrl: string) =>
+    apiRequest<{ url: string }>('/api/uploads', { method: 'POST', body: JSON.stringify({ dataUrl }) }),
+
+  generatePins: (payload: {
+    productId?: number | null;
+    count: 2 | 3;
+    imageMode: ImageSourceMode;
+    useFairRotation: boolean;
+  }) =>
+    apiRequest<{
+      product: EtsyProduct;
+      sellingPoints: string[];
+      pins: GeneratedPin[];
+      publishedCount: number;
+      warnings: string[];
+    }>('/api/pins/generate', { method: 'POST', body: JSON.stringify(payload) }),
+
+  getPins: (status = 'all', productId?: number) => {
+    const params = new URLSearchParams({ status });
+    if (productId) params.set('productId', String(productId));
+    return apiRequest<{ pins: GeneratedPin[] }>(`/api/pins?${params.toString()}`);
+  },
+
+  updatePin: (
+    id: number,
+    payload: Partial<{
+      seoTitle: string;
+      seoDescription: string;
+      hashtags: string[];
+      keywords: string[];
+      etsyUrl: string;
+      boardId: string | null;
+      boardName: string | null;
+      status: PinStatus;
+    }>
+  ) => apiRequest<{ pin: GeneratedPin }>(`/api/pins/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+
+  regeneratePinImage: (id: number, imageMode: ImageSourceMode) =>
+    apiRequest<{ pin: GeneratedPin }>(`/api/pins/${id}/regenerate-image`, {
+      method: 'POST',
+      body: JSON.stringify({ imageMode }),
+    }),
+
+  publishPin: (id: number, boardId?: string | null, boardName?: string | null) =>
+    apiRequest<{ success: boolean; pinterestPinId: string; pinterestUrl: string; pin: GeneratedPin }>(
+      `/api/pins/${id}/publish`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ boardId, boardName }),
+      }
+    ),
+
+  deletePin: (id: number) => apiRequest<{ deleted: boolean }>(`/api/pins/${id}`, { method: 'DELETE' }),
+
+  getPinterestStatus: (includeBoards = false) =>
+    apiRequest<PinterestStatus>(`/api/pinterest/status?boards=${includeBoards ? 'true' : 'false'}`),
+
+  getPinterestAuthUrl: () => apiRequest<{ url: string }>('/api/pinterest/auth-url'),
+
+  getPinterestBoards: () => apiRequest<{ boards: PinterestBoard[] }>('/api/pinterest/boards'),
+
+  selectPinterestBoard: (boardId: string, boardName: string) =>
+    apiRequest<{ selectedBoardId: string; selectedBoardName: string }>('/api/pinterest/board', {
+      method: 'POST',
+      body: JSON.stringify({ boardId, boardName }),
+    }),
+
+  disconnectPinterest: () => apiRequest<{ disconnected: boolean }>('/api/pinterest/disconnect', { method: 'POST' }),
+
+  getAutomation: () => apiRequest<{ settings: AutomationSettings; rotationQueue: EtsyProduct[] }>('/api/automation'),
+
+  updateAutomation: (payload: Partial<AutomationSettings>) =>
+    apiRequest<{ settings: AutomationSettings }>('/api/automation', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  runAutomationNow: () =>
+    apiRequest<{ ran: boolean; summary: string; settings: AutomationSettings }>('/api/automation/run-now', {
+      method: 'POST',
+    }),
+
+  getHistory: (limit = 100) => apiRequest<{ history: HistoryEntry[] }>(`/api/history?limit=${limit}`),
+};
