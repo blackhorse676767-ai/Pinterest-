@@ -36,7 +36,7 @@ export function DashboardView({ summary, loading, onNavigate }: DashboardViewPro
 
   const metrics = [
     {
-      label: 'Total Etsy PDF Products',
+      label: 'Total Digital PDF Products',
       value: s?.totalProducts ?? 0,
       sub: `${s?.activeProducts ?? 0} active in rotation`,
       action: () => onNavigate('products'),
@@ -129,7 +129,7 @@ export function DashboardView({ summary, loading, onNavigate }: DashboardViewPro
           {!s || s.rotationQueue.length === 0 ? (
             <div className="px-6 py-12 text-center">
               <Layers className="mx-auto h-8 w-8 text-[#C8A6B2]" />
-              <p className="mt-3 text-sm font-medium text-[#22181C]">No active Etsy PDF products yet</p>
+              <p className="mt-3 text-sm font-medium text-[#22181C]">No active digital PDF products yet</p>
               <p className="mt-1 text-xs text-[#6B5860]">
                 Add your first digital PDF listing to start fair rotation and AI pin creation.
               </p>
@@ -138,7 +138,7 @@ export function DashboardView({ summary, loading, onNavigate }: DashboardViewPro
                 onClick={() => onNavigate('products')}
                 className="mt-4 inline-flex items-center gap-1.5 rounded-lg border border-[#DEC8D0] bg-[#FDF6F8] px-4 py-2 text-xs font-semibold text-[#9D174D] hover:bg-[#FCEBF0] transition-colors"
               >
-                Add Etsy Product
+                Add PDF Product
               </button>
             </div>
           ) : (
@@ -214,7 +214,7 @@ export function DashboardView({ summary, loading, onNavigate }: DashboardViewPro
                 </div>
                 <span className="text-xs font-medium text-[#22181C]">
                   {s?.nextScheduledPromotion.publishingMode === 'auto'
-                    ? 'Automatic Publishing'
+                    ? 'Scheduled Publishing'
                     : 'Manual Approval'}
                 </span>
               </div>

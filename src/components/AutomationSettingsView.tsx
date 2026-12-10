@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { CalendarClock, Play, ShieldAlert } from 'lucide-react';
+import { CalendarClock, Check, Copy, ExternalLink, Play, ShieldAlert } from 'lucide-react';
 import { api } from '../api';
 import type { AutomationSettings, EtsyProduct, ImageSourceMode, PublishingMode } from '../types';
 
@@ -26,7 +26,19 @@ export function AutomationSettingsView({
   );
   const [saving, setSaving] = useState(false);
   const [runningNow, setRunningNow] = useState(false);
+  const [copiedTick, setCopiedTick] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
+
+  const cronTickPath = settings?.cronKey
+    ? `/api/automation/tick?key=${encodeURIComponent(settings.cronKey)}`
+    : '/api/automation/tick';
+  const cronTickUrl = typeof window !== 'undefined' ? `${window.location.origin}${cronTickPath}` : cronTickPath;
+
+  const handleCopyTick = async () => {
+    await navigator.clipboard.writeText(cronTickUrl);
+    setCopiedTick(true);
+    setTimeout(() => setCopiedTick(false), 2000);
+  };
 
   useEffect(() => {
     if (settings) {
@@ -52,7 +64,7 @@ export function AutomationSettingsView({
         preferredImageMode,
       });
       await onRefresh();
-      setFeedback({ type: 'success', message: 'Daily automation settings saved.' });
+      setFeedback({ type: 'success', message: 'Daily schedule settings saved.' });
     } catch (err) {
       setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Unable to save settings.' });
     } finally {
@@ -68,7 +80,7 @@ export function AutomationSettingsView({
       await onRefresh();
       setFeedback({ type: 'success', message: res.summary });
     } catch (err) {
-      setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Automation run failed.' });
+      setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Scheduled run failed.' });
     } finally {
       setRunningNow(false);
     }
@@ -80,9 +92,9 @@ export function AutomationSettingsView({
         <section className="lg:col-span-7 rounded-xl border border-[#EAE0D8] bg-white p-6 space-y-6">
           <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#EFE6DF] pb-4">
             <div>
-              <h2 className="font-display text-xl font-semibold text-[#22181C]">Daily Automation & Publishing</h2>
+              <h2 className="font-display text-xl font-semibold text-[#22181C]">Daily Schedule & Publishing</h2>
               <p className="mt-1 text-sm text-[#6B5860]">
-                Configure how many pins are generated daily on the server and whether pins wait for approval or auto-publish.
+                Configure how many pin concepts are prepared daily on the server and whether pins wait for approval or publish on your schedule.
               </p>
             </div>
             <button
@@ -113,7 +125,7 @@ export function AutomationSettingsView({
             <div>
               <div className="text-sm font-semibold text-[#22181C]">Server-Side Daily Scheduler</div>
               <p className="text-xs text-[#6B5860]">
-                Automatically selects the next fair-rotation product once per day at the scheduled UTC time.
+                Selects the next fair-rotation product once per day at your scheduled UTC time.
               </p>
             </div>
             <button
@@ -172,7 +184,7 @@ export function AutomationSettingsView({
 
           {/* Preferred Image Mode */}
           <div>
-            <label className="block text-xs font-semibold text-[#22181C]">Automated 1000×1500 Image Engine</label>
+            <label className="block text-xs font-semibold text-[#22181C]">Scheduled 1000×1500 Image Engine</label>
             <div className="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <button
                 type="button"
@@ -229,9 +241,9 @@ export function AutomationSettingsView({
                     : 'border-[#EAE0D8] bg-[#FCF9F6]'
                 }`}
               >
-                <div className="text-xs font-semibold text-[#22181C]">Automatic Publishing Mode</div>
+                <div className="text-xs font-semibold text-[#22181C]">Scheduled Publishing Mode</div>
                 <p className="mt-1 text-xs text-[#6B5860]">
-                  Publishes daily pins directly to your selected Pinterest board after confirmation.
+                  Publishes daily pins to your selected Pinterest board on your schedule after confirmation.
                 </p>
               </button>
             </div>
@@ -242,7 +254,7 @@ export function AutomationSettingsView({
                   <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
                   <span>
                     {pinterestConnected
-                      ? 'Explicit opt-in required before pins publish automatically without manual review.'
+                      ? 'Explicit opt-in required before pins publish on your schedule without manual review.'
                       : 'Connect your Pinterest account and select a board first; otherwise pins will safely wait in Awaiting Approval.'}
                   </span>
                 </div>
@@ -253,7 +265,7 @@ export function AutomationSettingsView({
                     onChange={(e) => setAutoPublishConfirmed(e.target.checked)}
                     className="mt-0.5 h-4 w-4 rounded border-[#DFD2C8] text-[#C83E6B] focus:ring-[#C83E6B]"
                   />
-                  I explicitly enable Automatic Publishing Mode for daily scheduled pins.
+                  I explicitly enable Scheduled Publishing Mode for daily scheduled pins.
                 </label>
               </div>
             )}
@@ -266,7 +278,7 @@ export function AutomationSettingsView({
               onClick={handleSave}
               className="rounded-lg bg-[#C83E6B] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#B0305B] disabled:opacity-50"
             >
-              {saving ? 'Saving...' : 'Save Automation Settings'}
+              {saving ? 'Saving...' : 'Save Schedule Settings'}
             </button>
           </div>
         </section>
@@ -303,6 +315,33 @@ export function AutomationSettingsView({
             {settings?.lastRunSummary && (
               <p className="rounded-lg bg-[#FAF6F2] p-3 text-xs text-[#57454C]">{settings.lastRunSummary}</p>
             )}
+          </div>
+
+          <div className="rounded-xl border border-[#EAE0D8] bg-white p-5 space-y-3">
+            <h3 className="font-display text-base font-semibold text-[#22181C]">Free Plan Wake-Up Cron</h3>
+            <p className="text-xs leading-relaxed text-[#6B5860]">
+              If Railway puts your app to sleep on the Free tier, add this URL to a free scheduler like{' '}
+              <a
+                href="https://cron-job.org"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 font-semibold text-[#C83E6B] hover:underline"
+              >
+                cron-job.org <ExternalLink className="h-3 w-3" />
+              </a>{' '}
+              (every 15 minutes or once daily after your UTC run time) to wake the server and run due pins:
+            </p>
+            <div className="flex items-center gap-2 rounded-lg border border-[#EAE0D8] bg-[#FAF6F2] p-2">
+              <code className="flex-1 truncate font-mono text-[11px] text-[#22181C]">{cronTickUrl}</code>
+              <button
+                type="button"
+                onClick={handleCopyTick}
+                className="inline-flex items-center gap-1 rounded border border-[#DFD2C8] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#22181C] hover:bg-[#F2EAE2] shrink-0"
+              >
+                {copiedTick ? <Check className="h-3 w-3 text-[#15803D]" /> : <Copy className="h-3 w-3" />}
+                {copiedTick ? 'Copied' : 'Copy'}
+              </button>
+            </div>
           </div>
         </aside>
       </div>

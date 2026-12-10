@@ -70,6 +70,12 @@ export interface PinterestStatus {
 
 export type PublishingMode = 'manual' | 'auto';
 
+export interface AuthStatus {
+  authenticated: boolean;
+  configured: boolean;
+  source: 'env' | 'claimed' | 'unclaimed';
+}
+
 export interface AutomationSettings {
   enabled: boolean;
   pinsPerDay: 2 | 3;
@@ -82,6 +88,7 @@ export interface AutomationSettings {
   lastRunDate: string | null;
   lastRunSummary: string | null;
   nextScheduledAt: string | null;
+  cronKey?: string;
 }
 
 export interface HistoryEntry {

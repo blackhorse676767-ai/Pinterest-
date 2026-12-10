@@ -122,7 +122,7 @@ export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }
         name: form.name.trim(),
         etsyUrl: form.etsyUrl.trim(),
         description: form.description.trim(),
-        targetAudience: form.targetAudience.trim() || 'Etsy printable & digital planner shoppers',
+        targetAudience: form.targetAudience.trim() || 'Digital printable & planner shoppers',
         keywords,
         images: form.images,
         isActive: form.isActive,
@@ -189,10 +189,10 @@ export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }
         <div className="rounded-xl border border-[#EAE0D8] bg-white px-6 py-14 text-center">
           <ImagePlus className="mx-auto h-9 w-9 text-[#C8A6B2]" />
           <h3 className="mt-3 font-display text-lg font-semibold text-[#22181C]">
-            {products.length === 0 ? 'Your Etsy PDF Library is Empty' : 'No matching PDF products'}
+            {products.length === 0 ? 'Your Digital PDF Library is Empty' : 'No matching PDF products'}
           </h3>
           <p className="mt-1.5 mx-auto max-w-md text-sm text-[#6B5860]">
-            Add your digital PDF listings with their Etsy URL, target audience, keywords, and mockup images to power AI pin generation and fair rotation.
+            Add your digital PDF listings with their product URL, target audience, keywords, and mockup images to power AI pin generation and fair rotation.
           </p>
           {products.length === 0 && (
             <button
@@ -201,7 +201,7 @@ export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }
               className="mt-5 inline-flex items-center gap-2 rounded-lg bg-[#C83E6B] px-4 py-2 text-sm font-semibold text-white hover:bg-[#B0305B]"
             >
               <Plus className="h-4 w-4" />
-              Add First Etsy PDF Product
+              Add First PDF Product
             </button>
           )}
         </div>
@@ -276,7 +276,7 @@ export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }
                     rel="noreferrer"
                     className="inline-flex items-center gap-1 text-xs font-medium text-[#6B5860] hover:text-[#22181C]"
                   >
-                    Etsy <ExternalLink className="h-3 w-3" />
+                    Product Link <ExternalLink className="h-3 w-3" />
                   </a>
                 </div>
 
@@ -317,7 +317,7 @@ export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }
           <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-[#EAE0D8] bg-white p-6">
             <div className="flex items-center justify-between border-b border-[#EFE6DF] pb-4">
               <h2 className="font-display text-xl font-semibold text-[#22181C]">
-                {editingId ? 'Edit Etsy PDF Product' : 'Add Etsy PDF Product'}
+                {editingId ? 'Edit Digital PDF Product' : 'Add Digital PDF Product'}
               </h2>
               <button
                 type="button"
@@ -349,13 +349,13 @@ export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-[#22181C]">Etsy Listing URL</label>
+                <label className="block text-xs font-semibold text-[#22181C]">Product Destination URL</label>
                 <input
                   type="url"
                   required
                   value={form.etsyUrl}
                   onChange={(e) => setForm({ ...form, etsyUrl: e.target.value })}
-                  placeholder="https://www.etsy.com/listing/123456789/..."
+                  placeholder="https://yourshop.com/products/printable-planner"
                   className="mt-1.5 w-full rounded-lg border border-[#DFD2C8] bg-[#FCF9F6] px-3.5 py-2 text-sm text-[#22181C] focus:border-[#C83E6B] focus:bg-white focus:outline-none"
                 />
               </div>
@@ -378,7 +378,7 @@ export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }
                     type="text"
                     value={form.keywordsText}
                     onChange={(e) => setForm({ ...form, keywordsText: e.target.value })}
-                    placeholder="budget planner pdf, printable tracker, etsy digital download"
+                    placeholder="budget planner pdf, printable tracker, digital download"
                     className="mt-1.5 w-full rounded-lg border border-[#DFD2C8] bg-[#FCF9F6] px-3.5 py-2 text-sm text-[#22181C] focus:border-[#C83E6B] focus:bg-white focus:outline-none"
                   />
                 </div>
@@ -460,7 +460,7 @@ export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }
                   onChange={(e) => setForm({ ...form, isActive: e.target.checked })}
                   className="h-4 w-4 rounded border-[#DFD2C8] text-[#C83E6B] focus:ring-[#C83E6B]"
                 />
-                Include this PDF product in automatic fair rotation
+                Include this PDF product in the fair rotation queue
               </label>
 
               <div className="flex items-center justify-end gap-3 border-t border-[#EFE6DF] pt-4">

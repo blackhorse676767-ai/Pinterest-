@@ -335,7 +335,7 @@ export async function publishPinToPinterest(
   }
 
   try {
-    const filename = path.basename(pin.imagePath);
+    const filename = path.basename(pin.imagePath.split('?')[0]);
     const resolvedPath = path.resolve(PINS_DIR, filename);
     if (!resolvedPath.startsWith(PINS_DIR + path.sep) || !fs.existsSync(resolvedPath)) {
       throw new Error('Pin image file was not found on the server.');

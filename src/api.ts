@@ -1,4 +1,5 @@
 import type {
+  AuthStatus,
   AutomationSettings,
   DashboardSummary,
   EtsyProduct,
@@ -10,16 +11,38 @@ import type {
   PinterestStatus,
 } from './types';
 
+let ownerBearerToken: string | null = null;
+let onUnauthorizedHandler: (() => void) | null = null;
+
+export function setAuthToken(token: string | null): void {
+  ownerBearerToken = token;
+}
+
+export function setOnUnauthorized(handler: (() => void) | null): void {
+  onUnauthorizedHandler = handler;
+}
+
 async function apiRequest<T>(url: string, options?: RequestInit): Promise<T> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((options?.headers as Record<string, string>) || {}),
+  };
+  if (ownerBearerToken) {
+    headers.Authorization = `Bearer ${ownerBearerToken}`;
+  }
+
   const res = await fetch(url, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...(options?.headers || {}),
-    },
     ...options,
+    headers,
   });
 
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (res.status === 401 && !url.startsWith('/api/auth/')) {
+    ownerBearerToken = null;
+    if (onUnauthorizedHandler) {
+      onUnauthorizedHandler();
+    }
+  }
   if (!res.ok) {
     throw new Error(data.error || `Request failed with status ${res.status}`);
   }
@@ -27,6 +50,34 @@ async function apiRequest<T>(url: string, options?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  authStatus: () => apiRequest<AuthStatus>('/api/auth/status'),
+
+  claimPassword: async (password: string) => {
+    const res = await apiRequest<{ token: string; authenticated: boolean }>('/api/auth/claim', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    });
+    setAuthToken(res.token);
+    return res;
+  },
+
+  login: async (password: string) => {
+    const res = await apiRequest<{ token: string; authenticated: boolean }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    });
+    setAuthToken(res.token);
+    return res;
+  },
+
+  logout: async () => {
+    try {
+      await apiRequest<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
+    } finally {
+      setAuthToken(null);
+    }
+  },
+
   getDashboard: () => apiRequest<DashboardSummary>('/api/dashboard'),
 
   getProducts: () => apiRequest<{ products: EtsyProduct[]; rotationQueue: EtsyProduct[] }>('/api/products'),

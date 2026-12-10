@@ -55,11 +55,11 @@ export async function analyzeProductAndCreateConcepts(
           .join('\n')
       : 'None yet.';
 
-  const prompt = `You are a Pinterest SEO strategist and editorial art director specializing in Etsy digital PDF products.
+  const prompt = `You are a Pinterest SEO strategist and editorial art director specializing in digital PDF and printable products.
 
-Analyze this Etsy digital PDF product and generate ${count} DISTINCT Pinterest pin concepts:
+Analyze this digital PDF product and generate ${count} DISTINCT Pinterest pin concepts:
 - Product Name: ${product.name}
-- Etsy Listing URL: ${product.etsyUrl}
+- Product Listing URL: ${product.etsyUrl}
 - Target Audience: ${product.targetAudience}
 - Main Keywords: ${product.keywords.join(', ')}
 - Product Description: ${product.description}
@@ -77,7 +77,7 @@ Requirements:
    - headlineOverlay: Punchy 4-8 word pin headline for the vertical graphic.
    - subheadlineOverlay: Concise 5-9 word supporting line (e.g. "Instant PDF Download · Printable Planner").
    - seoTitle: High-converting Pinterest SEO title, max 95 characters, natural English.
-   - seoDescription: 240-420 character Pinterest SEO description incorporating main keywords naturally, clear call-to-action to shop on Etsy, and mentioning the instant digital PDF download. Include the Etsy URL (${product.etsyUrl}) naturally at the end or reference it clearly.
+   - seoDescription: 240-420 character Pinterest SEO description incorporating main keywords naturally, clear call-to-action to shop the product, and mentioning the instant digital PDF download. Include the product URL (${product.etsyUrl}) naturally at the end or reference it clearly.
    - keywords: 6 high-intent Pinterest search keywords.
    - hashtags: 6 relevant Pinterest hashtags starting with '#'.
    - accentHex: A refined rose/pink hex color (e.g. "#C84B78" or "#B83B68").
@@ -194,7 +194,7 @@ async function resolveProductPreviewBuffer(product: EtsyProduct): Promise<Buffer
 
   try {
     if (firstImg.startsWith('/media/uploads/')) {
-      const filename = path.basename(firstImg);
+      const filename = path.basename(firstImg.split('?')[0]);
       const resolved = path.resolve(UPLOADS_DIR, filename);
       if (resolved.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(resolved)) {
         return fs.readFileSync(resolved);
@@ -264,7 +264,7 @@ export async function generatePinImage1000x1500(params: {
     }
 
     parts.push({
-      text: `Create an original vertical Pinterest pin aesthetic graphic (portrait 2:3 composition) for this Etsy digital PDF product: "${product.name}".
+      text: `Create an original vertical Pinterest pin aesthetic graphic (portrait 2:3 composition) for this digital PDF product: "${product.name}".
 Art direction: ${concept.visualPrompt}
 Color palette: soft blush pink, warm beige, and crisp white studio styling.
 Include clean, high-contrast editorial typography space featuring the headline "${concept.headlineOverlay}" and subtitle "${concept.subheadlineOverlay}". No messy watermarks or distorted text.`,
@@ -369,7 +369,7 @@ Include clean, high-contrast editorial typography space featuring the headline "
     <rect x="40" y="40" width="920" height="1420" rx="28" fill="none" stroke="#E7D8CF" stroke-width="2" />
 
     <!-- Top editorial kicker -->
-    <text x="500" y="118" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="20" font-weight="700" letter-spacing="4" fill="${accent}">ETSY DIGITAL PDF · INSTANT DOWNLOAD</text>
+    <text x="500" y="118" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="20" font-weight="700" letter-spacing="4" fill="${accent}">DIGITAL PDF · INSTANT DOWNLOAD</text>
     <line x1="380" y1="140" x2="620" y2="140" stroke="${accent}" stroke-width="2" opacity="0.45" />
 
     ${headlineSvg}
@@ -385,7 +385,7 @@ Include clean, high-contrast editorial typography space featuring the headline "
 
     <!-- Bottom CTA Bar -->
     <rect x="210" y="1325" width="580" height="74" rx="37" fill="${accent}" />
-    <text x="500" y="1371" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="24" font-weight="700" letter-spacing="1.5" fill="#FFFFFF">GET INSTANT PDF ON ETSY</text>
+    <text x="500" y="1371" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="24" font-weight="700" letter-spacing="1.5" fill="#FFFFFF">GET INSTANT PDF DOWNLOAD</text>
   </svg>`;
 
   const baseImage = sharp(Buffer.from(svgOverlay)).png();

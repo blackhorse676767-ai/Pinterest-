@@ -203,7 +203,7 @@ export function DesignGalleryView({
           onChange={(e) => setProductFilter(e.target.value)}
           className="rounded-lg border border-[#DFD2C8] bg-white px-3.5 py-2 text-xs font-medium text-[#22181C] focus:border-[#C83E6B] focus:outline-none"
         >
-          <option value="all">All Etsy Products</option>
+          <option value="all">All PDF Products</option>
           {products.map((p) => (
             <option key={p.id} value={String(p.id)}>
               {p.name}
@@ -378,7 +378,7 @@ export function DesignGalleryView({
               <div className="lg:col-span-5 space-y-3">
                 <div className="aspect-[2/3] w-full overflow-hidden rounded-xl border border-[#EAE0D8] bg-[#FAF6F2]">
                   <img
-                    src={`${selectedPin.imagePath}?v=${selectedPin.id}`}
+                    src={`${selectedPin.imagePath}${selectedPin.imagePath.includes('?') ? '&' : '?'}v=${selectedPin.id}`}
                     alt={selectedPin.seoTitle}
                     referrerPolicy="no-referrer"
                     className="h-full w-full object-cover"
@@ -456,7 +456,7 @@ export function DesignGalleryView({
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
-                    <label className="block text-xs font-semibold text-[#22181C]">Etsy Destination URL</label>
+                    <label className="block text-xs font-semibold text-[#22181C]">Product Destination URL</label>
                     <input
                       type="url"
                       value={editEtsyUrl}

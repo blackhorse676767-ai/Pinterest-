@@ -12,6 +12,7 @@ import type {
   PinStatus,
   PublishingMode,
 } from '../src/types.ts';
+import { getEffectiveCronKey, signMediaUrl } from './auth.ts';
 
 export const DATA_DIR = path.resolve(
   process.env.DATA_DIR?.trim() ||
@@ -106,7 +107,16 @@ db.exec(`
     last_run_at TEXT,
     last_run_date TEXT,
     last_run_summary TEXT,
-    next_scheduled_at TEXT
+    next_scheduled_at TEXT,
+    cron_key TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS admin_auth (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    password_hash TEXT,
+    password_salt TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT
   );
 
   CREATE TABLE IF NOT EXISTS pinterest_auth (
@@ -131,6 +141,12 @@ db.exec(`
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
 `);
+
+try {
+  db.exec(`ALTER TABLE automation_settings ADD COLUMN cron_key TEXT`);
+} catch {
+  // Column already exists
+}
 
 // Ensure singleton rows exist
 db.prepare(`
@@ -157,12 +173,13 @@ export function normalizeContentHash(productId: number, title: string, conceptNa
 }
 
 export function mapProductRow(row: Record<string, unknown>): EtsyProduct {
+  const rawImages = safeJsonParse<string[]>(row.images_json as string, []);
   return {
     id: Number(row.id),
     name: String(row.name),
     etsyUrl: String(row.etsy_url),
     description: String(row.description),
-    images: safeJsonParse<string[]>(row.images_json as string, []),
+    images: rawImages.map((img) => (img.startsWith('/media/') ? signMediaUrl(img) : img)),
     targetAudience: String(row.target_audience),
     keywords: safeJsonParse<string[]>(row.keywords_json as string, []),
     isActive: Boolean(row.is_active),
@@ -189,7 +206,7 @@ export function mapPinRow(row: Record<string, unknown>): GeneratedPin {
     seoDescription: String(row.seo_description),
     keywords: safeJsonParse<string[]>(row.keywords_json as string, []),
     hashtags: safeJsonParse<string[]>(row.hashtags_json as string, []),
-    imagePath: String(row.image_path),
+    imagePath: signMediaUrl(String(row.image_path)),
     imageMode: (row.image_mode as ImageSourceMode) || 'editorial_composite',
     status: (row.status as PinStatus) || 'pending_approval',
     boardId: row.board_id ? String(row.board_id) : null,
@@ -359,6 +376,7 @@ export function getAutomationSettings(): AutomationSettings {
     lastRunDate,
     lastRunSummary: row.last_run_summary ? String(row.last_run_summary) : null,
     nextScheduledAt,
+    cronKey: getEffectiveCronKey(),
   };
 }
 

@@ -36,7 +36,7 @@ export async function runPinGenerationForProduct(options: {
 
   const product = options.productId ? getProductById(options.productId) : selectNextFairProduct();
   if (!product) {
-    throw new Error('No active Etsy PDF products available in the library. Add a product first.');
+    throw new Error('No active digital PDF products available in the library. Add a product first.');
   }
 
   const existingSignatures = getExistingPinsForProduct(product.id);
@@ -162,7 +162,7 @@ export async function runDailyAutomationCycle(triggerSource: 'manual' | 'schedul
   result?: GenerationBatchResult;
 }> {
   if (schedulerRunning) {
-    return { ran: false, summary: 'Automation cycle is already running.' };
+    return { ran: false, summary: 'Scheduled batch is already running.' };
   }
 
   schedulerRunning = true;
@@ -180,7 +180,7 @@ export async function runDailyAutomationCycle(triggerSource: 'manual' | 'schedul
 
     const summary = `Generated ${result.pins.length} pins for "${result.product.name}" (${
       result.publishedCount > 0
-        ? `${result.publishedCount} published automatically`
+        ? `${result.publishedCount} published via schedule`
         : 'awaiting approval'
     }).`;
 
@@ -206,7 +206,7 @@ export async function runDailyAutomationCycle(triggerSource: 'manual' | 'schedul
 
     return { ran: true, summary, result };
   } catch (err) {
-    const errMsg = err instanceof Error ? err.message : 'Daily automation failed.';
+    const errMsg = err instanceof Error ? err.message : 'Daily scheduled batch failed.';
     db.prepare(
       `UPDATE automation_settings
        SET last_run_at = datetime('now'),
@@ -219,33 +219,55 @@ export async function runDailyAutomationCycle(triggerSource: 'manual' | 'schedul
   }
 }
 
+export async function checkAndRunDueSchedule(): Promise<{
+  ran: boolean;
+  reason: string;
+  summary?: string;
+}> {
+  const settings = getAutomationSettings();
+  if (!settings.enabled) {
+    return { ran: false, reason: 'Daily schedule is paused.' };
+  }
+
+  const now = new Date();
+  const todayStr = now.toISOString().slice(0, 10);
+  if (settings.lastRunDate === todayStr) {
+    return { ran: false, reason: 'Today’s scheduled batch has already run.' };
+  }
+
+  const [targetHourStr, targetMinStr] = settings.runTimeUtc.split(':');
+  const targetHour = Number(targetHourStr);
+  const targetMin = Number(targetMinStr);
+  if (!Number.isFinite(targetHour) || !Number.isFinite(targetMin)) {
+    return { ran: false, reason: 'Invalid scheduled time.' };
+  }
+
+  const currentMinutes = now.getUTCHours() * 60 + now.getUTCMinutes();
+  const targetMinutes = targetHour * 60 + targetMin;
+
+  if (currentMinutes < targetMinutes) {
+    return { ran: false, reason: `Waiting until ${settings.runTimeUtc} UTC.` };
+  }
+
+  const outcome = await runDailyAutomationCycle('scheduler');
+  return {
+    ran: outcome.ran,
+    reason: outcome.ran ? 'Executed scheduled daily batch.' : outcome.summary,
+    summary: outcome.summary,
+  };
+}
+
 let schedulerInterval: ReturnType<typeof setInterval> | null = null;
 
 export function startDailyScheduler(): void {
   if (schedulerInterval) return;
 
-  schedulerInterval = setInterval(async () => {
-    try {
-      const settings = getAutomationSettings();
-      if (!settings.enabled) return;
+  // Check shortly after server startup / wake-up from sleep
+  setTimeout(() => {
+    checkAndRunDueSchedule().catch((err) => console.error('Startup scheduler check error:', err));
+  }, 2000);
 
-      const now = new Date();
-      const todayStr = now.toISOString().slice(0, 10);
-      if (settings.lastRunDate === todayStr) return;
-
-      const [targetHourStr, targetMinStr] = settings.runTimeUtc.split(':');
-      const targetHour = Number(targetHourStr);
-      const targetMin = Number(targetMinStr);
-      if (!Number.isFinite(targetHour) || !Number.isFinite(targetMin)) return;
-
-      const currentMinutes = now.getUTCHours() * 60 + now.getUTCMinutes();
-      const targetMinutes = targetHour * 60 + targetMin;
-
-      if (currentMinutes >= targetMinutes) {
-        await runDailyAutomationCycle('scheduler');
-      }
-    } catch (err) {
-      console.error('Scheduler check error:', err);
-    }
+  schedulerInterval = setInterval(() => {
+    checkAndRunDueSchedule().catch((err) => console.error('Scheduler check error:', err));
   }, 60_000);
 }

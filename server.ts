@@ -30,7 +30,22 @@ import {
   publishPinToPinterest,
   selectDefaultPinterestBoard,
 } from './server/pinterest.ts';
-import { runDailyAutomationCycle, runPinGenerationForProduct, startDailyScheduler } from './server/automation.ts';
+import {
+  checkAndRunDueSchedule,
+  runDailyAutomationCycle,
+  runPinGenerationForProduct,
+  startDailyScheduler,
+} from './server/automation.ts';
+import {
+  claimInitialOwnerPassword,
+  getAuthBootstrapStatus,
+  isValidCronRequest,
+  requireOwnerAuth,
+  signMediaUrl,
+  verifyMediaAccess,
+  verifyOwnerLogin,
+  verifyOwnerSessionToken,
+} from './server/auth.ts';
 import type { ImageSourceMode, PinStatus } from './src/types.ts';
 
 function isValidHttpUrl(input: string): boolean {
@@ -58,8 +73,45 @@ async function startServer() {
   app.set('trust proxy', true);
   app.use(express.json({ limit: '15mb' }));
 
+  // Owner Authentication Endpoints (public)
+  app.get('/api/auth/status', (req, res) => {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const authenticated = Boolean(token && verifyOwnerSessionToken(token));
+    const status = getAuthBootstrapStatus();
+    res.json({ authenticated, ...status });
+  });
+
+  app.post('/api/auth/claim', (req, res) => {
+    try {
+      const { password } = req.body as { password?: string };
+      const token = claimInitialOwnerPassword(password || '');
+      res.json({ token, authenticated: true });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to set owner password.' });
+    }
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    try {
+      const { password } = req.body as { password?: string };
+      const token = verifyOwnerLogin(password || '');
+      res.json({ token, authenticated: true });
+    } catch (err) {
+      res.status(401).json({ error: err instanceof Error ? err.message : 'Invalid credentials.' });
+    }
+  });
+
+  app.post('/api/auth/logout', (_req, res) => {
+    res.json({ ok: true });
+  });
+
   // Securely serve generated 1000x1500 pin images & uploaded product previews
   app.get('/media/pins/:filename', (req, res) => {
+    if (!verifyMediaAccess(req, req.path)) {
+      res.status(401).json({ error: 'Authentication required to view pin media.' });
+      return;
+    }
     const safeName = path.basename(req.params.filename);
     const resolved = path.resolve(PINS_DIR, safeName);
     if (!resolved.startsWith(PINS_DIR + path.sep) || !fs.existsSync(resolved)) {
@@ -70,6 +122,10 @@ async function startServer() {
   });
 
   app.get('/media/uploads/:filename', (req, res) => {
+    if (!verifyMediaAccess(req, req.path)) {
+      res.status(401).json({ error: 'Authentication required to view uploaded media.' });
+      return;
+    }
     const safeName = path.basename(req.params.filename);
     const resolved = path.resolve(UPLOADS_DIR, safeName);
     if (!resolved.startsWith(UPLOADS_DIR + path.sep) || !fs.existsSync(resolved)) {
@@ -80,7 +136,7 @@ async function startServer() {
   });
 
   // Upload a product image cleanly via base64 JSON payload
-  app.post('/api/uploads', async (req, res) => {
+  app.post('/api/uploads', requireOwnerAuth, async (req, res) => {
     try {
       const { dataUrl } = req.body as { dataUrl?: string };
       if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
@@ -106,23 +162,23 @@ async function startServer() {
       }
 
       await sharp(rawBuf).resize(1200, 1200, { fit: 'inside', withoutEnlargement: true }).png().toFile(outputPath);
-      res.json({ url: `/media/uploads/${filename}` });
+      res.json({ url: signMediaUrl(`/media/uploads/${filename}`) });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to process uploaded image.' });
     }
   });
 
   // Dashboard Summary
-  app.get('/api/dashboard', (_req, res) => {
+  app.get('/api/dashboard', requireOwnerAuth, (_req, res) => {
     res.json(getDashboardSummary());
   });
 
-  // Etsy Product Library CRUD
-  app.get('/api/products', (_req, res) => {
+  // Product Library CRUD
+  app.get('/api/products', requireOwnerAuth, (_req, res) => {
     res.json({ products: listProducts(), rotationQueue: getRotationQueue() });
   });
 
-  app.post('/api/products', (req, res) => {
+  app.post('/api/products', requireOwnerAuth, (req, res) => {
     const { name, etsyUrl, description, images, targetAudience, keywords, isActive } = req.body as {
       name?: string;
       etsyUrl?: string;
@@ -134,17 +190,20 @@ async function startServer() {
     };
 
     if (!name?.trim() || !etsyUrl?.trim() || !description?.trim()) {
-      res.status(400).json({ error: 'Product name, Etsy listing URL, and description are required.' });
+      res.status(400).json({ error: 'Product name, destination URL, and description are required.' });
       return;
     }
 
     if (!isValidHttpUrl(etsyUrl.trim())) {
-      res.status(400).json({ error: 'Etsy listing URL must start with https:// or http://' });
+      res.status(400).json({ error: 'Product URL must start with https:// or http://' });
       return;
     }
 
     const cleanImages = Array.isArray(images)
-      ? images.filter((img) => typeof img === 'string' && (img.startsWith('/media/uploads/') || isValidHttpUrl(img))).slice(0, 6)
+      ? images
+          .filter((img) => typeof img === 'string' && (img.startsWith('/media/uploads/') || isValidHttpUrl(img)))
+          .map((img) => (img.startsWith('/media/uploads/') ? img.split('?')[0] : img))
+          .slice(0, 6)
       : [];
     const cleanKeywords = Array.isArray(keywords)
       ? keywords.map((k) => String(k).trim()).filter(Boolean).slice(0, 20)
@@ -160,7 +219,7 @@ async function startServer() {
         etsyUrl.trim(),
         description.trim(),
         JSON.stringify(cleanImages),
-        (targetAudience || 'Etsy digital planners & printable buyers').trim(),
+        (targetAudience || 'Digital planners & printable buyers').trim(),
         JSON.stringify(cleanKeywords),
         isActive === false ? 0 : 1
       );
@@ -169,7 +228,7 @@ async function startServer() {
     res.status(201).json({ product });
   });
 
-  app.put('/api/products/:id', (req, res) => {
+  app.put('/api/products/:id', requireOwnerAuth, (req, res) => {
     const id = Number(req.params.id);
     const existing = getProductById(id);
     if (!existing) {
@@ -189,14 +248,17 @@ async function startServer() {
 
     const nextUrl = etsyUrl !== undefined ? etsyUrl.trim() : existing.etsyUrl;
     if (!isValidHttpUrl(nextUrl)) {
-      res.status(400).json({ error: 'Etsy listing URL must start with https:// or http://' });
+      res.status(400).json({ error: 'Product URL must start with https:// or http://' });
       return;
     }
 
     const cleanImages =
       images !== undefined
-        ? images.filter((img) => typeof img === 'string' && (img.startsWith('/media/uploads/') || isValidHttpUrl(img))).slice(0, 6)
-        : existing.images;
+        ? images
+            .filter((img) => typeof img === 'string' && (img.startsWith('/media/uploads/') || isValidHttpUrl(img)))
+            .map((img) => (img.startsWith('/media/uploads/') ? img.split('?')[0] : img))
+            .slice(0, 6)
+        : existing.images.map((img) => (img.startsWith('/media/uploads/') ? img.split('?')[0] : img));
     const cleanKeywords =
       keywords !== undefined ? keywords.map((k) => String(k).trim()).filter(Boolean).slice(0, 20) : existing.keywords;
 
@@ -225,7 +287,7 @@ async function startServer() {
     res.json({ product: getProductById(id) });
   });
 
-  app.delete('/api/products/:id', (req, res) => {
+  app.delete('/api/products/:id', requireOwnerAuth, (req, res) => {
     const id = Number(req.params.id);
     const existing = getProductById(id);
     if (!existing) {
@@ -237,7 +299,7 @@ async function startServer() {
   });
 
   // AI Pin Generator
-  app.post('/api/pins/generate', async (req, res) => {
+  app.post('/api/pins/generate', requireOwnerAuth, async (req, res) => {
     try {
       const { productId, count, imageMode, useFairRotation } = req.body as {
         productId?: number;
@@ -263,13 +325,13 @@ async function startServer() {
   });
 
   // Design Gallery & Pin Actions
-  app.get('/api/pins', (req, res) => {
+  app.get('/api/pins', requireOwnerAuth, (req, res) => {
     const status = typeof req.query.status === 'string' ? req.query.status : 'all';
     const productId = req.query.productId ? Number(req.query.productId) : undefined;
     res.json({ pins: listPins(status, productId) });
   });
 
-  app.patch('/api/pins/:id', (req, res) => {
+  app.patch('/api/pins/:id', requireOwnerAuth, (req, res) => {
     const id = Number(req.params.id);
     const pin = getPinById(id);
     if (!pin) {
@@ -290,7 +352,7 @@ async function startServer() {
 
     const nextUrl = etsyUrl !== undefined ? etsyUrl.trim() : pin.etsyUrl;
     if (!isValidHttpUrl(nextUrl)) {
-      res.status(400).json({ error: 'Etsy URL must be valid http/https.' });
+      res.status(400).json({ error: 'Destination URL must be valid http/https.' });
       return;
     }
 
@@ -336,7 +398,7 @@ async function startServer() {
     res.json({ pin: updated });
   });
 
-  app.post('/api/pins/:id/regenerate-image', async (req, res) => {
+  app.post('/api/pins/:id/regenerate-image', requireOwnerAuth, async (req, res) => {
     try {
       const id = Number(req.params.id);
       const pin = getPinById(id);
@@ -379,7 +441,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/pins/:id/publish', async (req, res) => {
+  app.post('/api/pins/:id/publish', requireOwnerAuth, async (req, res) => {
     const id = Number(req.params.id);
     const pin = getPinById(id);
     if (!pin) {
@@ -409,20 +471,20 @@ async function startServer() {
     });
   });
 
-  app.delete('/api/pins/:id', (req, res) => {
+  app.delete('/api/pins/:id', requireOwnerAuth, (req, res) => {
     const id = Number(req.params.id);
     db.prepare(`DELETE FROM pins WHERE id = ?`).run(id);
     res.json({ deleted: true });
   });
 
   // Pinterest OAuth & Boards
-  app.get('/api/pinterest/status', async (req, res) => {
+  app.get('/api/pinterest/status', requireOwnerAuth, async (req, res) => {
     const includeBoards = req.query.boards === 'true';
     const status = await getPinterestStatus(includeBoards);
     res.json(status);
   });
 
-  app.get('/api/pinterest/auth-url', (_req, res) => {
+  app.get('/api/pinterest/auth-url', requireOwnerAuth, (_req, res) => {
     try {
       const url = createPinterestAuthUrl();
       res.json({ url });
@@ -457,7 +519,7 @@ async function startServer() {
       const { username } = await exchangePinterestCode(code, state);
       res.send(`<!doctype html><html><body style="font-family:sans-serif;padding:32px;background:#FAF6F2;color:#22181C;">
         <h2>Pinterest Connected${username ? ` (@${escapeHtml(username)})` : ''}</h2>
-        <p>Authorization successful. This window will close automatically.</p>
+        <p>Authorization successful. This window will close shortly.</p>
         <script>
           if (window.opener) {
             window.opener.postMessage({ type: 'PINTEREST_OAUTH_SUCCESS' }, '*');
@@ -483,7 +545,7 @@ async function startServer() {
 
   app.get(['/api/pinterest/callback', '/api/pinterest/callback/'], pinterestCallbackHandler);
 
-  app.get('/api/pinterest/boards', async (_req, res) => {
+  app.get('/api/pinterest/boards', requireOwnerAuth, async (_req, res) => {
     try {
       const boards = await fetchPinterestBoards();
       res.json({ boards });
@@ -492,7 +554,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/pinterest/board', (req, res) => {
+  app.post('/api/pinterest/board', requireOwnerAuth, (req, res) => {
     const { boardId, boardName } = req.body as { boardId?: string; boardName?: string };
     if (!boardId || !boardName) {
       res.status(400).json({ error: 'Board ID and board name are required.' });
@@ -502,17 +564,17 @@ async function startServer() {
     res.json({ selectedBoardId: boardId, selectedBoardName: boardName });
   });
 
-  app.post('/api/pinterest/disconnect', (_req, res) => {
+  app.post('/api/pinterest/disconnect', requireOwnerAuth, (_req, res) => {
     disconnectPinterest();
     res.json({ disconnected: true });
   });
 
   // Daily Automation & Publishing Mode
-  app.get('/api/automation', (_req, res) => {
+  app.get('/api/automation', requireOwnerAuth, (_req, res) => {
     res.json({ settings: getAutomationSettings(), rotationQueue: getRotationQueue() });
   });
 
-  app.put('/api/automation', (req, res) => {
+  app.put('/api/automation', requireOwnerAuth, (req, res) => {
     const body = req.body as Partial<{
       enabled: boolean;
       pinsPerDay: 2 | 3;
@@ -525,7 +587,7 @@ async function startServer() {
 
     if (body.publishingMode === 'auto' && !body.autoPublishConfirmed && !getAutomationSettings().autoPublishConfirmed) {
       res.status(400).json({
-        error: 'You must explicitly confirm automatic publishing before enabling Automatic Publishing Mode.',
+        error: 'You must explicitly confirm Scheduled Publishing before enabling Scheduled Publishing Mode.',
       });
       return;
     }
@@ -534,7 +596,7 @@ async function startServer() {
     res.json({ settings: updated });
   });
 
-  app.post('/api/automation/run-now', async (_req, res) => {
+  app.post('/api/automation/run-now', requireOwnerAuth, async (_req, res) => {
     const outcome = await runDailyAutomationCycle('manual');
     if (!outcome.ran && !outcome.result) {
       res.status(400).json({ error: outcome.summary });
@@ -543,20 +605,33 @@ async function startServer() {
     res.json({ ...outcome, settings: getAutomationSettings() });
   });
 
+  app.all('/api/automation/tick', async (req, res) => {
+    if (!isValidCronRequest(req)) {
+      res.status(401).json({ error: 'Invalid or missing cron key.' });
+      return;
+    }
+    try {
+      const outcome = await checkAndRunDueSchedule();
+      res.json({ ok: true, ...outcome, settings: getAutomationSettings() });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Scheduler tick failed.' });
+    }
+  });
+
   // History Log
-  app.get('/api/history', (req, res) => {
+  app.get('/api/history', requireOwnerAuth, (req, res) => {
     const limit = req.query.limit ? Math.min(250, Number(req.query.limit)) : 100;
     res.json({ history: listHistory(limit) });
   });
 
-  // Public Privacy Policy route required for Pinterest App Registration
+  // Public Privacy Policy & Terms of Service routes for Pinterest App Review
   app.get(['/privacy', '/privacy/'], (_req, res) => {
     res.type('html').send(`<!doctype html>
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Privacy Policy — BloomCraft Etsy Studio</title>
+    <title>Privacy Policy — BloomCraft Studio</title>
     <style>
       body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #FAF6F2; color: #22181C; margin: 0; padding: 40px 20px; line-height: 1.65; }
       main { max-width: 720px; margin: 0 auto; background: #FFFFFF; border: 1px solid #EAE0D8; border-radius: 16px; padding: 36px; }
@@ -564,25 +639,77 @@ async function startServer() {
       h2 { font-size: 18px; margin-top: 28px; color: #9D174D; }
       p, li { font-size: 15px; color: #47383D; }
       a { color: #C83E6B; }
+      nav { margin-top: 28px; padding-top: 18px; border-top: 1px solid #EAE0D8; font-size: 14px; display: flex; gap: 18px; }
     </style>
   </head>
   <body>
     <main>
-      <h1>Privacy Policy — BloomCraft Etsy Studio</h1>
-      <p><strong>Effective Date:</strong> December 8, 2026</p>
-      <p>BloomCraft Etsy Studio ("the Application") helps Etsy digital PDF creators design, review, and publish pins for their own Etsy listings using the official Pinterest API v5.</p>
+      <h1>Privacy Policy — BloomCraft Studio</h1>
+      <p><strong>Effective Date:</strong> December 10, 2026</p>
+      <p>BloomCraft Studio ("the Application") is a creator-led workspace that helps digital printable and template creators prepare original vertical pin graphics, write descriptive titles and tags, review every pin creative before publication, and publish approved pins to boards they own using the official Pinterest API v5.</p>
       <h2>1. Information We Access</h2>
       <ul>
-        <li><strong>Pinterest Account &amp; Boards:</strong> When you authorize the Application via Pinterest OAuth 2.0, we access your Pinterest username, profile image, and board list so you can choose which board receives your pins.</li>
-        <li><strong>Pin Publishing:</strong> With your explicit approval or opt-in automatic schedule, the Application publishes 1000×1500 PNG pin images, SEO titles, descriptions, and Etsy listing URLs to your selected Pinterest boards.</li>
-        <li><strong>Product Library Data:</strong> Product titles, descriptions, keywords, and mockup images you enter are stored in the Application's private database to generate pin concepts.</li>
+        <li><strong>Pinterest Account &amp; Boards:</strong> When you sign in and authorize the Application via Pinterest OAuth 2.0, we access your Pinterest username, profile image, and board list solely so you can choose which board receives your reviewed pins.</li>
+        <li><strong>Pin Publishing:</strong> Only after your explicit action or opt-in creator schedule, the Application publishes 1000×1500 PNG pin graphics, titles, descriptions, and links to your own product listings onto the Pinterest board you select.</li>
+        <li><strong>Shop Catalog Data:</strong> Product titles, descriptions, keywords, and mockup images you enter are stored in the Application's private database to help draft pin designs for your catalog.</li>
       </ul>
-      <h2>2. Token Storage &amp; Security</h2>
-      <p>OAuth access tokens and refresh tokens are stored exclusively on the backend server and are never exposed to client-side scripts or third parties. We do not sell, rent, or share your Pinterest account data or Etsy product data.</p>
-      <h2>3. Data Retention &amp; Revocation</h2>
-      <p>You may disconnect your Pinterest account at any time inside the Application's Pinterest Connection page (which deletes stored tokens immediately) or revoke access from your Pinterest account security settings.</p>
-      <h2>4. Contact</h2>
-      <p>For questions about this Privacy Policy, contact: <a href="mailto:blackhorse676767@gmail.com">blackhorse676767@gmail.com</a></p>
+      <h2>2. Access Control, Token Storage &amp; Security</h2>
+      <p>The workspace dashboard and API endpoints are protected by owner authentication. Pinterest OAuth access tokens and refresh tokens are stored strictly on the backend server and are never exposed to unauthenticated visitors, client scripts, or third parties. We never sell, rent, scrape, or share Pinterest user data.</p>
+      <h2>3. Pinterest Policies &amp; Content Transparency</h2>
+      <p>Creators remain responsible for reviewing all drafted titles, descriptions, AI-assisted artwork, and destination product URLs for accuracy, originality, and compliance with Pinterest Community Guidelines and AI content standards prior to publication.</p>
+      <h2>4. Data Retention &amp; Revocation</h2>
+      <p>You may disconnect your Pinterest account at any time inside the Application's Pinterest Connection page (which deletes stored tokens immediately) or revoke access directly from your Pinterest account security settings.</p>
+      <h2>5. Contact</h2>
+      <p>For questions or data deletion requests, contact: <a href="mailto:blackhorse676767@gmail.com">blackhorse676767@gmail.com</a></p>
+      <nav>
+        <a href="/">Back to BloomCraft Studio</a>
+        <a href="/terms">Terms of Service</a>
+      </nav>
+    </main>
+  </body>
+</html>`);
+  });
+
+  app.get(['/terms', '/terms/'], (_req, res) => {
+    res.type('html').send(`<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Terms of Service — BloomCraft Studio</title>
+    <style>
+      body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #FAF6F2; color: #22181C; margin: 0; padding: 40px 20px; line-height: 1.65; }
+      main { max-width: 720px; margin: 0 auto; background: #FFFFFF; border: 1px solid #EAE0D8; border-radius: 16px; padding: 36px; }
+      h1 { font-size: 28px; margin-top: 0; color: #22181C; }
+      h2 { font-size: 18px; margin-top: 28px; color: #9D174D; }
+      p, li { font-size: 15px; color: #47383D; }
+      a { color: #C83E6B; }
+      nav { margin-top: 28px; padding-top: 18px; border-top: 1px solid #EAE0D8; font-size: 14px; display: flex; gap: 18px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Terms of Service — BloomCraft Studio</h1>
+      <p><strong>Effective Date:</strong> December 10, 2026</p>
+      <p>By accessing or using BloomCraft Studio ("the Application"), you agree to these Terms of Service.</p>
+      <h2>1. Permitted Creator Use</h2>
+      <p>BloomCraft Studio is intended for digital product creators and shop owners to design, organize, review, and publish pins linking to original listings and websites they own or are authorized to promote. You may not use the Application for spam, repetitive bulk posting, misleading affiliate redirects, or scraping third-party Pinterest content.</p>
+      <h2>2. Account &amp; Pinterest Policy Compliance</h2>
+      <ul>
+        <li>You are solely responsible for securing your studio owner password and Pinterest account credentials.</li>
+        <li>Every pin published through the Application must comply with the <a href="https://developers.pinterest.com/terms/" target="_blank" rel="noreferrer">Pinterest Developer Terms</a> and Pinterest Community Guidelines.</li>
+        <li>You must review drafted headlines, descriptions, and graphics to ensure accurate representation of your digital products and proper disclosure when AI-generated imagery is used.</li>
+      </ul>
+      <h2>3. No Affiliation</h2>
+      <p>BloomCraft Studio is an independent creator tool and is not endorsed by, sponsored by, or affiliated with Pinterest, Inc.</p>
+      <h2>4. Termination &amp; Availability</h2>
+      <p>The Application is provided "as is" without warranties of any kind. You may disconnect your Pinterest integration or cease using the Application at any time.</p>
+      <h2>5. Contact</h2>
+      <p>Questions regarding these Terms may be sent to <a href="mailto:blackhorse676767@gmail.com">blackhorse676767@gmail.com</a>.</p>
+      <nav>
+        <a href="/">Back to BloomCraft Studio</a>
+        <a href="/privacy">Privacy Policy</a>
+      </nav>
     </main>
   </body>
 </html>`);
@@ -630,7 +757,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Pinterest Etsy AI Manager running on http://0.0.0.0:${PORT}`);
+    console.log(`BloomCraft Studio running on http://0.0.0.0:${PORT}`);
     startDailyScheduler();
   });
 }

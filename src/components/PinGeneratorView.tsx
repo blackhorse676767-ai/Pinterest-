@@ -105,7 +105,7 @@ export function PinGeneratorView({
 
         {products.length === 0 ? (
           <div className="py-10 text-center text-sm text-[#6B5860]">
-            Add at least one Etsy digital PDF product in the Product Library to generate pins.
+            Add at least one digital PDF product in the Product Library to generate pins.
           </div>
         ) : (
           <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -339,7 +339,7 @@ export function PinGeneratorView({
                     </div>
                     <div className="text-xs text-[#8C7A80]">{pin.hashtags.join(' ')}</div>
                     <div className="pt-1 text-xs text-[#6B5860] truncate">
-                      Etsy Link: <span className="underline">{pin.etsyUrl}</span>
+                      Product Link: <span className="underline">{pin.etsyUrl}</span>
                     </div>
                   </div>
                 </div>
