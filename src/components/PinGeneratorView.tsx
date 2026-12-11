@@ -184,28 +184,39 @@ export function PinGeneratorView({
 
                 <div>
                   <label className="block text-xs font-semibold text-[#22181C]">1000×1500 Image Engine</label>
-                  <div className="mt-2 flex items-center gap-2 rounded-lg bg-[#F5EDE6] p-1">
+                  <div className="mt-2 grid grid-cols-3 gap-1.5 rounded-lg bg-[#F5EDE6] p-1">
                     <button
                       type="button"
                       onClick={() => setImageMode('editorial_composite')}
-                      className={`flex-1 rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                      className={`rounded-md px-2 py-1.5 text-[11px] font-semibold transition-colors ${
                         imageMode === 'editorial_composite'
                           ? 'bg-white text-[#22181C] shadow-xs'
                           : 'text-[#6B5860] hover:text-[#22181C]'
                       }`}
                     >
-                      Editorial 1000×1500
+                      Editorial
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setImageMode('cloudflare_ai')}
+                      className={`rounded-md px-2 py-1.5 text-[11px] font-semibold transition-colors ${
+                        imageMode === 'cloudflare_ai'
+                          ? 'bg-white text-[#22181C] shadow-xs'
+                          : 'text-[#6B5860] hover:text-[#22181C]'
+                      }`}
+                    >
+                      Cloudflare AI
                     </button>
                     <button
                       type="button"
                       onClick={() => setImageMode('gemini_ai')}
-                      className={`flex-1 rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                      className={`rounded-md px-2 py-1.5 text-[11px] font-semibold transition-colors ${
                         imageMode === 'gemini_ai'
                           ? 'bg-white text-[#22181C] shadow-xs'
                           : 'text-[#6B5860] hover:text-[#22181C]'
                       }`}
                     >
-                      Gemini AI Image
+                      Gemini AI
                     </button>
                   </div>
                 </div>
@@ -213,8 +224,10 @@ export function PinGeneratorView({
 
               <p className="text-xs leading-relaxed text-[#6B5860]">
                 {imageMode === 'gemini_ai'
-                  ? 'Gemini AI Image uses Gemini image generation resized cleanly to 1000×1500 PNG. Requires a billing-enabled GEMINI_API_KEY in Settings > Secrets.'
-                  : 'Editorial 1000×1500 renders a crisp studio PNG using your uploaded product image, Gemini-analyzed selling points, and pink/beige editorial typography.'}
+                  ? 'Gemini AI Image uses Gemini image generation resized cleanly to 1000×1500 PNG. Requires a billing-enabled GEMINI_API_KEY.'
+                  : imageMode === 'cloudflare_ai'
+                  ? 'Free Cloudflare AI generates a brand-new 1000×1500 AI lifestyle background (10,000 free Neurons/day) and composites your real product image cleanly on top. Requires CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN.'
+                  : 'Editorial 1000×1500 renders a full-bleed studio PNG using your uploaded product image, Gemini-analyzed selling points, and crisp typography.'}
               </p>
             </div>
 
@@ -272,13 +285,16 @@ export function PinGeneratorView({
         {error && (
           <div className="mt-5 flex items-start gap-2.5 rounded-xl border border-[#F5C2D1] bg-[#FDF2F5] p-4 text-xs text-[#9D174D]">
             <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-            <div className="space-y-1">
+            <div className="min-w-0 flex-1 space-y-1">
               <p className="font-semibold">Generation Error</p>
-              <p>{error}</p>
+              <p className="break-words">{error}</p>
               {imageMode === 'gemini_ai' && (
                 <button
                   type="button"
-                  onClick={() => setImageMode('editorial_composite')}
+                  onClick={() => {
+                    setImageMode('editorial_composite');
+                    setError(null);
+                  }}
                   className="mt-1 inline-block font-semibold underline"
                 >
                   Switch to Editorial 1000×1500 Composite mode

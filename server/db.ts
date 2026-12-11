@@ -364,6 +364,14 @@ export function getAutomationSettings(): AutomationSettings {
   const lastRunDate = row.last_run_date ? String(row.last_run_date) : null;
   const nextScheduledAt = computeNextScheduledAt(runTimeUtc, lastRunDate, enabled);
 
+  const rawPreferred = String(row.preferred_image_mode || '');
+  const preferredImageMode: ImageSourceMode =
+    rawPreferred === 'cloudflare_ai'
+      ? 'cloudflare_ai'
+      : rawPreferred === 'gemini_ai'
+      ? 'gemini_ai'
+      : 'editorial_composite';
+
   return {
     enabled,
     pinsPerDay: Number(row.pins_per_day) === 3 ? 3 : 2,
@@ -371,7 +379,7 @@ export function getAutomationSettings(): AutomationSettings {
     timezoneLabel: String(row.timezone_label || 'UTC'),
     publishingMode: (row.publishing_mode as PublishingMode) === 'auto' ? 'auto' : 'manual',
     autoPublishConfirmed: Boolean(row.auto_publish_confirmed),
-    preferredImageMode: (row.preferred_image_mode as ImageSourceMode) === 'editorial_composite' ? 'editorial_composite' : 'gemini_ai',
+    preferredImageMode,
     lastRunAt: row.last_run_at ? String(row.last_run_at) : null,
     lastRunDate,
     lastRunSummary: row.last_run_summary ? String(row.last_run_summary) : null,
@@ -406,6 +414,8 @@ export function updateAutomationSettings(patch: Partial<{
   const nextImageMode: ImageSourceMode =
     patch.preferredImageMode === 'editorial_composite'
       ? 'editorial_composite'
+      : patch.preferredImageMode === 'cloudflare_ai'
+      ? 'cloudflare_ai'
       : patch.preferredImageMode === 'gemini_ai'
       ? 'gemini_ai'
       : current.preferredImageMode;

@@ -28,10 +28,22 @@ export function getPinterestApiBase(): string {
 
 export function getAppBaseUrl(): string {
   const envUrl = cleanEnvValue(process.env.APP_URL);
-  if (envUrl && envUrl !== 'MY_APP_URL' && (envUrl.startsWith('https://') || envUrl.startsWith('http://'))) {
-    return envUrl.replace(/\/+$/, '');
+  if (
+    envUrl &&
+    envUrl !== 'MY_APP_URL' &&
+    !/\s/.test(envUrl) &&
+    (envUrl.startsWith('https://') || envUrl.startsWith('http://'))
+  ) {
+    try {
+      const parsed = new URL(envUrl);
+      if (parsed.hostname && !/\s/.test(parsed.hostname)) {
+        return envUrl.replace(/\/+$/, '');
+      }
+    } catch {
+      // Fall through to RAILWAY_PUBLIC_DOMAIN
+    }
   }
-  const railwayDomain = cleanEnvValue(process.env.RAILWAY_PUBLIC_DOMAIN);
+  const railwayDomain = cleanEnvValue(process.env.RAILWAY_PUBLIC_DOMAIN).replace(/\s+/g, '');
   if (railwayDomain) {
     return `https://${railwayDomain.replace(/\/+$/, '')}`;
   }

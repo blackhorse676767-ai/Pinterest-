@@ -66,6 +66,7 @@ export async function runPinGenerationForProduct(options: {
       concept: { ...concept, seoTitle: candidateTitle },
       sellingPoints: analysis.sellingPoints,
       mode: imageMode,
+      conceptIndex: i + 1,
     });
 
     const insertResult = db
@@ -111,7 +112,13 @@ export async function runPinGenerationForProduct(options: {
         designConcept: savedPin.conceptName,
         seoTitle: savedPin.seoTitle,
         eventType: 'generated',
-        details: `Generated 1000x1500 pin (${imageMode === 'gemini_ai' ? 'Gemini AI' : 'Editorial Composite'}) via ${options.triggerSource}`,
+        details: `Generated 1000x1500 pin (${
+          imageMode === 'gemini_ai'
+            ? 'Gemini AI'
+            : imageMode === 'cloudflare_ai'
+            ? 'Cloudflare AI + Product'
+            : 'Editorial Composite'
+        }) via ${options.triggerSource}`,
       });
 
       const shouldAutoPublish =

@@ -1,5 +1,6 @@
 import { GoogleGenAI, Type } from '@google/genai';
-import sharp from 'sharp';
+import opentype, { type Font } from 'opentype.js';
+import sharp, { type OverlayOptions } from 'sharp';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -158,23 +159,76 @@ Requirements:
   };
 }
 
-function escapeXml(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
+let cachedFonts: { display: Font; body: Font; bold: Font } | null = null;
+
+function loadWoffFont(relPath: string): Font {
+  const fullPath = path.resolve(process.cwd(), relPath);
+  const buf = fs.readFileSync(fullPath);
+  const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+  return opentype.parse(ab);
 }
 
-function wrapLines(text: string, maxCharsPerLine: number, maxLines: number): string[] {
-  const words = text.trim().split(/\s+/);
+function getEditorialFonts(): { display: Font; body: Font; bold: Font } {
+  if (!cachedFonts) {
+    cachedFonts = {
+      display: loadWoffFont('node_modules/@fontsource/playfair-display/files/playfair-display-latin-700-normal.woff'),
+      body: loadWoffFont('node_modules/@fontsource/plus-jakarta-sans/files/plus-jakarta-sans-latin-500-normal.woff'),
+      bold: loadWoffFont('node_modules/@fontsource/plus-jakarta-sans/files/plus-jakarta-sans-latin-700-normal.woff'),
+    };
+  }
+  return cachedFonts;
+}
+
+function sanitizeForFont(font: Font, text: string): string {
+  const normalized = text
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\u2022/g, '·')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  let out = '';
+  for (const ch of normalized) {
+    if (ch === ' ' || font.charToGlyphIndex(ch) > 0) {
+      out += ch;
+    } else if (ch === '·') {
+      out += font.charToGlyphIndex('|') > 0 ? '|' : '-';
+    }
+  }
+  return out.trim();
+}
+
+function measureFontWidth(font: Font, text: string, fontSize: number, letterSpacing = 0): number {
+  const clean = sanitizeForFont(font, text);
+  if (!clean) return 0;
+  const scale = fontSize / font.unitsPerEm;
+  let width = 0;
+  let prevGlyph: opentype.Glyph | null = null;
+  for (let i = 0; i < clean.length; i++) {
+    const glyph = font.charToGlyph(clean[i]);
+    if (prevGlyph) {
+      width += font.getKerningValue(prevGlyph, glyph) * scale;
+    }
+    width += (glyph.advanceWidth || 0) * scale;
+    if (i < clean.length - 1 && letterSpacing > 0) {
+      width += letterSpacing;
+    }
+    prevGlyph = glyph;
+  }
+  return width;
+}
+
+function wrapLinesForFont(font: Font, text: string, fontSize: number, maxWidth: number, maxLines: number): string[] {
+  const cleaned = sanitizeForFont(font, text);
+  if (!cleaned) return [];
+  const words = cleaned.split(/\s+/);
   const lines: string[] = [];
   let current = '';
 
   for (const word of words) {
     const candidate = current ? `${current} ${word}` : word;
-    if (candidate.length <= maxCharsPerLine) {
+    if (measureFontWidth(font, candidate, fontSize) <= maxWidth) {
       current = candidate;
     } else {
       if (current) lines.push(current);
@@ -188,8 +242,44 @@ function wrapLines(text: string, maxCharsPerLine: number, maxLines: number): str
   return lines.slice(0, maxLines);
 }
 
-async function resolveProductPreviewBuffer(product: EtsyProduct): Promise<Buffer | null> {
-  const firstImg = product.images[0];
+function renderVectorText(
+  font: Font,
+  text: string,
+  x: number,
+  y: number,
+  fontSize: number,
+  fill: string,
+  align: 'left' | 'center' = 'left',
+  letterSpacing = 0
+): string {
+  const clean = sanitizeForFont(font, text);
+  if (!clean) return '';
+
+  const scale = fontSize / font.unitsPerEm;
+  const totalWidth = measureFontWidth(font, clean, fontSize, letterSpacing);
+  let cursorX = align === 'center' ? x - totalWidth / 2 : x;
+  let prevGlyph: opentype.Glyph | null = null;
+  const paths: string[] = [];
+
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+    const glyph = font.charToGlyph(ch);
+    if (prevGlyph) {
+      cursorX += font.getKerningValue(prevGlyph, glyph) * scale;
+    }
+    if (ch !== ' ') {
+      const d = glyph.getPath(cursorX, y, fontSize).toPathData(2);
+      if (d) paths.push(`<path d="${d}" fill="${fill}" />`);
+    }
+    cursorX += (glyph.advanceWidth || 0) * scale + (letterSpacing > 0 ? letterSpacing : 0);
+    prevGlyph = glyph;
+  }
+  return paths.join('');
+}
+
+async function resolveProductPreviewBuffer(product: EtsyProduct, imageIndex = 0): Promise<Buffer | null> {
+  if (!product.images.length) return null;
+  const firstImg = product.images[imageIndex % product.images.length] || product.images[0];
   if (!firstImg) return null;
 
   try {
@@ -239,8 +329,9 @@ export async function generatePinImage1000x1500(params: {
   concept: GeneratedPinConcept;
   sellingPoints: string[];
   mode: ImageSourceMode;
+  conceptIndex?: number;
 }): Promise<string> {
-  const { product, concept, sellingPoints, mode } = params;
+  const { product, concept, sellingPoints, mode, conceptIndex = 1 } = params;
   const filename = `pin_${product.id}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.png`;
   const outputPath = path.resolve(PINS_DIR, filename);
 
@@ -251,7 +342,7 @@ export async function generatePinImage1000x1500(params: {
   if (mode === 'gemini_ai') {
     const ai = getGeminiClient();
     const parts: Array<{ text: string } | { inlineData: { data: string; mimeType: string } }> = [];
-    const productImgBuf = await resolveProductPreviewBuffer(product);
+    const productImgBuf = await resolveProductPreviewBuffer(product, Math.max(0, conceptIndex - 1));
 
     if (productImgBuf) {
       const resizedRef = await sharp(productImgBuf).resize(768, 768, { fit: 'inside' }).png().toBuffer();
@@ -264,21 +355,32 @@ export async function generatePinImage1000x1500(params: {
     }
 
     parts.push({
-      text: `Create an original vertical Pinterest pin aesthetic graphic (portrait 2:3 composition) for this digital PDF product: "${product.name}".
+      text: `Create an original full-bleed vertical Pinterest pin aesthetic photograph (edge-to-edge portrait 2:3 composition with no white borders) for this digital PDF product: "${product.name}".
 Art direction: ${concept.visualPrompt}
-Color palette: soft blush pink, warm beige, and crisp white studio styling.
+Color palette: soft blush pink, warm beige, and crisp studio styling.
 Include clean, high-contrast editorial typography space featuring the headline "${concept.headlineOverlay}" and subtitle "${concept.subheadlineOverlay}". No messy watermarks or distorted text.`,
     });
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.1-flash-lite-image',
-      contents: { parts },
-      config: {
-        imageConfig: {
-          aspectRatio: '3:4',
+    let response;
+    try {
+      response = await ai.models.generateContent({
+        model: 'gemini-3.1-flash-lite-image',
+        contents: { parts },
+        config: {
+          imageConfig: {
+            aspectRatio: '3:4',
+          },
         },
-      },
-    });
+      });
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
+      if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED') || raw.includes('quota')) {
+        throw new Error(
+          'Gemini AI Image requires a billing-enabled GEMINI_API_KEY (Free Tier image quota is 0). Switch to "Editorial 1000×1500" mode to generate pins using your uploaded product image.'
+        );
+      }
+      throw err;
+    }
 
     let imageBuffer: Buffer | null = null;
     for (const part of response.candidates?.[0]?.content?.parts ?? []) {
@@ -290,7 +392,7 @@ Include clean, high-contrast editorial typography space featuring the headline "
 
     if (!imageBuffer) {
       throw new Error(
-        'Gemini image model did not return image bytes. Verify your paid API key in Settings > Secrets or use Editorial 1000x1500 Composite mode.'
+        'Gemini image model did not return image bytes. Verify your billing-enabled GEMINI_API_KEY or switch to Editorial 1000×1500 mode.'
       );
     }
 
@@ -302,61 +404,286 @@ Include clean, high-contrast editorial typography space featuring the headline "
     return `/media/pins/${filename}`;
   }
 
-  // Editorial 1000 x 1500 Server-Side Composite using Sharp + SVG + Product Image
+  const fonts = getEditorialFonts();
   const accent = concept.accentHex || '#C84B78';
   const bgTint = concept.bgTintHex || '#FAF3EE';
-  const headlineLines = wrapLines(concept.headlineOverlay, 22, 3);
-  const subLines = wrapLines(concept.subheadlineOverlay, 38, 2);
-  const bulletLines = sellingPoints.slice(0, 3).map((pt) => wrapLines(pt, 42, 1)[0] || '');
+  const productImgBuf = await resolveProductPreviewBuffer(product, Math.max(0, conceptIndex - 1));
 
-  const productImgBuf = await resolveProductPreviewBuffer(product);
+  if (mode === 'cloudflare_ai') {
+    const cfAccountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim().replace(/^["']|["']$/g, '');
+    const cfToken = process.env.CLOUDFLARE_API_TOKEN?.trim().replace(/^["']|["']$/g, '');
+    const cfModel =
+      process.env.CLOUDFLARE_IMAGE_MODEL?.trim().replace(/^["']|["']$/g, '') ||
+      '@cf/black-forest-labs/flux-1-schnell';
 
-  const headlineSvg = headlineLines
-    .map(
-      (line, idx) =>
-        `<text x="500" y="${210 + idx * 66}" text-anchor="middle" font-family="Georgia, 'Times New Roman', serif" font-size="54" font-weight="700" fill="#22181C">${escapeXml(
-          line
-        )}</text>`
-    )
+    if (!cfAccountId || !cfToken) {
+      throw new Error(
+        'CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN must be set in Railway Variables (or AI Studio Secrets) to use Free Cloudflare AI.'
+      );
+    }
+
+    const scenePrompt = `Editorial lifestyle studio background photograph for a Pinterest pin: ${concept.visualPrompt}. Warm natural morning sunlight, soft neutral beige and blush cream aesthetic desk styling, subtle botanical shadows, clean open uncluttered center surface, shallow depth of field, photorealistic photography, strictly no text, no letters, no words, no numbers, no watermark.`;
+
+    const cfRes = await fetch(
+      `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfAccountId)}/ai/run/${cfModel}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${cfToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          prompt: scenePrompt.slice(0, 1900),
+          steps: 4,
+          seed: Math.floor(Math.random() * 2147483647),
+        }),
+      }
+    );
+
+    const contentType = cfRes.headers.get('content-type') || '';
+    let aiBgBuffer: Buffer | null = null;
+
+    if (!cfRes.ok) {
+      const errBody = (await cfRes.json().catch(() => ({}))) as {
+        errors?: Array<{ message?: string }>;
+        error?: string;
+      };
+      const cfMsg = errBody.errors?.[0]?.message || errBody.error || `HTTP ${cfRes.status}`;
+      throw new Error(`Cloudflare AI image error: ${cfMsg}`);
+    }
+
+    if (contentType.includes('application/json')) {
+      const json = (await cfRes.json()) as {
+        success?: boolean;
+        result?: { image?: string };
+        errors?: Array<{ message?: string }>;
+      };
+      if (json.success === false || !json.result?.image) {
+        const cfMsg = json.errors?.[0]?.message || 'Cloudflare AI did not return an image.';
+        throw new Error(`Cloudflare AI image error: ${cfMsg}`);
+      }
+      aiBgBuffer = Buffer.from(json.result.image, 'base64');
+    } else {
+      aiBgBuffer = Buffer.from(await cfRes.arrayBuffer());
+    }
+
+    const fullBleedBg = await sharp(aiBgBuffer)
+      .resize(1000, 1500, { fit: 'cover', position: 'centre' })
+      .png()
+      .toBuffer();
+
+    const headlineLines = wrapLinesForFont(fonts.display, concept.headlineOverlay, 56, 860, 2);
+    const subLines = wrapLinesForFont(fonts.body, concept.subheadlineOverlay, 27, 840, 2);
+    const startHeadlineY = headlineLines.length === 1 ? 1292 : 1236;
+
+    const headlinePaths = headlineLines
+      .map((line, idx) => renderVectorText(fonts.display, line, 72, startHeadlineY + idx * 68, 56, '#FFFFFF', 'left'))
+      .join('\n');
+    const subStartY = startHeadlineY + headlineLines.length * 68 + 12;
+    const subPaths = subLines
+      .map((line, idx) => renderVectorText(fonts.body, line, 72, subStartY + idx * 36, 27, '#F2E8E2', 'left'))
+      .join('\n');
+    const kickerPath = renderVectorText(
+      fonts.bold,
+      'INSTANT DIGITAL PDF',
+      72,
+      startHeadlineY - 76,
+      20,
+      '#F6B8CC',
+      'left',
+      3.5
+    );
+
+    const composites: OverlayOptions[] = [];
+
+    if (productImgBuf) {
+      // Soft framed real product showcase floating cleanly over the AI lifestyle background
+      const frameW = 740;
+      const frameH = 740;
+      const frameLeft = 130;
+      const frameTop = 148;
+
+      const roundedMask = Buffer.from(
+        `<svg width="${frameW}" height="${frameH}" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="${frameW}" height="${frameH}" rx="24" fill="#FFFFFF"/></svg>`
+      );
+
+      const roundedProduct = await sharp(productImgBuf)
+        .resize(frameW, frameH, { fit: 'cover', position: 'centre' })
+        .composite([{ input: roundedMask, blend: 'dest-in' }])
+        .png()
+        .toBuffer();
+
+      const shadowAndFrameSvg = `
+      <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <filter id="cardShadow" x="-15%" y="-15%" width="130%" height="130%">
+            <feDropShadow dx="0" dy="18" stdDeviation="24" flood-color="#1A0F14" flood-opacity="0.34" />
+          </filter>
+        </defs>
+        <rect x="${frameLeft - 14}" y="${frameTop - 14}" width="${frameW + 28}" height="${frameH + 28}" rx="32" fill="#FFFFFF" filter="url(#cardShadow)" />
+      </svg>`;
+
+      composites.push({ input: Buffer.from(shadowAndFrameSvg), top: 0, left: 0 });
+      composites.push({ input: roundedProduct, top: frameTop, left: frameLeft });
+    }
+
+    const overlaySvg = `
+    <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="cfBottomScrim" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#191014" stop-opacity="0" />
+          <stop offset="38%" stop-color="#191014" stop-opacity="0.58" />
+          <stop offset="100%" stop-color="#191014" stop-opacity="0.92" />
+        </linearGradient>
+      </defs>
+      <rect x="0" y="880" width="1000" height="620" fill="url(#cfBottomScrim)" />
+      <rect x="72" y="${startHeadlineY - 104}" width="64" height="4" rx="2" fill="${accent}" />
+      ${kickerPath}
+      ${headlinePaths}
+      ${subPaths}
+    </svg>`;
+
+    composites.push({ input: Buffer.from(overlaySvg), top: 0, left: 0 });
+
+    await sharp(fullBleedBg)
+      .composite(composites)
+      .png({ quality: 92 })
+      .toFile(outputPath);
+
+    return `/media/pins/${filename}`;
+  }
+
+  // Editorial 1000 x 1500 Full-Bleed Edge-to-Edge Studio Composite with Vector Fonts
+
+  if (productImgBuf) {
+    const cropPositions: Array<'attention' | 'centre' | 'entropy'> = ['attention', 'centre', 'entropy'];
+    const cropPosition = cropPositions[(Math.max(1, conceptIndex) - 1) % cropPositions.length];
+
+    const fullBleedPhoto = await sharp(productImgBuf)
+      .resize(1000, 1500, { fit: 'cover', position: cropPosition })
+      .png()
+      .toBuffer();
+
+    const isBannerStyle = conceptIndex % 2 === 0;
+
+    if (!isBannerStyle) {
+      // Variant A: Full-bleed edge-to-edge photo + sleek bottom dark editorial scrim
+      const headlineLines = wrapLinesForFont(fonts.display, concept.headlineOverlay, 56, 860, 2);
+      const subLines = wrapLinesForFont(fonts.body, concept.subheadlineOverlay, 27, 840, 2);
+      const startHeadlineY = headlineLines.length === 1 ? 1292 : 1236;
+
+      const headlinePaths = headlineLines
+        .map((line, idx) => renderVectorText(fonts.display, line, 72, startHeadlineY + idx * 68, 56, '#FFFFFF', 'left'))
+        .join('\n');
+      const subStartY = startHeadlineY + headlineLines.length * 68 + 12;
+      const subPaths = subLines
+        .map((line, idx) => renderVectorText(fonts.body, line, 72, subStartY + idx * 36, 27, '#F2E8E2', 'left'))
+        .join('\n');
+      const kickerPath = renderVectorText(
+        fonts.bold,
+        'INSTANT DIGITAL PDF',
+        72,
+        startHeadlineY - 76,
+        20,
+        '#F6B8CC',
+        'left',
+        3.5
+      );
+
+      const overlaySvg = `
+      <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="bottomScrim" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#191014" stop-opacity="0" />
+            <stop offset="38%" stop-color="#191014" stop-opacity="0.58" />
+            <stop offset="100%" stop-color="#191014" stop-opacity="0.92" />
+          </linearGradient>
+        </defs>
+        <rect x="0" y="880" width="1000" height="620" fill="url(#bottomScrim)" />
+        <rect x="72" y="${startHeadlineY - 104}" width="64" height="4" rx="2" fill="${accent}" />
+        ${kickerPath}
+        ${headlinePaths}
+        ${subPaths}
+      </svg>`;
+
+      await sharp(fullBleedPhoto)
+        .composite([{ input: Buffer.from(overlaySvg), top: 0, left: 0 }])
+        .png({ quality: 92 })
+        .toFile(outputPath);
+
+      return `/media/pins/${filename}`;
+    }
+
+    // Variant B: Full-bleed edge-to-edge photo + floating warm-cream editorial bottom band
+    const headlineLines = wrapLinesForFont(fonts.display, concept.headlineOverlay, 50, 810, 2);
+    const subLines = wrapLinesForFont(fonts.body, concept.subheadlineOverlay, 25, 790, 2);
+    const startHeadlineY = headlineLines.length === 1 ? 1278 : 1236;
+
+    const kickerPath = renderVectorText(
+      fonts.bold,
+      'DIGITAL PDF DOWNLOAD',
+      500,
+      1158,
+      19,
+      accent,
+      'center',
+      3.5
+    );
+    const headlinePaths = headlineLines
+      .map((line, idx) => renderVectorText(fonts.display, line, 500, startHeadlineY + idx * 62, 50, '#22181C', 'center'))
+      .join('\n');
+    const subStartY = startHeadlineY + headlineLines.length * 62 + 8;
+    const subPaths = subLines
+      .map((line, idx) => renderVectorText(fonts.body, line, 500, subStartY + idx * 34, 25, '#5E4B52', 'center'))
+      .join('\n');
+
+    const overlaySvg = `
+    <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
+      <rect x="44" y="1096" width="912" height="356" rx="22" fill="#FCF8F4" fill-opacity="0.97" stroke="#E8DCD4" stroke-width="2" />
+      <line x1="420" y1="1176" x2="580" y2="1176" stroke="${accent}" stroke-width="2.5" opacity="0.55" />
+      ${kickerPath}
+      ${headlinePaths}
+      ${subPaths}
+    </svg>`;
+
+    await sharp(fullBleedPhoto)
+      .composite([{ input: Buffer.from(overlaySvg), top: 0, left: 0 }])
+      .png({ quality: 92 })
+      .toFile(outputPath);
+
+    return `/media/pins/${filename}`;
+  }
+
+  // Fallback full-bleed 1000 x 1500 studio layout when no product image is uploaded
+  const headlineLines = wrapLinesForFont(fonts.display, concept.headlineOverlay, 56, 820, 3);
+  const subLines = wrapLinesForFont(fonts.body, concept.subheadlineOverlay, 27, 780, 2);
+  const titleLines = wrapLinesForFont(fonts.display, product.name, 38, 660, 2);
+  const bulletLines = sellingPoints.slice(0, 3);
+
+  const kickerPath = renderVectorText(fonts.bold, 'DIGITAL PDF · INSTANT DOWNLOAD', 500, 128, 20, accent, 'center', 3.5);
+  const headlinePaths = headlineLines
+    .map((line, idx) => renderVectorText(fonts.display, line, 500, 224 + idx * 68, 56, '#22181C', 'center'))
     .join('\n');
-
-  const subSvg = subLines
-    .map(
-      (line, idx) =>
-        `<text x="500" y="${418 + idx * 34}" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="24" font-weight="500" fill="#6E5A61">${escapeXml(
-          line
-        )}</text>`
-    )
+  const subPaths = subLines
+    .map((line, idx) => renderVectorText(fonts.body, line, 500, 446 + idx * 36, 27, '#6E5A61', 'center'))
     .join('\n');
-
-  const bulletsStartY = 1145;
+  const cardTitlePaths = titleLines
+    .map((line, idx) => renderVectorText(fonts.display, line, 500, 740 + idx * 48, 38, '#22181C', 'center'))
+    .join('\n');
+  const cardSubPath = renderVectorText(fonts.bold, concept.conceptName.toUpperCase(), 500, 880, 20, accent, 'center', 2.5);
   const bulletsSvg = bulletLines
-    .filter(Boolean)
-    .map(
-      (line, idx) => `
-      <circle cx="150" cy="${bulletsStartY + idx * 48 - 7}" r="5" fill="${accent}" />
-      <text x="172" y="${bulletsStartY + idx * 48}" font-family="Arial, Helvetica, sans-serif" font-size="24" font-weight="500" fill="#3A2B30">${escapeXml(
-        line
-      )}</text>`
-    )
+    .map((pt, idx) => {
+      const wrapped = wrapLinesForFont(fonts.body, pt, 24, 680, 1)[0] || '';
+      if (!wrapped) return '';
+      return `
+        <circle cx="152" cy="${1150 + idx * 52 - 7}" r="5" fill="${accent}" />
+        ${renderVectorText(fonts.body, wrapped, 174, 1150 + idx * 52, 24, '#3A2B30', 'left')}
+      `;
+    })
     .join('\n');
+  const ctaPath = renderVectorText(fonts.bold, 'GET INSTANT PDF DOWNLOAD', 500, 1384, 22, '#FFFFFF', 'center', 2);
 
-  const mockupPlaceholder = productImgBuf
-    ? ''
-    : `
-      <rect x="170" y="505" width="660" height="540" rx="22" fill="#FFFFFF" stroke="#E8DCD4" stroke-width="2" />
-      <rect x="210" y="545" width="580" height="460" rx="14" fill="#FDF8F5" stroke="#EFE4DD" stroke-width="1.5" />
-      <text x="500" y="750" text-anchor="middle" font-family="Georgia, serif" font-size="36" font-weight="600" fill="#22181C">${escapeXml(
-        wrapLines(product.name, 24, 1)[0] || 'Digital PDF Printable'
-      )}</text>
-      <text x="500" y="805" text-anchor="middle" font-family="Arial, sans-serif" font-size="22" fill="${accent}">Instant Digital PDF Download</text>
-      <line x1="360" y1="845" x2="640" y2="845" stroke="#E8D8DE" stroke-width="2" />
-      <text x="500" y="895" text-anchor="middle" font-family="Arial, sans-serif" font-size="20" fill="#7D686F">${escapeXml(
-        concept.conceptName
-      )}</text>
-    `;
-
-  const svgOverlay = `
+  const fallbackSvg = `
   <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
     <defs>
       <linearGradient id="bgGrad" x1="0" y1="0" x2="0" y2="1">
@@ -366,49 +693,21 @@ Include clean, high-contrast editorial typography space featuring the headline "
       </linearGradient>
     </defs>
     <rect width="1000" height="1500" fill="url(#bgGrad)" />
-    <rect x="40" y="40" width="920" height="1420" rx="28" fill="none" stroke="#E7D8CF" stroke-width="2" />
-
-    <!-- Top editorial kicker -->
-    <text x="500" y="118" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="20" font-weight="700" letter-spacing="4" fill="${accent}">DIGITAL PDF · INSTANT DOWNLOAD</text>
-    <line x1="380" y1="140" x2="620" y2="140" stroke="${accent}" stroke-width="2" opacity="0.45" />
-
-    ${headlineSvg}
-    ${subSvg}
-
-    <!-- Product Showcase Frame -->
-    <rect x="135" y="485" width="730" height="580" rx="26" fill="#FFFFFF" stroke="#E5D7CE" stroke-width="2" />
-    ${mockupPlaceholder}
-
-    <!-- Key Highlights -->
-    <line x1="135" y1="1100" x2="865" y2="1100" stroke="#EADFD7" stroke-width="1.5" />
+    ${kickerPath}
+    <line x1="380" y1="150" x2="620" y2="150" stroke="${accent}" stroke-width="2" opacity="0.45" />
+    ${headlinePaths}
+    ${subPaths}
+    <rect x="120" y="540" width="760" height="500" rx="26" fill="#FFFFFF" stroke="#E5D7CE" stroke-width="2" />
+    <rect x="155" y="575" width="690" height="430" rx="18" fill="#FDF8F5" stroke="#EFE4DD" stroke-width="1.5" />
+    ${cardTitlePaths}
+    <line x1="360" y1="836" x2="640" y2="836" stroke="#E8D8DE" stroke-width="2" />
+    ${cardSubPath}
     ${bulletsSvg}
-
-    <!-- Bottom CTA Bar -->
-    <rect x="210" y="1325" width="580" height="74" rx="37" fill="${accent}" />
-    <text x="500" y="1371" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="24" font-weight="700" letter-spacing="1.5" fill="#FFFFFF">GET INSTANT PDF DOWNLOAD</text>
+    <rect x="210" y="1338" width="580" height="74" rx="16" fill="${accent}" />
+    ${ctaPath}
   </svg>`;
 
-  const baseImage = sharp(Buffer.from(svgOverlay)).png();
-
-  if (productImgBuf) {
-    const framedProduct = await sharp(productImgBuf)
-      .resize(680, 530, { fit: 'cover', position: 'centre' })
-      .png()
-      .toBuffer();
-
-    await baseImage
-      .composite([
-        {
-          input: framedProduct,
-          top: 510,
-          left: 160,
-        },
-      ])
-      .png({ quality: 92 })
-      .toFile(outputPath);
-  } else {
-    await baseImage.toFile(outputPath);
-  }
+  await sharp(Buffer.from(fallbackSvg)).png({ quality: 92 }).toFile(outputPath);
 
   return `/media/pins/${filename}`;
 }

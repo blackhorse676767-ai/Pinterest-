@@ -185,7 +185,7 @@ export function AutomationSettingsView({
           {/* Preferred Image Mode */}
           <div>
             <label className="block text-xs font-semibold text-[#22181C]">Scheduled 1000×1500 Image Engine</label>
-            <div className="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div className="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
               <button
                 type="button"
                 onClick={() => setPreferredImageMode('editorial_composite')}
@@ -195,8 +195,20 @@ export function AutomationSettingsView({
                     : 'border-[#EAE0D8] bg-[#FCF9F6]'
                 }`}
               >
-                <div className="font-semibold text-[#22181C]">Editorial 1000×1500 Composite</div>
-                <div className="mt-0.5 text-[#6B5860]">Uses your product image + Gemini copy</div>
+                <div className="font-semibold text-[#22181C]">Editorial 1000×1500</div>
+                <div className="mt-0.5 text-[#6B5860]">Your product image + Gemini copy</div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreferredImageMode('cloudflare_ai')}
+                className={`rounded-xl border p-3 text-left text-xs transition-colors ${
+                  preferredImageMode === 'cloudflare_ai'
+                    ? 'border-[#C83E6B] bg-[#FDF2F6]'
+                    : 'border-[#EAE0D8] bg-[#FCF9F6]'
+                }`}
+              >
+                <div className="font-semibold text-[#22181C]">Free Cloudflare AI</div>
+                <div className="mt-0.5 text-[#6B5860]">Free AI scene + your product</div>
               </button>
               <button
                 type="button"
@@ -207,7 +219,7 @@ export function AutomationSettingsView({
                     : 'border-[#EAE0D8] bg-[#FCF9F6]'
                 }`}
               >
-                <div className="font-semibold text-[#22181C]">Gemini AI Image Generation</div>
+                <div className="font-semibold text-[#22181C]">Gemini AI Image</div>
                 <div className="mt-0.5 text-[#6B5860]">Requires paid GEMINI_API_KEY</div>
               </button>
             </div>

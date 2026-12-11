@@ -309,11 +309,18 @@ async function startServer() {
         useFairRotation?: boolean;
       };
 
+      const resolvedMode: ImageSourceMode =
+        imageMode === 'editorial_composite'
+          ? 'editorial_composite'
+          : imageMode === 'cloudflare_ai'
+          ? 'cloudflare_ai'
+          : 'gemini_ai';
+
       const targetProductId = useFairRotation ? null : productId ?? null;
       const result = await runPinGenerationForProduct({
         productId: targetProductId,
         count: count === 3 ? 3 : 2,
-        imageMode: imageMode === 'editorial_composite' ? 'editorial_composite' : 'gemini_ai',
+        imageMode: resolvedMode,
         autoPublishIfEnabled: false,
         triggerSource: 'manual',
       });
@@ -414,7 +421,12 @@ async function startServer() {
       }
 
       const { imageMode } = req.body as { imageMode?: ImageSourceMode };
-      const mode: ImageSourceMode = imageMode === 'editorial_composite' ? 'editorial_composite' : 'gemini_ai';
+      const mode: ImageSourceMode =
+        imageMode === 'editorial_composite'
+          ? 'editorial_composite'
+          : imageMode === 'cloudflare_ai'
+          ? 'cloudflare_ai'
+          : 'gemini_ai';
 
       const newImagePath = await generatePinImage1000x1500({
         product,
@@ -433,6 +445,7 @@ async function startServer() {
         },
         sellingPoints: pin.sellingPoints,
         mode,
+        conceptIndex: pin.conceptIndex,
       });
 
       db.prepare(`UPDATE pins SET image_path = ?, image_mode = ? WHERE id = ?`).run(newImagePath, mode, id);

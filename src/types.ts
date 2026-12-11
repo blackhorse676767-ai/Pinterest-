@@ -14,7 +14,7 @@ export interface EtsyProduct {
 }
 
 export type PinStatus = 'pending_approval' | 'approved' | 'published' | 'rejected' | 'failed';
-export type ImageSourceMode = 'gemini_ai' | 'editorial_composite';
+export type ImageSourceMode = 'gemini_ai' | 'cloudflare_ai' | 'editorial_composite';
 
 export interface GeneratedPin {
   id: number;
