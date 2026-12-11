@@ -6,8 +6,20 @@ import { addHistoryEntry, db, PINS_DIR } from './db.ts';
 
 const PINTEREST_SCOPES = 'boards:read,boards:write,pins:read,pins:write,user_accounts:read';
 
+function cleanEnvValue(value?: string): string {
+  if (!value) return '';
+  let trimmed = value.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
 export function getPinterestApiBase(): string {
-  const configured = process.env.PINTEREST_API_BASE?.trim();
+  const configured = cleanEnvValue(process.env.PINTEREST_API_BASE);
   if (configured && configured.startsWith('https://')) {
     return configured.replace(/\/+$/, '');
   }
@@ -15,11 +27,11 @@ export function getPinterestApiBase(): string {
 }
 
 export function getAppBaseUrl(): string {
-  const envUrl = process.env.APP_URL?.trim();
+  const envUrl = cleanEnvValue(process.env.APP_URL);
   if (envUrl && envUrl !== 'MY_APP_URL' && (envUrl.startsWith('https://') || envUrl.startsWith('http://'))) {
     return envUrl.replace(/\/+$/, '');
   }
-  const railwayDomain = process.env.RAILWAY_PUBLIC_DOMAIN?.trim();
+  const railwayDomain = cleanEnvValue(process.env.RAILWAY_PUBLIC_DOMAIN);
   if (railwayDomain) {
     return `https://${railwayDomain.replace(/\/+$/, '')}`;
   }
@@ -30,9 +42,42 @@ export function getPinterestCallbackUrl(): string {
   return `${getAppBaseUrl()}/api/pinterest/callback`;
 }
 
+export function getClientIdDiagnostics(): {
+  valid: boolean;
+  hint: string;
+} {
+  const clientId = cleanEnvValue(process.env.PINTEREST_CLIENT_ID);
+  if (!clientId) {
+    return { valid: false, hint: 'PINTEREST_CLIENT_ID is missing.' };
+  }
+  if (/^\d+$/.test(clientId)) {
+    const tail = clientId.length > 4 ? clientId.slice(-4) : clientId;
+    return {
+      valid: true,
+      hint: `Numeric App ID detected (••••${tail}, ${clientId.length} digits)`,
+    };
+  }
+  if (clientId.startsWith('http://') || clientId.startsWith('https://')) {
+    return {
+      valid: false,
+      hint: 'Invalid format: PINTEREST_CLIENT_ID looks like a URL. Set it to your numeric Pinterest App ID.',
+    };
+  }
+  if (clientId.startsWith('pina_')) {
+    return {
+      valid: false,
+      hint: 'Invalid format: PINTEREST_CLIENT_ID looks like an access token. Set it to your numeric Pinterest App ID.',
+    };
+  }
+  return {
+    valid: false,
+    hint: 'Invalid format: Pinterest App ID must contain digits only (check for spaces or App Secret pasted by mistake).',
+  };
+}
+
 export function isPinterestConfigured(): boolean {
-  const clientId = process.env.PINTEREST_CLIENT_ID?.trim();
-  const clientSecret = process.env.PINTEREST_CLIENT_SECRET?.trim();
+  const clientId = cleanEnvValue(process.env.PINTEREST_CLIENT_ID);
+  const clientSecret = cleanEnvValue(process.env.PINTEREST_CLIENT_SECRET);
   return Boolean(clientId && clientSecret);
 }
 
@@ -56,10 +101,14 @@ function getAuthRow(): PinterestAuthRow {
 }
 
 export function createPinterestAuthUrl(): string {
-  const clientId = process.env.PINTEREST_CLIENT_ID?.trim();
-  const clientSecret = process.env.PINTEREST_CLIENT_SECRET?.trim();
+  const clientId = cleanEnvValue(process.env.PINTEREST_CLIENT_ID);
+  const clientSecret = cleanEnvValue(process.env.PINTEREST_CLIENT_SECRET);
   if (!clientId || !clientSecret) {
     throw new Error('PINTEREST_CLIENT_ID and PINTEREST_CLIENT_SECRET must be set in environment secrets before connecting.');
+  }
+  const diag = getClientIdDiagnostics();
+  if (!diag.valid) {
+    throw new Error(diag.hint);
   }
 
   const redirectUri = getPinterestCallbackUrl();
@@ -91,8 +140,8 @@ export async function exchangePinterestCode(code: string, state: string): Promis
 
   db.prepare(`DELETE FROM oauth_states WHERE state = ?`).run(state);
 
-  const clientId = process.env.PINTEREST_CLIENT_ID?.trim();
-  const clientSecret = process.env.PINTEREST_CLIENT_SECRET?.trim();
+  const clientId = cleanEnvValue(process.env.PINTEREST_CLIENT_ID);
+  const clientSecret = cleanEnvValue(process.env.PINTEREST_CLIENT_SECRET);
   if (!clientId || !clientSecret) {
     throw new Error('Pinterest OAuth credentials are not configured on the server.');
   }
@@ -179,8 +228,8 @@ async function getValidAccessToken(): Promise<string> {
     throw new Error('Pinterest access token expired and no refresh token is stored. Please reconnect Pinterest.');
   }
 
-  const clientId = process.env.PINTEREST_CLIENT_ID?.trim();
-  const clientSecret = process.env.PINTEREST_CLIENT_SECRET?.trim();
+  const clientId = cleanEnvValue(process.env.PINTEREST_CLIENT_ID);
+  const clientSecret = cleanEnvValue(process.env.PINTEREST_CLIENT_SECRET);
   if (!clientId || !clientSecret) {
     throw new Error('Pinterest OAuth credentials are missing on the server.');
   }
@@ -328,6 +377,8 @@ export async function getPinterestStatus(includeBoards = false): Promise<Pintere
     }
   }
 
+  const clientDiag = getClientIdDiagnostics();
+
   return {
     configured: isPinterestConfigured(),
     connected,
@@ -339,6 +390,8 @@ export async function getPinterestStatus(includeBoards = false): Promise<Pintere
     tokenExpiresAt: row.expires_at,
     apiBase: getPinterestApiBase(),
     callbackUrl: getPinterestCallbackUrl(),
+    clientIdValid: clientDiag.valid,
+    clientIdHint: clientDiag.hint,
     boards,
     lastError,
   };

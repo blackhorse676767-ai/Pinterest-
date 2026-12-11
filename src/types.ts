@@ -64,6 +64,8 @@ export interface PinterestStatus {
   tokenExpiresAt: string | null;
   apiBase: string;
   callbackUrl: string;
+  clientIdValid?: boolean;
+  clientIdHint?: string | null;
   boards: PinterestBoard[];
   lastError: string | null;
 }

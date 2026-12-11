@@ -520,13 +520,14 @@ async function startServer() {
       const { username } = await exchangePinterestCode(code, state);
       res.send(`<!doctype html><html><body style="font-family:sans-serif;padding:32px;background:#FAF6F2;color:#22181C;">
         <h2>Pinterest Connected${username ? ` (@${escapeHtml(username)})` : ''}</h2>
-        <p>Authorization successful. This window will close shortly.</p>
+        <p>Authorization successful. Redirecting back to BloomCraft Studio...</p>
+        <p><a href="/?pinterest=connected" style="color:#C83E6B;font-weight:600;">Return to BloomCraft Studio</a></p>
         <script>
           if (window.opener) {
             window.opener.postMessage({ type: 'PINTEREST_OAUTH_SUCCESS' }, '*');
             window.close();
           } else {
-            window.location.href = '/';
+            window.location.replace('/?pinterest=connected');
           }
         </script>
       </body></html>`);

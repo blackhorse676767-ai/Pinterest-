@@ -17,6 +17,9 @@ export function PinterestConnectionView({ status, onRefresh }: PinterestConnecti
   const [newBoardName, setNewBoardName] = useState('');
   const [newBoardDesc, setNewBoardDesc] = useState('');
   const [copied, setCopied] = useState(false);
+  const [copiedAuthUrl, setCopiedAuthUrl] = useState(false);
+  const [debugAuthUrl, setDebugAuthUrl] = useState<string | null>(null);
+  const [showTroubleshoot, setShowTroubleshoot] = useState(false);
   const [selectedBoardId, setSelectedBoardId] = useState(status?.selectedBoardId ?? '');
   const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
 
@@ -51,18 +54,48 @@ export function PinterestConnectionView({ status, onRefresh }: PinterestConnecti
     setFeedback(null);
     try {
       const { url } = await api.getPinterestAuthUrl();
+      setDebugAuthUrl(url);
       const popup = window.open(url, 'pinterest_oauth_popup', 'width=620,height=720');
       if (!popup) {
-        setConnecting(false);
-        setFeedback({
-          type: 'error',
-          message: 'Popup window was blocked by your browser. Please allow popups for this site and click Connect again.',
-        });
+        // Mobile browsers often block async window.open; navigate in the same tab seamlessly
+        window.location.assign(url);
       }
     } catch (err) {
       setConnecting(false);
       setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Unable to start Pinterest OAuth.' });
     }
+  };
+
+  const handleConnectSameTab = async () => {
+    setConnecting(true);
+    setFeedback(null);
+    try {
+      const { url } = await api.getPinterestAuthUrl();
+      setDebugAuthUrl(url);
+      window.location.assign(url);
+    } catch (err) {
+      setConnecting(false);
+      setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Unable to start Pinterest OAuth.' });
+    }
+  };
+
+  const handleGenerateDebugUrl = async () => {
+    setFeedback(null);
+    try {
+      const { url } = await api.getPinterestAuthUrl();
+      setDebugAuthUrl(url);
+      setShowTroubleshoot(true);
+    } catch (err) {
+      setShowTroubleshoot(true);
+      setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Unable to build Pinterest OAuth URL.' });
+    }
+  };
+
+  const handleCopyDebugAuthUrl = async () => {
+    if (!debugAuthUrl) return;
+    await navigator.clipboard.writeText(debugAuthUrl);
+    setCopiedAuthUrl(true);
+    setTimeout(() => setCopiedAuthUrl(false), 2000);
   };
 
   const handleReloadBoards = async () => {
@@ -157,6 +190,12 @@ export function PinterestConnectionView({ status, onRefresh }: PinterestConnecti
             </div>
           )}
 
+          {status?.configured && status.clientIdValid === false && (
+            <div className="rounded-xl border border-[#F5C2D1] bg-[#FDF2F5] px-4 py-3 text-xs font-medium text-[#9D174D]">
+              {status.clientIdHint}
+            </div>
+          )}
+
           {status?.lastError && (
             <div className="rounded-xl border border-[#F5C2D1] bg-[#FDF2F5] px-4 py-3 text-xs text-[#9D174D]">
               Last API notice: {status.lastError}
@@ -164,61 +203,125 @@ export function PinterestConnectionView({ status, onRefresh }: PinterestConnecti
           )}
 
           {/* Account Card */}
-          <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#EAE0D8] bg-[#FAF6F2] p-4">
-            <div className="flex items-center gap-3.5">
-              {status?.profileImage ? (
-                <img
-                  src={status.profileImage}
-                  alt={status.username || 'Pinterest profile'}
-                  referrerPolicy="no-referrer"
-                  className="h-12 w-12 rounded-full border border-[#EAE0D8] object-cover"
-                />
+          <div className="rounded-xl border border-[#EAE0D8] bg-[#FAF6F2] p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-center gap-3.5">
+                {status?.profileImage ? (
+                  <img
+                    src={status.profileImage}
+                    alt={status.username || 'Pinterest profile'}
+                    referrerPolicy="no-referrer"
+                    className="h-12 w-12 rounded-full border border-[#EAE0D8] object-cover"
+                  />
+                ) : (
+                  <div className="flex h-12 w-12 items-center justify-center rounded-full border border-[#EAE0D8] bg-white text-[#C83E6B]">
+                    <Link2 className="h-5 w-5" />
+                  </div>
+                )}
+
+                <div>
+                  <div className="flex items-center gap-2 text-sm font-semibold text-[#22181C]">
+                    {status?.connected ? (
+                      <>
+                        <CheckCircle2 className="h-4 w-4 text-[#15803D]" />
+                        <span>Connected{status.username ? ` as @${status.username}` : ''}</span>
+                      </>
+                    ) : (
+                      <span>Pinterest Not Connected</span>
+                    )}
+                  </div>
+                  <p className="text-xs text-[#6B5860]">
+                    {status?.connected
+                      ? `API Endpoint: ${status.apiBase}`
+                      : status?.configured
+                      ? status.clientIdHint || 'OAuth credentials detected. Click Connect to authorize.'
+                      : 'Add PINTEREST_CLIENT_ID and PINTEREST_CLIENT_SECRET in Railway Variables (or AI Studio Secrets).'}
+                  </p>
+                </div>
+              </div>
+
+              {status?.connected ? (
+                <button
+                  type="button"
+                  onClick={handleDisconnect}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#DFD2C8] bg-white px-3.5 py-2 text-xs font-semibold text-[#6B5860] hover:text-[#B91C1C]"
+                >
+                  <Unlink className="h-3.5 w-3.5" />
+                  Disconnect
+                </button>
               ) : (
-                <div className="flex h-12 w-12 items-center justify-center rounded-full border border-[#EAE0D8] bg-white text-[#C83E6B]">
-                  <Link2 className="h-5 w-5" />
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={connecting || !status?.configured || status?.clientIdValid === false}
+                    onClick={handleConnect}
+                    className="inline-flex items-center gap-2 rounded-lg bg-[#C83E6B] px-4 py-2 text-xs font-semibold text-white hover:bg-[#B0305B] disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <Link2 className="h-3.5 w-3.5" />
+                    {connecting ? 'Waiting for Pinterest...' : 'Connect Pinterest'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={connecting || !status?.configured || status?.clientIdValid === false}
+                    onClick={handleConnectSameTab}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#DFD2C8] bg-white px-3.5 py-2 text-xs font-semibold text-[#22181C] hover:bg-[#F5EDE6] disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    Open in Same Tab
+                  </button>
                 </div>
               )}
-
-              <div>
-                <div className="flex items-center gap-2 text-sm font-semibold text-[#22181C]">
-                  {status?.connected ? (
-                    <>
-                      <CheckCircle2 className="h-4 w-4 text-[#15803D]" />
-                      <span>Connected{status.username ? ` as @${status.username}` : ''}</span>
-                    </>
-                  ) : (
-                    <span>Pinterest Not Connected</span>
-                  )}
-                </div>
-                <p className="text-xs text-[#6B5860]">
-                  {status?.connected
-                    ? `API Endpoint: ${status.apiBase}`
-                    : status?.configured
-                    ? 'OAuth credentials detected. Click Connect to authorize.'
-                    : 'Add PINTEREST_CLIENT_ID and PINTEREST_CLIENT_SECRET in AI Studio Secrets.'}
-                </p>
-              </div>
             </div>
 
-            {status?.connected ? (
-              <button
-                type="button"
-                onClick={handleDisconnect}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#DFD2C8] bg-white px-3.5 py-2 text-xs font-semibold text-[#6B5860] hover:text-[#B91C1C]"
-              >
-                <Unlink className="h-3.5 w-3.5" />
-                Disconnect
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={connecting || !status?.configured}
-                onClick={handleConnect}
-                className="inline-flex items-center gap-2 rounded-lg bg-[#C83E6B] px-4 py-2 text-xs font-semibold text-white hover:bg-[#B0305B] disabled:opacity-50 whitespace-nowrap shrink-0"
-              >
-                <Link2 className="h-3.5 w-3.5" />
-                {connecting ? 'Waiting for Pinterest...' : 'Connect Pinterest'}
-              </button>
+            {!status?.connected && status?.configured && (
+              <div className="border-t border-[#EAE0D8] pt-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6B5860]">
+                  <span>
+                    On phone? Use <strong>Open in Same Tab</strong> after signing in at <span className="font-mono">www.pinterest.com</span> in Chrome.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => (showTroubleshoot ? setShowTroubleshoot(false) : handleGenerateDebugUrl())}
+                    className="font-semibold text-[#C83E6B] hover:underline shrink-0"
+                  >
+                    {showTroubleshoot ? 'Hide OAuth Link Check' : 'Verify OAuth Link'}
+                  </button>
+                </div>
+
+                {showTroubleshoot && (
+                  <div className="rounded-lg border border-[#EAE0D8] bg-white p-3 space-y-2 text-[11px] text-[#47383D]">
+                    <div>
+                      <strong>App ID:</strong> {status.clientIdHint || 'Unknown'}
+                    </div>
+                    <div className="break-all">
+                      <strong>Redirect URI:</strong> <span className="font-mono">{status.callbackUrl}</span>
+                    </div>
+                    <div>
+                      <strong>API Base:</strong> <span className="font-mono">{status.apiBase}</span>
+                    </div>
+                    {debugAuthUrl && (
+                      <div className="space-y-1.5 pt-1">
+                        <div className="flex items-center gap-2 rounded border border-[#EAE0D8] bg-[#FAF6F2] p-2">
+                          <code className="flex-1 truncate font-mono text-[10px] text-[#22181C]">{debugAuthUrl}</code>
+                          <button
+                            type="button"
+                            onClick={handleCopyDebugAuthUrl}
+                            className="inline-flex items-center gap-1 rounded border border-[#DFD2C8] bg-white px-2 py-1 text-[10px] font-semibold text-[#22181C] hover:bg-[#F5EDE6] shrink-0"
+                          >
+                            {copiedAuthUrl ? <Check className="h-3 w-3 text-[#15803D]" /> : <Copy className="h-3 w-3" />}
+                            {copiedAuthUrl ? 'Copied' : 'Copy URL'}
+                          </button>
+                        </div>
+                        <a
+                          href={debugAuthUrl}
+                          className="inline-flex items-center gap-1 font-semibold text-[#C83E6B] hover:underline"
+                        >
+                          Direct Pinterest Authorization Link <ExternalLink className="h-3 w-3" />
+                        </a>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             )}
           </div>
 
