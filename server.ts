@@ -23,6 +23,7 @@ import {
 import { generatePinImage1000x1500 } from './server/gemini.ts';
 import {
   createPinterestAuthUrl,
+  createPinterestBoard,
   disconnectPinterest,
   exchangePinterestCode,
   fetchPinterestBoards,
@@ -551,6 +552,24 @@ async function startServer() {
       res.json({ boards });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to fetch Pinterest boards.' });
+    }
+  });
+
+  app.post('/api/pinterest/boards', requireOwnerAuth, async (req, res) => {
+    try {
+      const { name, description, privacy } = req.body as {
+        name?: string;
+        description?: string;
+        privacy?: 'PUBLIC' | 'SECRET';
+      };
+      if (!name?.trim()) {
+        res.status(400).json({ error: 'Board name is required.' });
+        return;
+      }
+      const board = await createPinterestBoard(name, description || '', privacy === 'SECRET' ? 'SECRET' : 'PUBLIC');
+      res.status(201).json({ board });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create Pinterest board.' });
     }
   });
 

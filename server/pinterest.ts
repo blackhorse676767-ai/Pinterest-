@@ -235,25 +235,83 @@ export async function fetchPinterestBoards(): Promise<PinterestBoard[]> {
   const token = await getValidAccessToken();
   const apiBase = getPinterestApiBase();
 
-  const res = await fetch(`${apiBase}/v5/boards?page_size=50`, {
-    headers: { Authorization: `Bearer ${token}` },
+  const allBoards: PinterestBoard[] = [];
+  let bookmark: string | null = null;
+
+  for (let page = 0; page < 5; page += 1) {
+    const url = new URL(`${apiBase}/v5/boards`);
+    url.searchParams.set('page_size', '50');
+    if (bookmark) {
+      url.searchParams.set('bookmark', bookmark);
+    }
+
+    const res = await fetch(url.toString(), {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) {
+      const errMsg = String(data.message || `Failed to load Pinterest boards (HTTP ${res.status})`);
+      db.prepare(`UPDATE pinterest_auth SET last_error = ?, updated_at = datetime('now') WHERE id = 1`).run(errMsg);
+      throw new Error(errMsg);
+    }
+
+    const items = Array.isArray(data.items) ? (data.items as Record<string, unknown>[]) : [];
+    for (const b of items) {
+      allBoards.push({
+        id: String(b.id),
+        name: String(b.name || 'Untitled Board'),
+        description: b.description ? String(b.description) : '',
+        privacy: b.privacy ? String(b.privacy) : 'PUBLIC',
+        pinCount: Number(b.pin_count ?? 0),
+      });
+    }
+
+    bookmark = typeof data.bookmark === 'string' && data.bookmark ? data.bookmark : null;
+    if (!bookmark) break;
+  }
+
+  return allBoards;
+}
+
+export async function createPinterestBoard(
+  name: string,
+  description = '',
+  privacy: 'PUBLIC' | 'SECRET' = 'PUBLIC'
+): Promise<PinterestBoard> {
+  const token = await getValidAccessToken();
+  const apiBase = getPinterestApiBase();
+
+  const res = await fetch(`${apiBase}/v5/boards`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      name: name.trim().slice(0, 50),
+      description: description.trim().slice(0, 500),
+      privacy: privacy === 'SECRET' ? 'SECRET' : 'PUBLIC',
+    }),
   });
 
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) {
-    const errMsg = String(data.message || `Failed to load Pinterest boards (HTTP ${res.status})`);
+  if (!res.ok || !data.id) {
+    const errMsg = String(data.message || data.error || `Failed to create Pinterest board (HTTP ${res.status})`);
     db.prepare(`UPDATE pinterest_auth SET last_error = ?, updated_at = datetime('now') WHERE id = 1`).run(errMsg);
     throw new Error(errMsg);
   }
 
-  const items = Array.isArray(data.items) ? (data.items as Record<string, unknown>[]) : [];
-  return items.map((b) => ({
-    id: String(b.id),
-    name: String(b.name || 'Untitled Board'),
-    description: b.description ? String(b.description) : '',
-    privacy: b.privacy ? String(b.privacy) : 'PUBLIC',
-    pinCount: Number(b.pin_count ?? 0),
-  }));
+  const board: PinterestBoard = {
+    id: String(data.id),
+    name: String(data.name || name.trim()),
+    description: data.description ? String(data.description) : description.trim(),
+    privacy: data.privacy ? String(data.privacy) : privacy,
+    pinCount: Number(data.pin_count ?? 0),
+  };
+
+  selectDefaultPinterestBoard(board.id, board.name);
+  return board;
 }
 
 export async function getPinterestStatus(includeBoards = false): Promise<PinterestStatus> {

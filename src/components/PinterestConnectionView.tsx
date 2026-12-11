@@ -12,6 +12,10 @@ export function PinterestConnectionView({ status, onRefresh }: PinterestConnecti
   const [connecting, setConnecting] = useState(false);
   const [loadingBoards, setLoadingBoards] = useState(false);
   const [savingBoard, setSavingBoard] = useState(false);
+  const [creatingBoard, setCreatingBoard] = useState(false);
+  const [showCreateBoard, setShowCreateBoard] = useState(false);
+  const [newBoardName, setNewBoardName] = useState('');
+  const [newBoardDesc, setNewBoardDesc] = useState('');
   const [copied, setCopied] = useState(false);
   const [selectedBoardId, setSelectedBoardId] = useState(status?.selectedBoardId ?? '');
   const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
@@ -95,6 +99,29 @@ export function PinterestConnectionView({ status, onRefresh }: PinterestConnecti
     setSelectedBoardId('');
     setFeedback({ type: 'success', message: 'Pinterest account disconnected.' });
     await onRefresh(false);
+  };
+
+  const handleCreateBoard = async () => {
+    if (!newBoardName.trim()) return;
+    setCreatingBoard(true);
+    setFeedback(null);
+    try {
+      const { board } = await api.createPinterestBoard({
+        name: newBoardName.trim(),
+        description: newBoardDesc.trim(),
+        privacy: 'PUBLIC',
+      });
+      setSelectedBoardId(board.id);
+      setNewBoardName('');
+      setNewBoardDesc('');
+      setShowCreateBoard(false);
+      await onRefresh(true);
+      setFeedback({ type: 'success', message: `Created board "${board.name}" and selected it as default.` });
+    } catch (err) {
+      setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Could not create board.' });
+    } finally {
+      setCreatingBoard(false);
+    }
   };
 
   const handleCopyCallback = async () => {
@@ -197,23 +224,64 @@ export function PinterestConnectionView({ status, onRefresh }: PinterestConnecti
 
           {/* Board Picker */}
           {status?.connected && (
-            <div className="space-y-3 border-t border-[#EFE6DF] pt-5">
-              <div className="flex items-center justify-between">
+            <div className="space-y-4 border-t border-[#EFE6DF] pt-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="block text-xs font-semibold text-[#22181C]">Default Destination Pinterest Board</label>
-                <button
-                  type="button"
-                  onClick={handleReloadBoards}
-                  disabled={loadingBoards}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#C83E6B] hover:underline"
-                >
-                  <RefreshCw className={`h-3 w-3 ${loadingBoards ? 'animate-spin' : ''}`} />
-                  Refresh Boards
-                </button>
+                <div className="flex items-center gap-4">
+                  <button
+                    type="button"
+                    onClick={() => setShowCreateBoard((prev) => !prev)}
+                    className="text-xs font-semibold text-[#C83E6B] hover:underline"
+                  >
+                    {showCreateBoard ? 'Cancel New Board' : '+ New Board'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleReloadBoards}
+                    disabled={loadingBoards}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#C83E6B] hover:underline"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${loadingBoards ? 'animate-spin' : ''}`} />
+                    Refresh Boards
+                  </button>
+                </div>
               </div>
 
+              {(showCreateBoard || status.boards.length === 0) && (
+                <div className="rounded-xl border border-[#EAE0D8] bg-[#FAF6F2] p-4 space-y-3">
+                  <div className="text-xs font-semibold text-[#22181C]">Create a Pinterest Board</div>
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    <input
+                      type="text"
+                      value={newBoardName}
+                      onChange={(e) => setNewBoardName(e.target.value)}
+                      placeholder="Board name (e.g., Digital Planners)"
+                      className="rounded-lg border border-[#DFD2C8] bg-white px-3 py-2 text-xs text-[#22181C] focus:border-[#C83E6B] focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={newBoardDesc}
+                      onChange={(e) => setNewBoardDesc(e.target.value)}
+                      placeholder="Short description (optional)"
+                      className="rounded-lg border border-[#DFD2C8] bg-white px-3 py-2 text-xs text-[#22181C] focus:border-[#C83E6B] focus:outline-none"
+                    />
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={!newBoardName.trim() || creatingBoard}
+                      onClick={handleCreateBoard}
+                      className="rounded-lg bg-[#C83E6B] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#B0305B] disabled:opacity-50"
+                    >
+                      {creatingBoard ? 'Creating...' : 'Create Board'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {status.boards.length === 0 ? (
-                <div className="rounded-lg border border-[#EAE0D8] bg-[#FAF6F2] p-4 text-xs text-[#6B5860]">
-                  No boards found yet. Click Refresh Boards or create a board in your Pinterest account first.
+                <div className="rounded-lg border border-[#EAE0D8] bg-[#FCF9F6] p-3.5 text-xs text-[#6B5860]">
+                  No boards found yet. Create a board above or click Refresh Boards.
                 </div>
               ) : (
                 <div className="flex flex-wrap items-center gap-3">

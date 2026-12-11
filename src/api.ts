@@ -168,6 +168,12 @@ export const api = {
 
   getPinterestBoards: () => apiRequest<{ boards: PinterestBoard[] }>('/api/pinterest/boards'),
 
+  createPinterestBoard: (payload: { name: string; description?: string; privacy?: 'PUBLIC' | 'SECRET' }) =>
+    apiRequest<{ board: PinterestBoard }>('/api/pinterest/boards', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   selectPinterestBoard: (boardId: string, boardName: string) =>
     apiRequest<{ selectedBoardId: string; selectedBoardName: string }>('/api/pinterest/board', {
       method: 'POST',
