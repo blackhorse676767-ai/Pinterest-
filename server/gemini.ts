@@ -70,11 +70,11 @@ ${existingList}
 
 Requirements:
 1. Identify 4 concise, high-converting selling points specific to this digital PDF product.
-2. Create ${count} completely distinct pin concepts — each concept MUST use a DIFFERENT camera angle, desk surface, lighting mood, and prop arrangement (for example: Concept 1 = overhead 90-degree flatlay on travertine stone with matcha cup; Concept 2 = 45-degree side-angle tablet propped on wooden stand in a sunlit cafe with iced coffee and glasses; Concept 3 = close-up three-quarter perspective with a person's hand holding a stylus writing on the tablet beside linen books and warm candle).
+2. Create ${count} completely distinct pin concepts — each concept MUST change the desk surface, lighting mood, and surrounding props while keeping the digital planner/tablet large, crisp, and naturally positioned on the table (for example: Concept 1 = pale travertine marble desk with matcha latte and dried eucalyptus; Concept 2 = warm sunlit oak desk with ceramic mug, stacked linen books, and green pothos plant; Concept 3 = soft textured cream linen tabletop with iced coffee, amber candle, reading glasses, and stylus).
 3. For each concept:
    - conceptName: Short 2-4 word internal name for the design direction.
    - conceptAngle: 1 sentence explaining the marketing angle and audience hook.
-   - visualPrompt: Detailed prompt describing ONLY the brand-new camera angle, desk/table surface, natural lighting, and fresh styling props for this vertical 2:3 (1000x1500) lifestyle photograph, explicitly changing the setting and composition from the reference image while keeping a calmer darker bottom area for typography.
+   - visualPrompt: Detailed prompt describing ONLY the brand-new desk/table surface, natural lighting, and fresh styling props for this vertical 2:3 (1000x1500) lifestyle photograph, keeping the tablet large and clear in the upper two-thirds and a calmer darker bottom area for typography.
    - headlineOverlay: Punchy 4-8 word pin headline for the vertical graphic.
    - subheadlineOverlay: Clear, descriptive 10-18 word product description for the pin graphic (highlighting what is inside and the main benefit, e.g. "Hyperlinked daily, weekly and monthly PDF pages to plan calm, focused study weeks."). No URLs or hashtags.
    - seoTitle: High-converting Pinterest SEO title, max 95 characters, natural English.
@@ -498,8 +498,9 @@ Include clean, high-contrast editorial typography space featuring the headline "
     const cfModel =
       !envModel ||
       envModel === '@cf/black-forest-labs/flux-1-schnell' ||
-      envModel === '@cf/black-forest-labs/flux-2-klein-4b'
-        ? '@cf/black-forest-labs/flux-2-klein-9b'
+      envModel === '@cf/black-forest-labs/flux-2-klein-4b' ||
+      envModel === '@cf/black-forest-labs/flux-2-klein-9b'
+        ? '@cf/black-forest-labs/flux-2-dev'
         : envModel;
 
     if (!cfAccountId || !cfToken) {
@@ -509,15 +510,15 @@ Include clean, high-contrast editorial typography space featuring the headline "
     }
 
     const SCENE_DIRECTIONS = [
-      'Overhead 90-degree top-down flatlay camera angle on a pale travertine stone desk in crisp morning daylight. Tilt the tablet slightly diagonally in the upper-middle frame, styled with a matcha latte in a handmade ceramic cup, a cream linen journal, brass paperclips, and dried eucalyptus stems casting delicate leaf shadows.',
-      'Dynamic 45-degree three-quarter lifestyle camera angle in a cozy sunlit reading nook or minimalist cafe. Stand the tablet upright at an inviting viewing angle on a warm walnut surface beside an iced latte in ribbed glass, tortoiseshell reading glasses, soft sheer window curtains, and blurred greenery bokeh.',
-      'Close-up editorial perspective with a natural hand holding a sleek white stylus pen gently writing on the tablet screen, angled across a textured warm beige linen and pale oak tabletop beside an open clothbound book, an amber glass scented candle, and soft golden-hour window sunlight.',
-      'Elevated three-quarter studio shot on a soft matte cream plaster and warm blush-sand surface. Restage the tablet at a fresh perspective angle surrounded by a minimalist ceramic vase with dried botanicals, a fountain pen, an espresso cup, and dramatic architectural window-blind shadows.',
+      'Overhead top-down editorial flatlay on a pale travertine marble desk in crisp morning daylight. Keep the tablet large and gently tilted in the upper-middle frame, surrounded by a matcha latte in a handmade ceramic cup, a cream linen journal, brass paperclips, and dried eucalyptus stems casting soft morning shadows.',
+      'Slightly angled overhead lifestyle shot on a warm sunlit oak desk in golden morning window light. Keep the tablet large and clear in the upper-middle frame beside stacked linen hardcover books, a lush green pothos houseplant in a ceramic pot, a speckled ceramic coffee mug on a cork coaster, and a white digital stylus.',
+      'Close editorial three-quarter desk perspective on textured warm beige linen and pale walnut wood in golden afternoon light. Keep the tablet large and sharp in the upper-middle frame alongside an iced coffee in ribbed glass, tortoiseshell reading glasses, a sleek white stylus pen, and an amber glass candle.',
+      'Soft sunlit studio shot on a matte warm cream plaster surface with dappled architectural window shadows. Keep the tablet large and crisp in the upper-middle frame framed with a ceramic vase of dried botanicals, a minimalist fountain pen, and an espresso cup.',
     ];
     const sceneVariation = SCENE_DIRECTIONS[(Math.max(1, conceptIndex) - 1) % SCENE_DIRECTIONS.length];
 
     const scenePrompt = productImgBuf
-      ? `Create a brand-new vertical 2:3 lifestyle photograph with a completely DIFFERENT camera angle, surface, lighting, and props from input_image_0. Take ONLY the digital planner / tablet screen design shown in input_image_0 and restage it inside this fresh scene for "${product.name}": ${sceneVariation} Additional creative direction: ${concept.visualPrompt}. Do NOT copy the original camera angle, wooden table, or background objects from input_image_0 — re-compose and transform the entire environment so it looks like a newly photographed studio shoot, keeping the tablet screen clean and realistic in the upper two-thirds and the bottom quarter softly shadowed and uncluttered for typography. Strictly 50mm f/1.8 DSLR photography, no text overlays, no watermarks, no borders.`
+      ? `Create a realistic vertical 2:3 editorial studio lifestyle photograph for "${product.name}" using the exact tablet and screen content from input_image_0. Strictly preserve every word, heading, diagram, and page layout inside the tablet screen from input_image_0 accurately and legibly without changing or garbling any text. Replace the surrounding desk surface, background lighting, and props around the tablet with this fresh setting: ${sceneVariation} Additional mood: ${concept.visualPrompt}. Keep the tablet large, sharp, and unobstructed in the upper two-thirds of the vertical frame, and keep the bottom quarter softly shadowed and uncluttered for typography overlay. Photorealistic 50mm f/1.8 DSLR photography, natural shadows, no watermarks, no borders.`
       : `Vertical 2:3 sun-drenched editorial studio lifestyle photograph showcasing "${product.name}": ${sceneVariation} ${concept.visualPrompt}. Sleek tablet displaying a crisp minimalist digital planner page, shot on 50mm f/1.8 DSLR photography, softly darker calmer bottom quarter for text readability, strictly no text overlays, borders, or watermarks.`;
 
     const trimmedPrompt = scenePrompt.slice(0, 1900);
@@ -548,17 +549,19 @@ Include clean, high-contrast editorial typography space featuring the headline "
     };
 
     const runFlux2Multipart = async (modelId: string): Promise<Buffer> => {
+      const isDev = modelId.includes('flux-2-dev');
       const form = new FormData();
       form.append('prompt', trimmedPrompt);
       form.append('width', '1024');
       form.append('height', '1536');
-      if (modelId.includes('flux-2-dev')) {
-        form.append('steps', '20');
+      if (isDev) {
+        form.append('steps', '16');
       }
 
       if (productImgBuf) {
+        const maxRefDim = isDev ? 512 : 1024;
         const refPng = await sharp(productImgBuf)
-          .resize(1024, 1024, { fit: 'inside', withoutEnlargement: true })
+          .resize(maxRefDim, maxRefDim, { fit: 'inside', withoutEnlargement: true })
           .png()
           .toBuffer();
         form.append('input_image_0', new Blob([new Uint8Array(refPng)], { type: 'image/png' }), 'product.png');
@@ -612,11 +615,15 @@ Include clean, high-contrast editorial typography space featuring the headline "
         }
         try {
           aiBgBuffer =
-            cfModel !== '@cf/black-forest-labs/flux-2-klein-4b'
-              ? await runFlux2Multipart('@cf/black-forest-labs/flux-2-klein-4b')
-              : await runJsonFallbackModel('@cf/black-forest-labs/flux-1-schnell');
+            cfModel !== '@cf/black-forest-labs/flux-2-klein-9b'
+              ? await runFlux2Multipart('@cf/black-forest-labs/flux-2-klein-9b')
+              : await runFlux2Multipart('@cf/black-forest-labs/flux-2-klein-4b');
         } catch {
-          aiBgBuffer = await runJsonFallbackModel('@cf/black-forest-labs/flux-1-schnell');
+          try {
+            aiBgBuffer = await runFlux2Multipart('@cf/black-forest-labs/flux-2-klein-4b');
+          } catch {
+            aiBgBuffer = await runJsonFallbackModel('@cf/black-forest-labs/flux-1-schnell');
+          }
         }
       }
     } else {
