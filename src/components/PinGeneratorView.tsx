@@ -264,7 +264,7 @@ export function PinGeneratorView({
                 {imageMode === 'gemini_ai'
                   ? 'Gemini AI Image uses Gemini image generation resized cleanly to 1000×1500 PNG. Requires a billing-enabled GEMINI_API_KEY.'
                   : imageMode === 'cloudflare_ai'
-                  ? 'Free Cloudflare AI reimagines your uploaded product photo into a cohesive full-bleed 1000×1500 studio photograph (10,000 free Neurons/day) with editorial headline and description typography.'
+                  ? 'Free Cloudflare AI creates brand-new 1000×1500 studio desk scenes (different angles, lighting, and props) while restoring your exact crisp planner screen and adding headline and description typography.'
                   : 'Editorial 1000×1500 renders a full-bleed studio PNG using your uploaded product image, Gemini-analyzed selling points, and crisp typography.'}
               </p>
 

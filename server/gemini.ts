@@ -6,6 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import type { EtsyProduct, ImageSourceMode } from '../src/types.ts';
 import { PINS_DIR, UPLOADS_DIR } from './db.ts';
+import { extractSharpScreenContent, restoreSharpScreenOntoScene, type ExtractedScreen } from './screenRestore.ts';
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -509,19 +510,42 @@ Include clean, high-contrast editorial typography space featuring the headline "
       );
     }
 
+    const geminiAi =
+      process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
+        ? getGeminiClient()
+        : null;
+
+    const extractedScreen: ExtractedScreen | null =
+      productImgBuf && geminiAi ? await extractSharpScreenContent(geminiAi, productImgBuf) : null;
+
+    const tabletOrientationHint =
+      extractedScreen?.orientation === 'landscape'
+        ? 'horizontal landscape-oriented sleek dark-bezel tablet'
+        : 'vertical portrait-oriented sleek dark-bezel tablet';
+
     const SCENE_DIRECTIONS = [
-      'Overhead top-down editorial flatlay on a pale travertine marble desk in crisp morning daylight. Keep the tablet large and gently tilted in the upper-middle frame, surrounded by a matcha latte in a handmade ceramic cup, a cream linen journal, brass paperclips, and dried eucalyptus stems casting soft morning shadows.',
-      'Slightly angled overhead lifestyle shot on a warm sunlit oak desk in golden morning window light. Keep the tablet large and clear in the upper-middle frame beside stacked linen hardcover books, a lush green pothos houseplant in a ceramic pot, a speckled ceramic coffee mug on a cork coaster, and a white digital stylus.',
-      'Close editorial three-quarter desk perspective on textured warm beige linen and pale walnut wood in golden afternoon light. Keep the tablet large and sharp in the upper-middle frame alongside an iced coffee in ribbed glass, tortoiseshell reading glasses, a sleek white stylus pen, and an amber glass candle.',
-      'Soft sunlit studio shot on a matte warm cream plaster surface with dappled architectural window shadows. Keep the tablet large and crisp in the upper-middle frame framed with a ceramic vase of dried botanicals, a minimalist fountain pen, and an espresso cup.',
+      `Overhead top-down editorial flatlay on a pale travertine marble desk in crisp morning daylight. Place a ${tabletOrientationHint} completely inside the upper-middle frame with generous desk margin around all four corners, surrounded by a matcha latte in a handmade ceramic cup, a cream linen journal, and dried eucalyptus stems.`,
+      `Slightly angled lifestyle shot on a warm sunlit oak desk in golden morning window light. Show a ${tabletOrientationHint} upright on a slim stand or resting neatly in the upper-middle frame with all four screen corners completely visible, beside stacked linen hardcover books, a green pothos plant, a ceramic coffee mug, and a white stylus.`,
+      `Close three-quarter desk perspective on textured warm beige linen and pale walnut wood in golden afternoon light. Place a ${tabletOrientationHint} completely inside the upper-middle frame alongside an iced coffee in ribbed glass, tortoiseshell glasses, a white stylus pen, and an amber candle.`,
+      `Soft sunlit studio shot on a matte warm cream plaster surface with dappled architectural window shadows. Frame a ${tabletOrientationHint} cleanly inside the upper-middle frame surrounded by a ceramic vase of dried botanicals, a minimalist pen, and an espresso cup.`,
     ];
-    const sceneVariation = SCENE_DIRECTIONS[(Math.max(1, conceptIndex) - 1) % SCENE_DIRECTIONS.length];
 
-    const scenePrompt = productImgBuf
-      ? `Create a realistic vertical 2:3 editorial studio lifestyle photograph for "${product.name}" using the exact tablet and screen content from input_image_0. Strictly preserve every word, heading, diagram, and page layout inside the tablet screen from input_image_0 accurately and legibly without changing or garbling any text. Replace the surrounding desk surface, background lighting, and props around the tablet with this fresh setting: ${sceneVariation} Additional mood: ${concept.visualPrompt}. Keep the tablet large, sharp, and unobstructed in the upper two-thirds of the vertical frame, and keep the bottom quarter softly shadowed and uncluttered for typography overlay. Photorealistic 50mm f/1.8 DSLR photography, natural shadows, no watermarks, no borders.`
-      : `Vertical 2:3 sun-drenched editorial studio lifestyle photograph showcasing "${product.name}": ${sceneVariation} ${concept.visualPrompt}. Sleek tablet displaying a crisp minimalist digital planner page, shot on 50mm f/1.8 DSLR photography, softly darker calmer bottom quarter for text readability, strictly no text overlays, borders, or watermarks.`;
-
-    const trimmedPrompt = scenePrompt.slice(0, 1900);
+    const buildScenePrompt = (variationIdx: number, extraStrictFraming = false): string => {
+      const sceneVariation = SCENE_DIRECTIONS[variationIdx % SCENE_DIRECTIONS.length];
+      if (!productImgBuf) {
+        return `Vertical 2:3 sun-drenched editorial studio lifestyle photograph showcasing "${product.name}": ${sceneVariation} ${concept.visualPrompt}. Sleek tablet displaying a crisp minimalist digital planner page, shot on 50mm f/1.8 DSLR photography, softly darker calmer bottom quarter for text readability, strictly no text overlays, borders, or watermarks.`.slice(
+          0,
+          1900
+        );
+      }
+      const strictNote = extraStrictFraming
+        ? 'CRITICAL FRAMING: Keep the entire tablet and all four corners of the screen cleanly inside the frame at a gentle front-facing angle with at least 10% desk margin on all sides and strictly ZERO objects touching the screen.'
+        : 'Keep the entire tablet completely inside the upper two-thirds of the frame with all four screen corners visible, and keep zero hands, leaves, mugs, or styluses covering the screen face.';
+      return `Create a realistic vertical 2:3 editorial studio lifestyle photograph for "${product.name}" showcasing a ${tabletOrientationHint} matching the digital planner look of input_image_0. Fresh studio setting: ${sceneVariation} Mood: ${concept.visualPrompt}. ${strictNote} Keep the bottom quarter softly shadowed and uncluttered for typography overlay. Photorealistic 50mm f/1.8 DSLR photography, natural shadows, no watermarks, no borders.`.slice(
+        0,
+        1900
+      );
+    };
 
     const parseCloudflareResponse = async (cfRes: Response): Promise<Buffer> => {
       const contentType = cfRes.headers.get('content-type') || '';
@@ -548,10 +572,10 @@ Include clean, high-contrast editorial typography space featuring the headline "
       return Buffer.from(await cfRes.arrayBuffer());
     };
 
-    const runFlux2Multipart = async (modelId: string): Promise<Buffer> => {
+    const runFlux2Multipart = async (modelId: string, promptText: string): Promise<Buffer> => {
       const isDev = modelId.includes('flux-2-dev');
       const form = new FormData();
-      form.append('prompt', trimmedPrompt);
+      form.append('prompt', promptText);
       form.append('width', '1024');
       form.append('height', '1536');
       if (isDev) {
@@ -559,9 +583,8 @@ Include clean, high-contrast editorial typography space featuring the headline "
       }
 
       if (productImgBuf) {
-        const maxRefDim = isDev ? 512 : 1024;
         const refPng = await sharp(productImgBuf)
-          .resize(maxRefDim, maxRefDim, { fit: 'inside', withoutEnlargement: true })
+          .resize(512, 512, { fit: 'inside', withoutEnlargement: true })
           .png()
           .toBuffer();
         form.append('input_image_0', new Blob([new Uint8Array(refPng)], { type: 'image/png' }), 'product.png');
@@ -580,7 +603,7 @@ Include clean, high-contrast editorial typography space featuring the headline "
       return parseCloudflareResponse(res);
     };
 
-    const runJsonFallbackModel = async (modelId: string): Promise<Buffer> => {
+    const runJsonFallbackModel = async (modelId: string, promptText: string): Promise<Buffer> => {
       const endpoint = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfAccountId)}/ai/run/${modelId}`;
       const callJson = (payload: Record<string, unknown>) =>
         fetch(endpoint, {
@@ -593,48 +616,66 @@ Include clean, high-contrast editorial typography space featuring the headline "
         });
 
       let res = await callJson(
-        modelId.includes('flux-1-schnell') ? { prompt: trimmedPrompt, steps: 4 } : { prompt: trimmedPrompt }
+        modelId.includes('flux-1-schnell') ? { prompt: promptText, steps: 4 } : { prompt: promptText }
       );
       if (!res.ok && res.status === 400) {
         const errPreview = await res.clone().text().catch(() => '');
         if (errPreview.includes('Additional or unevaluated properties') || errPreview.includes('Bad input')) {
-          res = await callJson({ prompt: trimmedPrompt });
+          res = await callJson({ prompt: promptText });
         }
       }
       return parseCloudflareResponse(res);
     };
 
-    let aiBgBuffer: Buffer;
-    if (cfModel.includes('flux-2')) {
-      try {
-        aiBgBuffer = await runFlux2Multipart(cfModel);
-      } catch (flux2Err) {
-        const msg = flux2Err instanceof Error ? flux2Err.message : '';
-        if (msg.includes('401') || msg.includes('403') || msg.toLowerCase().includes('authentication')) {
-          throw flux2Err;
-        }
+    const generateCfScene = async (promptText: string): Promise<Buffer> => {
+      if (cfModel.includes('flux-2')) {
         try {
-          aiBgBuffer =
-            cfModel !== '@cf/black-forest-labs/flux-2-klein-9b'
-              ? await runFlux2Multipart('@cf/black-forest-labs/flux-2-klein-9b')
-              : await runFlux2Multipart('@cf/black-forest-labs/flux-2-klein-4b');
-        } catch {
+          return await runFlux2Multipart(cfModel, promptText);
+        } catch (flux2Err) {
+          const msg = flux2Err instanceof Error ? flux2Err.message : '';
+          if (msg.includes('401') || msg.includes('403') || msg.toLowerCase().includes('authentication')) {
+            throw flux2Err;
+          }
           try {
-            aiBgBuffer = await runFlux2Multipart('@cf/black-forest-labs/flux-2-klein-4b');
+            return cfModel !== '@cf/black-forest-labs/flux-2-klein-9b'
+              ? await runFlux2Multipart('@cf/black-forest-labs/flux-2-klein-9b', promptText)
+              : await runFlux2Multipart('@cf/black-forest-labs/flux-2-klein-4b', promptText);
           } catch {
-            aiBgBuffer = await runJsonFallbackModel('@cf/black-forest-labs/flux-1-schnell');
+            try {
+              return await runFlux2Multipart('@cf/black-forest-labs/flux-2-klein-4b', promptText);
+            } catch {
+              return await runJsonFallbackModel('@cf/black-forest-labs/flux-1-schnell', promptText);
+            }
           }
         }
       }
-    } else {
-      aiBgBuffer = await runJsonFallbackModel(cfModel);
-    }
+      return await runJsonFallbackModel(cfModel, promptText);
+    };
 
-    const fullBleedBg = await sharp(aiBgBuffer)
+    const baseVariationIdx = Math.max(1, conceptIndex) - 1;
+    let rawSceneBuf = await generateCfScene(buildScenePrompt(baseVariationIdx, false));
+    let fullBleedBg: Buffer = await sharp(rawSceneBuf)
       .resize(1000, 1500, { fit: 'cover', position: 'centre' })
-      .sharpen({ sigma: 0.65 })
       .png()
       .toBuffer();
+
+    if (geminiAi && extractedScreen) {
+      let restoreResult = await restoreSharpScreenOntoScene(geminiAi, fullBleedBg, extractedScreen);
+      if (!restoreResult.restored) {
+        // Retry once with strict flatlay framing so all 4 tablet screen corners are cleanly available
+        rawSceneBuf = await generateCfScene(buildScenePrompt(baseVariationIdx + 2, true));
+        fullBleedBg = await sharp(rawSceneBuf)
+          .resize(1000, 1500, { fit: 'cover', position: 'centre' })
+          .png()
+          .toBuffer();
+        restoreResult = await restoreSharpScreenOntoScene(geminiAi, fullBleedBg, extractedScreen);
+      }
+      if (restoreResult.restored) {
+        fullBleedBg = restoreResult.buf;
+      }
+    }
+
+    fullBleedBg = await sharp(fullBleedBg).sharpen({ sigma: 0.35 }).png().toBuffer();
 
     const overlaySvg = renderBottomEditorialScrimSvg(buildPhotoDescription());
 
@@ -649,15 +690,137 @@ Include clean, high-contrast editorial typography space featuring the headline "
   // Editorial 1000 x 1500 Full-Bleed Edge-to-Edge Studio Composite with Vector Fonts
 
   if (productImgBuf) {
+    const srcMeta = await sharp(productImgBuf).metadata();
+    const isLandscape = Boolean(srcMeta.width && srcMeta.height && srcMeta.width > srcMeta.height * 1.05);
+    const isBannerStyle = conceptIndex % 2 === 0;
+
+    if (isLandscape) {
+      const heroBuf = await sharp(productImgBuf)
+        .resize(1000, 680, { fit: 'inside', withoutEnlargement: false })
+        .sharpen({ sigma: 0.45 })
+        .png()
+        .toBuffer();
+      const heroMeta = await sharp(heroBuf).metadata();
+      const heroW = heroMeta.width || 1000;
+      const heroH = heroMeta.height || 667;
+      const heroLeft = Math.round((1000 - heroW) / 2);
+      const heroTop = Math.round(316 + (680 - heroH) / 2);
+      const bottomContentY = heroTop + heroH + 68;
+
+      const headlineLines = wrapLinesForFont(fonts.display, concept.headlineOverlay, 52, 856, 2);
+      const descLines = wrapLinesForFont(fonts.body, buildPhotoDescription(), 26, 856, 3);
+      const bulletPoints = sellingPoints.slice(0, 3);
+
+      if (!isBannerStyle) {
+        // Landscape Variant A: Color-matched darkened ambient studio background + full-width sharp uncropped photo
+        const ambientBg = await sharp(productImgBuf)
+          .resize(1000, 1500, { fit: 'cover', position: 'centre' })
+          .blur(42)
+          .modulate({ brightness: 0.36, saturation: 0.85 })
+          .png()
+          .toBuffer();
+
+        const kickerPath = renderVectorText(fonts.bold, 'INSTANT DIGITAL PDF', 72, 118, 20, '#F6B8CC', 'left', 3.5);
+        const headlinePaths = headlineLines
+          .map((line, idx) => renderVectorText(fonts.display, line, 72, 184 + idx * 62, 52, '#FFFFFF', 'left'))
+          .join('\n');
+        const descPaths = descLines
+          .map((line, idx) =>
+            renderVectorText(fonts.body, line, 72, bottomContentY + idx * 38, 26, '#F5ECE6', 'left')
+          )
+          .join('\n');
+        const bulletsStartY = bottomContentY + descLines.length * 38 + 42;
+        const bulletsSvg = bulletPoints
+          .map((pt, idx) => {
+            const wrapped = wrapLinesForFont(fonts.body, pt, 23, 810, 1)[0] || '';
+            if (!wrapped) return '';
+            const rowY = bulletsStartY + idx * 48;
+            if (rowY > 1458) return '';
+            return `
+              <circle cx="80" cy="${rowY - 7}" r="5" fill="#F6B8CC" />
+              ${renderVectorText(fonts.body, wrapped, 102, rowY, 23, '#DFD0C8', 'left')}
+            `;
+          })
+          .join('\n');
+
+        const overlaySvg = `
+        <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
+          <rect x="72" y="84" width="64" height="4" rx="2" fill="${accent}" />
+          ${kickerPath}
+          ${headlinePaths}
+          <rect x="0" y="${heroTop - 2}" width="1000" height="2" fill="#FFFFFF" fill-opacity="0.16" />
+          <rect x="0" y="${heroTop + heroH}" width="1000" height="2" fill="#FFFFFF" fill-opacity="0.16" />
+          ${descPaths}
+          ${bulletsSvg}
+        </svg>`;
+
+        await sharp(ambientBg)
+          .composite([
+            { input: heroBuf, top: heroTop, left: heroLeft },
+            { input: Buffer.from(overlaySvg), top: 0, left: 0 },
+          ])
+          .png({ quality: 92 })
+          .toFile(outputPath);
+
+        return `/media/pins/${filename}`;
+      }
+
+      // Landscape Variant B: Warm Editorial Cream canvas + full-width sharp uncropped photo
+      const kickerPath = renderVectorText(fonts.bold, 'DIGITAL PDF DOWNLOAD', 500, 114, 19, accent, 'center', 3.5);
+      const headlinePaths = headlineLines
+        .map((line, idx) => renderVectorText(fonts.display, line, 500, 182 + idx * 62, 50, '#22181C', 'center'))
+        .join('\n');
+      const descPaths = descLines
+        .map((line, idx) =>
+          renderVectorText(fonts.body, line, 500, bottomContentY + idx * 38, 26, '#3D2E34', 'center')
+        )
+        .join('\n');
+      const bulletsStartY = bottomContentY + descLines.length * 38 + 42;
+      const bulletsSvg = bulletPoints
+        .map((pt, idx) => {
+          const wrapped = wrapLinesForFont(fonts.body, pt, 23, 800, 1)[0] || '';
+          if (!wrapped) return '';
+          const rowY = bulletsStartY + idx * 48;
+          if (rowY > 1458) return '';
+          return renderVectorText(fonts.bold, `· ${wrapped}`, 500, rowY, 22, accent, 'center');
+        })
+        .join('\n');
+
+      const creamBgSvg = `
+      <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="creamStudioGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="${bgTint}" />
+            <stop offset="50%" stop-color="#FFFFFF" />
+            <stop offset="100%" stop-color="#F5ECE4" />
+          </linearGradient>
+        </defs>
+        <rect width="1000" height="1500" fill="url(#creamStudioGrad)" />
+        <line x1="420" y1="132" x2="580" y2="132" stroke="${accent}" stroke-width="2" opacity="0.5" />
+        ${kickerPath}
+        ${headlinePaths}
+        <rect x="0" y="${heroTop - 2}" width="1000" height="2" fill="#E3D4CA" />
+        <rect x="0" y="${heroTop + heroH}" width="1000" height="2" fill="#E3D4CA" />
+        ${descPaths}
+        ${bulletsSvg}
+      </svg>`;
+
+      await sharp(Buffer.from(creamBgSvg))
+        .composite([{ input: heroBuf, top: heroTop, left: heroLeft }])
+        .png({ quality: 92 })
+        .toFile(outputPath);
+
+      return `/media/pins/${filename}`;
+    }
+
     const cropPositions: Array<'attention' | 'centre' | 'entropy'> = ['attention', 'centre', 'entropy'];
     const cropPosition = cropPositions[(Math.max(1, conceptIndex) - 1) % cropPositions.length];
 
     const fullBleedPhoto = await sharp(productImgBuf)
       .resize(1000, 1500, { fit: 'cover', position: cropPosition })
+      .sharpen({ sigma: 0.45 })
       .png()
       .toBuffer();
-
-    const isBannerStyle = conceptIndex % 2 === 0;
 
     if (!isBannerStyle) {
       // Variant A: Full-bleed edge-to-edge photo + sleek bottom dark editorial scrim
