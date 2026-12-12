@@ -506,9 +506,8 @@ Include clean, high-contrast editorial typography space featuring the headline "
     const cfModel =
       !envModel ||
       envModel === '@cf/black-forest-labs/flux-1-schnell' ||
-      envModel === '@cf/black-forest-labs/flux-2-klein-4b' ||
-      envModel === '@cf/black-forest-labs/flux-2-klein-9b'
-        ? '@cf/black-forest-labs/flux-2-dev'
+      envModel === '@cf/black-forest-labs/flux-2-dev'
+        ? '@cf/black-forest-labs/flux-2-klein-4b'
         : envModel;
 
     if (!cfAccountId || !cfToken) {
@@ -666,16 +665,17 @@ Include clean, high-contrast editorial typography space featuring the headline "
               'Cloudflare rejected your API Token or Account ID. Check CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN (Workers AI permission, no extra spaces).'
             );
           }
+          if (lower.includes('10,000 neurons') || lower.includes('daily free allocation') || lower.includes('workers paid plan')) {
+            throw new Error(
+              'Your Cloudflare free daily limit (10,000 Neurons) was reached for today (resets at 00:00 UTC). Switch to Editorial mode for unlimited free 1000×1500 pins right now.'
+            );
+          }
           try {
             return cfModel !== '@cf/black-forest-labs/flux-2-klein-9b'
               ? await runFlux2Multipart('@cf/black-forest-labs/flux-2-klein-9b', promptText)
               : await runFlux2Multipart('@cf/black-forest-labs/flux-2-klein-4b', promptText);
           } catch {
-            try {
-              return await runFlux2Multipart('@cf/black-forest-labs/flux-2-klein-4b', promptText);
-            } catch {
-              return await runJsonFallbackModel('@cf/black-forest-labs/flux-1-schnell', promptText);
-            }
+            return await runJsonFallbackModel('@cf/black-forest-labs/flux-1-schnell', promptText);
           }
         }
       }

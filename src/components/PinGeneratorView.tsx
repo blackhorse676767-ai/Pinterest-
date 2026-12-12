@@ -353,6 +353,18 @@ export function PinGeneratorView({
                   Switch to Free Cloudflare AI mode
                 </button>
               )}
+              {imageMode === 'cloudflare_ai' && error.toLowerCase().includes('neuron') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleSelectImageMode('editorial_composite');
+                    setError(null);
+                  }}
+                  className="mt-1 inline-block font-semibold underline"
+                >
+                  Switch to Editorial mode (unlimited free)
+                </button>
+              )}
             </div>
           </div>
         )}
