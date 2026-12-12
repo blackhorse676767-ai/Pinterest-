@@ -72,11 +72,11 @@ ${existingList}
 
 Requirements:
 1. Identify 4 concise, high-converting selling points specific to this digital PDF product.
-2. Create ${count} completely distinct pin concepts — each concept MUST change the desk surface, lighting mood, and surrounding props while keeping the digital planner/tablet large, crisp, and naturally positioned on the table (for example: Concept 1 = pale travertine marble desk with matcha latte and dried eucalyptus; Concept 2 = warm sunlit oak desk with ceramic mug, stacked linen books, and green pothos plant; Concept 3 = soft textured cream linen tabletop with iced coffee, amber candle, reading glasses, and stylus).
+2. Create ${count} completely distinct pin concepts — each concept MUST vary the scene, lighting mood, angle, and styling props while keeping the digital planner/tablet large, crisp, and clearly centered in the upper-middle area. Include natural human-hand lifestyle scenes on at least one concept (for example: Concept 1 = person's hands in cozy sweater sleeves gently holding the outer edges of the tablet above a sunlit café table, strictly NO face/head shown; Concept 2 = pale travertine marble desk with matcha latte and dried eucalyptus; Concept 3 = person's hand holding a stylus resting beside the tablet on sunlit linen with coffee mug, strictly NO face/head; Concept 4 = warm sunlit oak desk with ceramic mug, stacked linen books, and green pothos plant).
 3. For each concept:
    - conceptName: Short 2-4 word internal name for the design direction.
    - conceptAngle: 1 sentence explaining the marketing angle and audience hook.
-   - visualPrompt: Detailed prompt describing ONLY the brand-new desk/table surface, natural lighting, and fresh styling props for this vertical 2:3 (1000x1500) lifestyle photograph, keeping the tablet large and clear in the upper two-thirds and a calmer darker bottom area for typography.
+   - visualPrompt: Detailed prompt describing ONLY the physical desk/table surface, natural lighting, optional hands holding the outer edges (strictly no face), and fresh props for this vertical 2:3 lifestyle photograph. Strictly NEVER mention typography, text overlays, headlines, banners, or graphic space.
    - headlineOverlay: Punchy 4-8 word pin headline for the vertical graphic.
    - subheadlineOverlay: Clear, descriptive 10-18 word product description for the pin graphic (highlighting what is inside and the main benefit, e.g. "Hyperlinked daily, weekly and monthly PDF pages to plan calm, focused study weeks."). No URLs or hashtags.
    - seoTitle: High-converting Pinterest SEO title, max 95 characters, natural English.
@@ -484,8 +484,8 @@ Include clean, high-contrast editorial typography space featuring the headline "
       <defs>
         <linearGradient id="editorialBottomScrim" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stop-color="#191014" stop-opacity="0" />
-          <stop offset="32%" stop-color="#191014" stop-opacity="0.62" />
-          <stop offset="100%" stop-color="#191014" stop-opacity="0.94" />
+          <stop offset="34%" stop-color="#191014" stop-opacity="0.72" />
+          <stop offset="100%" stop-color="#191014" stop-opacity="0.96" />
         </linearGradient>
       </defs>
       <rect x="0" y="${scrimTop}" width="1000" height="${scrimHeight}" fill="url(#editorialBottomScrim)" />
@@ -531,24 +531,35 @@ Include clean, high-contrast editorial typography space featuring the headline "
         : 'vertical portrait-oriented sleek dark-bezel tablet';
 
     const SCENE_DIRECTIONS = [
-      `Overhead top-down editorial flatlay on a pale travertine marble desk in crisp morning daylight. Place a ${tabletOrientationHint} completely inside the upper-middle frame with generous desk margin around all four corners, surrounded by a matcha latte in a handmade ceramic cup, a cream linen journal, and dried eucalyptus stems.`,
-      `Slightly angled lifestyle shot on a warm sunlit oak desk in golden morning window light. Show a ${tabletOrientationHint} upright on a slim stand or resting neatly in the upper-middle frame with all four screen corners completely visible, beside stacked linen hardcover books, a green pothos plant, a ceramic coffee mug, and a white stylus.`,
-      `Close three-quarter desk perspective on textured warm beige linen and pale walnut wood in golden afternoon light. Place a ${tabletOrientationHint} completely inside the upper-middle frame alongside an iced coffee in ribbed glass, tortoiseshell glasses, a white stylus pen, and an amber candle.`,
-      `Soft sunlit studio shot on a matte warm cream plaster surface with dappled architectural window shadows. Frame a ${tabletOrientationHint} cleanly inside the upper-middle frame surrounded by a ceramic vase of dried botanicals, a minimalist pen, and an espresso cup.`,
+      `First-person editorial overhead photograph showing a person's natural hands and cozy knit sweater sleeves (strictly ONLY hands and wrists visible, NO face, NO head, NO portrait) gently gripping the outer left and right black bezels of a ${tabletOrientationHint} held above a warm sunlit oak café table with an iced coffee and small notebook. Keep fingers strictly on the outer bezel edge so 100% of the screen and all four corners stay uncovered in the upper-middle frame with generous margin from the top edge.`,
+      `Overhead top-down editorial flatlay on a pale travertine marble desk in crisp morning daylight. Center a ${tabletOrientationHint} cleanly in the upper-middle frame with roughly 10% margin from the top edge and all four screen corners visible, surrounded by a matcha latte in a handmade ceramic cup, a cream linen journal, and dried eucalyptus stems. Keep the lower quarter continuous uncluttered marble tabletop.`,
+      `Realistic lifestyle photograph showing a person's hand wearing a soft beige knit sleeve (strictly ONLY one hand and forearm visible, NO face, NO head, NO portrait) resting beside the outer right bezel holding a sleek white digital stylus next to a ${tabletOrientationHint} on a sunlit warm linen tabletop with reading glasses and a ceramic cup. Keep the entire screen surface 100% uncovered with all four corners clearly visible in the upper-middle frame.`,
+      `Slightly angled lifestyle photograph on a warm sunlit oak desk in golden morning window light. Place a ${tabletOrientationHint} upright on a slim brushed-aluminum stand in the upper-middle frame with comfortable margin from the top edge and all four screen corners completely visible, beside stacked linen hardcover books, a green pothos plant, and a ceramic coffee mug. Keep the lower quarter continuous natural oak wood surface.`,
+      `Three-quarter editorial desk perspective on textured warm beige linen and pale walnut wood in golden afternoon light. Center a ${tabletOrientationHint} cleanly inside the upper-middle frame with comfortable top margin and all four screen corners visible alongside an iced coffee in ribbed glass, tortoiseshell glasses, and an amber candle. Keep the lower quarter continuous natural tabletop surface.`,
     ];
+
+    const cleanSceneMood = (concept.visualPrompt || '')
+      .replace(
+        /\b(typography|text|copy|headline|subheadline|overlay|caption|banner|lettering|words|font|title|quote|watermark|watermarks|dark\s+box(?:es)?|graphic\s+space|space\s+for\s+\w+)\b/gi,
+        ''
+      )
+      .replace(/\s{2,}/g, ' ')
+      .trim();
 
     const buildScenePrompt = (variationIdx: number, extraStrictFraming = false): string => {
       const sceneVariation = SCENE_DIRECTIONS[variationIdx % SCENE_DIRECTIONS.length];
+      const cleanTableBottom =
+        'Extend the continuous, natural sunlit tabletop surface (wood grain, travertine marble, or woven linen) smoothly all the way down to the bottom edge of the photograph as an open empty surface.';
       if (!productImgBuf) {
-        return `Vertical 2:3 sun-drenched editorial studio lifestyle photograph showcasing "${product.name}": ${sceneVariation} ${concept.visualPrompt}. Sleek tablet displaying a crisp minimalist digital planner page, shot on 50mm f/1.8 DSLR photography, softly darker calmer bottom quarter for text readability, strictly no text overlays, borders, or watermarks.`.slice(
+        return `Vertical 2:3 sun-drenched editorial studio lifestyle photograph showcasing "${product.name}": ${sceneVariation} ${cleanSceneMood}. Sleek tablet displaying a crisp minimalist digital planner page, shot on 50mm f/1.8 DSLR photography. ${cleanTableBottom}`.slice(
           0,
           1900
         );
       }
       const strictNote = extraStrictFraming
-        ? 'CRITICAL FRAMING: Keep the entire tablet and all four corners of the screen cleanly inside the frame at a gentle front-facing angle with at least 10% desk margin on all sides and strictly ZERO objects touching the screen.'
-        : 'Keep the entire tablet completely inside the upper two-thirds of the frame with all four screen corners visible, and keep zero hands, leaves, mugs, or styluses covering the screen face.';
-      return `Create a realistic vertical 2:3 editorial studio lifestyle photograph for "${product.name}" showcasing a ${tabletOrientationHint} matching the digital planner look of input_image_0. Fresh studio setting: ${sceneVariation} Mood: ${concept.visualPrompt}. ${strictNote} Keep the bottom quarter softly shadowed and uncluttered for typography overlay. Photorealistic 50mm f/1.8 DSLR photography, natural shadows, no watermarks, no borders.`.slice(
+        ? 'CRITICAL FRAMING: Keep the entire tablet and all four corners of the screen cleanly inside the upper-middle frame with at least 10% margin from the top and sides, and keep hands/props strictly off the screen face.'
+        : 'Keep the entire tablet inside the upper-middle frame with ~10% margin from the top edge and all four screen corners visible, with zero fingers, leaves, mugs, or styluses covering the screen face.';
+      return `Create a realistic vertical 2:3 editorial studio lifestyle photograph for "${product.name}" featuring a ${tabletOrientationHint} matching the digital planner look of input_image_0. Scene: ${sceneVariation} Mood: ${cleanSceneMood}. ${strictNote} ${cleanTableBottom} Photorealistic 50mm f/1.8 DSLR photography, natural soft shadows, full-bleed edge-to-edge frame.`.slice(
         0,
         1900
       );
