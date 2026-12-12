@@ -470,7 +470,13 @@ export async function publishPinToPinterest(
     const token = await getValidAccessToken();
     const apiBase = getPinterestApiBase();
 
-    const fullDescription = [pin.seoDescription.trim(), pin.hashtags.join(' ').trim()].filter(Boolean).join('\n\n').slice(0, 800);
+    const fullDescription = pin.seoDescription
+      .replace(/https?:\/\/\S+/gi, '')
+      .replace(/(?:^|\s)#[\w-]+/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .replace(/\s+([.,!?;:])/g, '$1')
+      .trim()
+      .slice(0, 800);
 
     const payload = {
       board_id: targetBoardId,

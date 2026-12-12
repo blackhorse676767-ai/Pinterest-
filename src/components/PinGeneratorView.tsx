@@ -7,15 +7,33 @@ interface PinGeneratorViewProps {
   products: EtsyProduct[];
   rotationQueue: EtsyProduct[];
   preselectedProductId: number | null;
+  cloudflareConfigured?: boolean;
+  preferredImageMode?: ImageSourceMode;
   onClearPreselect: () => void;
   onGenerated: () => Promise<void>;
   onOpenGallery: () => void;
+}
+
+const IMAGE_MODE_STORAGE_KEY = 'bloomcraft_pin_image_mode';
+
+function readStoredImageMode(): ImageSourceMode | null {
+  try {
+    const val = window.localStorage.getItem(IMAGE_MODE_STORAGE_KEY);
+    if (val === 'cloudflare_ai' || val === 'editorial_composite' || val === 'gemini_ai') {
+      return val;
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return null;
 }
 
 export function PinGeneratorView({
   products,
   rotationQueue,
   preselectedProductId,
+  cloudflareConfigured,
+  preferredImageMode,
   onClearPreselect,
   onGenerated,
   onOpenGallery,
@@ -25,7 +43,27 @@ export function PinGeneratorView({
     preselectedProductId ?? rotationQueue[0]?.id ?? products[0]?.id ?? 0
   );
   const [pinCount, setPinCount] = useState<2 | 3>(2);
-  const [imageMode, setImageMode] = useState<ImageSourceMode>('editorial_composite');
+  const [imageMode, setImageMode] = useState<ImageSourceMode>(() => {
+    const stored = readStoredImageMode();
+    if (stored) return stored;
+    if (cloudflareConfigured) return 'cloudflare_ai';
+    return preferredImageMode ?? 'editorial_composite';
+  });
+
+  const handleSelectImageMode = (mode: ImageSourceMode) => {
+    setImageMode(mode);
+    try {
+      window.localStorage.setItem(IMAGE_MODE_STORAGE_KEY, mode);
+    } catch {
+      // Ignore storage access errors
+    }
+  };
+
+  useEffect(() => {
+    if (cloudflareConfigured && !readStoredImageMode()) {
+      setImageMode('cloudflare_ai');
+    }
+  }, [cloudflareConfigured]);
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<{
@@ -187,7 +225,7 @@ export function PinGeneratorView({
                   <div className="mt-2 grid grid-cols-3 gap-1.5 rounded-lg bg-[#F5EDE6] p-1">
                     <button
                       type="button"
-                      onClick={() => setImageMode('editorial_composite')}
+                      onClick={() => handleSelectImageMode('editorial_composite')}
                       className={`rounded-md px-2 py-1.5 text-[11px] font-semibold transition-colors ${
                         imageMode === 'editorial_composite'
                           ? 'bg-white text-[#22181C] shadow-xs'
@@ -198,7 +236,7 @@ export function PinGeneratorView({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setImageMode('cloudflare_ai')}
+                      onClick={() => handleSelectImageMode('cloudflare_ai')}
                       className={`rounded-md px-2 py-1.5 text-[11px] font-semibold transition-colors ${
                         imageMode === 'cloudflare_ai'
                           ? 'bg-white text-[#22181C] shadow-xs'
@@ -209,7 +247,7 @@ export function PinGeneratorView({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setImageMode('gemini_ai')}
+                      onClick={() => handleSelectImageMode('gemini_ai')}
                       className={`rounded-md px-2 py-1.5 text-[11px] font-semibold transition-colors ${
                         imageMode === 'gemini_ai'
                           ? 'bg-white text-[#22181C] shadow-xs'
@@ -226,9 +264,24 @@ export function PinGeneratorView({
                 {imageMode === 'gemini_ai'
                   ? 'Gemini AI Image uses Gemini image generation resized cleanly to 1000×1500 PNG. Requires a billing-enabled GEMINI_API_KEY.'
                   : imageMode === 'cloudflare_ai'
-                  ? 'Free Cloudflare AI generates a brand-new 1000×1500 AI lifestyle background (10,000 free Neurons/day) and composites your real product image cleanly on top. Requires CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN.'
+                  ? 'Free Cloudflare AI reimagines your uploaded product photo into a cohesive full-bleed 1000×1500 studio photograph (10,000 free Neurons/day) with editorial headline and description typography.'
                   : 'Editorial 1000×1500 renders a full-bleed studio PNG using your uploaded product image, Gemini-analyzed selling points, and crisp typography.'}
               </p>
+
+              {imageMode === 'editorial_composite' && activeProduct && activeProduct.images.length === 0 && (
+                <div className="rounded-lg border border-[#F3D0DC] bg-[#FDF6F8] p-3 text-xs text-[#7F1D47] space-y-1.5">
+                  <p>
+                    <strong>Note:</strong> "{activeProduct.name}" has no uploaded product image yet, so Editorial mode creates a text-only card.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectImageMode('cloudflare_ai')}
+                    className="font-semibold text-[#C83E6B] underline"
+                  >
+                    Switch to Free Cloudflare AI for generated lifestyle photos
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Active Product Preview */}
@@ -292,12 +345,12 @@ export function PinGeneratorView({
                 <button
                   type="button"
                   onClick={() => {
-                    setImageMode('editorial_composite');
+                    handleSelectImageMode('cloudflare_ai');
                     setError(null);
                   }}
                   className="mt-1 inline-block font-semibold underline"
                 >
-                  Switch to Editorial 1000×1500 Composite mode
+                  Switch to Free Cloudflare AI mode
                 </button>
               )}
             </div>
@@ -341,9 +394,14 @@ export function PinGeneratorView({
                       />
                     </div>
                   </div>
-                  <div className="sm:col-span-7 space-y-3">
+                  <div className="sm:col-span-7 space-y-3 min-w-0">
                     <div className="text-xs font-medium text-[#C83E6B]">
-                      Concept {pin.conceptIndex} · {pin.conceptName}
+                      Concept {pin.conceptIndex} · {pin.conceptName} ·{' '}
+                      {pin.imageMode === 'cloudflare_ai'
+                        ? 'Cloudflare AI'
+                        : pin.imageMode === 'gemini_ai'
+                        ? 'Gemini AI'
+                        : 'Editorial'}
                     </div>
                     <h3 className="font-display text-base font-semibold text-[#22181C] leading-snug">
                       {pin.seoTitle}
@@ -353,9 +411,16 @@ export function PinGeneratorView({
                     <div className="text-xs text-[#8C7A80]">
                       <span className="font-medium text-[#22181C]">Keywords:</span> {pin.keywords.join(', ')}
                     </div>
-                    <div className="text-xs text-[#8C7A80]">{pin.hashtags.join(' ')}</div>
                     <div className="pt-1 text-xs text-[#6B5860] truncate">
-                      Product Link: <span className="underline">{pin.etsyUrl}</span>
+                      Product Link:{' '}
+                      <a
+                        href={pin.etsyUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="font-medium text-[#C83E6B] underline"
+                      >
+                        {pin.etsyUrl}
+                      </a>
                     </div>
                   </div>
                 </div>

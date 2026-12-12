@@ -91,6 +91,7 @@ export interface AutomationSettings {
   lastRunSummary: string | null;
   nextScheduledAt: string | null;
   cronKey?: string;
+  cloudflareConfigured?: boolean;
 }
 
 export interface HistoryEntry {

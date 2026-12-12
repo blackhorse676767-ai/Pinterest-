@@ -385,6 +385,9 @@ export function getAutomationSettings(): AutomationSettings {
     lastRunSummary: row.last_run_summary ? String(row.last_run_summary) : null,
     nextScheduledAt,
     cronKey: getEffectiveCronKey(),
+    cloudflareConfigured: Boolean(
+      process.env.CLOUDFLARE_ACCOUNT_ID?.trim() && process.env.CLOUDFLARE_API_TOKEN?.trim()
+    ),
   };
 }
 

@@ -576,6 +576,8 @@ export default function App() {
               products={products}
               rotationQueue={rotationQueue}
               preselectedProductId={preselectedProductId}
+              cloudflareConfigured={Boolean(automation?.cloudflareConfigured)}
+              preferredImageMode={automation?.preferredImageMode}
               onClearPreselect={() => setPreselectedProductId(null)}
               onGenerated={() => refreshAll(false)}
               onOpenGallery={() => handleNavigate('gallery')}

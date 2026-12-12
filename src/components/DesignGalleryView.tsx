@@ -61,7 +61,6 @@ export function DesignGalleryView({
   const [selectedPin, setSelectedPin] = useState<GeneratedPin | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editDesc, setEditDesc] = useState('');
-  const [editHashtags, setEditHashtags] = useState('');
   const [editEtsyUrl, setEditEtsyUrl] = useState('');
   const [editBoardId, setEditBoardId] = useState('');
   const [busyId, setBusyId] = useState<number | null>(null);
@@ -78,7 +77,6 @@ export function DesignGalleryView({
     setSelectedPin(pin);
     setEditTitle(pin.seoTitle);
     setEditDesc(pin.seoDescription);
-    setEditHashtags(pin.hashtags.join(' '));
     setEditEtsyUrl(pin.etsyUrl);
     setEditBoardId(pin.boardId || defaultBoardId || '');
     setFeedback(null);
@@ -104,16 +102,10 @@ export function DesignGalleryView({
     setFeedback(null);
     try {
       const boardObj = boards.find((b) => b.id === editBoardId);
-      const hashtags = editHashtags
-        .split(/\s+/)
-        .map((t) => t.trim())
-        .filter(Boolean)
-        .map((t) => (t.startsWith('#') ? t : `#${t}`));
-
       const { pin: updated } = await api.updatePin(selectedPin.id, {
         seoTitle: editTitle,
         seoDescription: editDesc,
-        hashtags,
+        hashtags: [],
         etsyUrl: editEtsyUrl,
         boardId: editBoardId || null,
         boardName: boardObj ? boardObj.name : selectedPin.boardName || defaultBoardName,
@@ -456,16 +448,6 @@ export function DesignGalleryView({
                     value={editDesc}
                     onChange={(e) => setEditDesc(e.target.value)}
                     className="mt-1 w-full rounded-lg border border-[#DFD2C8] px-3.5 py-2 text-sm text-[#22181C] focus:border-[#C83E6B] focus:outline-none"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-[#22181C]">Hashtags</label>
-                  <input
-                    type="text"
-                    value={editHashtags}
-                    onChange={(e) => setEditHashtags(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-[#DFD2C8] px-3.5 py-2 text-xs text-[#22181C] focus:border-[#C83E6B] focus:outline-none"
                   />
                 </div>
 

@@ -1,6 +1,6 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import opentype, { type Font } from 'opentype.js';
-import sharp, { type OverlayOptions } from 'sharp';
+import sharp from 'sharp';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -74,19 +74,36 @@ Requirements:
 3. For each concept:
    - conceptName: Short 2-4 word internal name for the design direction.
    - conceptAngle: 1 sentence explaining the marketing angle and audience hook.
-   - visualPrompt: Detailed prompt for generating a vertical 2:3 (1000x1500) Pinterest pin aesthetic photograph/illustration in soft blush pink, crisp white, and warm beige tones tailored to this PDF product, leaving clean breathing room for editorial typography.
+   - visualPrompt: Detailed prompt for generating a cohesive vertical 2:3 (1000x1500) sun-drenched editorial lifestyle photograph showcasing the product (inspired by any attached reference photo) on a warm oak wood desk with natural morning sunlight, lush green potted plant, stacked linen books, speckled ceramic coffee mug, white stylus pen, and a calmer slightly darker bottom area for typography.
    - headlineOverlay: Punchy 4-8 word pin headline for the vertical graphic.
-   - subheadlineOverlay: Concise 5-9 word supporting line (e.g. "Instant PDF Download · Printable Planner").
+   - subheadlineOverlay: Clear, descriptive 10-18 word product description for the pin graphic (highlighting what is inside and the main benefit, e.g. "Hyperlinked daily, weekly and monthly PDF pages to plan calm, focused study weeks."). No URLs or hashtags.
    - seoTitle: High-converting Pinterest SEO title, max 95 characters, natural English.
-   - seoDescription: 240-420 character Pinterest SEO description incorporating main keywords naturally, clear call-to-action to shop the product, and mentioning the instant digital PDF download. Include the product URL (${product.etsyUrl}) naturally at the end or reference it clearly.
+   - seoDescription: 240-420 character Pinterest SEO description incorporating main keywords naturally, clear call-to-action to shop the product, and mentioning the instant digital PDF download. Do NOT include any URLs, website links, domain names, or hashtags (#) in seoDescription.
    - keywords: 6 high-intent Pinterest search keywords.
-   - hashtags: 6 relevant Pinterest hashtags starting with '#'.
+   - hashtags: 6 relevant Pinterest topic keywords (used internally only, never inside seoDescription).
    - accentHex: A refined rose/pink hex color (e.g. "#C84B78" or "#B83B68").
    - bgTintHex: A soft warm beige or blush hex color (e.g. "#FAF3EE" or "#FCEEF2").`;
 
+  const contentsParts: Array<{ text: string } | { inlineData: { data: string; mimeType: string } }> = [];
+  const refPhoto = await resolveProductPreviewBuffer(product, 0);
+  if (refPhoto) {
+    try {
+      const visionThumb = await sharp(refPhoto).resize(512, 512, { fit: 'inside' }).png().toBuffer();
+      contentsParts.push({
+        inlineData: {
+          data: visionThumb.toString('base64'),
+          mimeType: 'image/png',
+        },
+      });
+    } catch {
+      // Ignore invalid image buffer during vision analysis
+    }
+  }
+  contentsParts.push({ text: prompt });
+
   const response = await ai.models.generateContent({
     model: 'gemini-4-hydrogen',
-    contents: prompt,
+    contents: { parts: contentsParts },
     config: {
       systemInstruction:
         'Return strictly valid JSON matching the schema. Keep titles crisp, human, and free of spammy all-caps shouting.',
@@ -152,7 +169,13 @@ Requirements:
     concepts: parsed.concepts.slice(0, count).map((c) => ({
       ...c,
       seoTitle: c.seoTitle.slice(0, 100),
-      hashtags: (c.hashtags || []).map((tag) => (tag.startsWith('#') ? tag : `#${tag.replace(/^#+/, '')}`)),
+      seoDescription: String(c.seoDescription || '')
+        .replace(/https?:\/\/\S+/gi, '')
+        .replace(/(?:^|\s)#[\w-]+/g, '')
+        .replace(/\s{2,}/g, ' ')
+        .replace(/\s+([.,!?;:])/g, '$1')
+        .trim(),
+      hashtags: [],
       accentHex: /^#[0-9A-Fa-f]{6}$/.test(c.accentHex) ? c.accentHex : '#C84B78',
       bgTintHex: /^#[0-9A-Fa-f]{6}$/.test(c.bgTintHex) ? c.bgTintHex : '#FAF3EE',
     })),
@@ -409,12 +432,75 @@ Include clean, high-contrast editorial typography space featuring the headline "
   const bgTint = concept.bgTintHex || '#FAF3EE';
   const productImgBuf = await resolveProductPreviewBuffer(product, Math.max(0, conceptIndex - 1));
 
+  const buildPhotoDescription = (): string => {
+    const base = String(concept.subheadlineOverlay || '').trim();
+    const firstPoint = String(sellingPoints[0] || '').trim();
+    const combined = base && base.length < 75 && firstPoint ? `${base} · ${firstPoint}` : base || firstPoint;
+    return combined
+      .replace(/https?:\/\/\S+/gi, '')
+      .replace(/(?:^|\s)#[\w-]+/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim()
+      .slice(0, 165);
+  };
+
+  const renderBottomEditorialScrimSvg = (photoDesc: string): string => {
+    const headlineLines = wrapLinesForFont(fonts.display, concept.headlineOverlay, 54, 856, 2);
+    const descLines = wrapLinesForFont(fonts.body, photoDesc, 25, 856, 3);
+
+    const lastDescY = 1446;
+    const descStartY = lastDescY - (Math.max(1, descLines.length) - 1) * 35;
+    const headlineBottomY = descStartY - 44;
+    const startHeadlineY = headlineBottomY - (Math.max(1, headlineLines.length) - 1) * 64;
+    const kickerY = startHeadlineY - 66;
+    const accentBarY = kickerY - 26;
+    const scrimTop = Math.max(760, accentBarY - 190);
+    const scrimHeight = 1500 - scrimTop;
+
+    const headlinePaths = headlineLines
+      .map((line, idx) => renderVectorText(fonts.display, line, 72, startHeadlineY + idx * 64, 54, '#FFFFFF', 'left'))
+      .join('\n');
+    const descPaths = descLines
+      .map((line, idx) => renderVectorText(fonts.body, line, 72, descStartY + idx * 35, 25, '#F2E8E2', 'left'))
+      .join('\n');
+    const kickerPath = renderVectorText(
+      fonts.bold,
+      'INSTANT DIGITAL PDF',
+      72,
+      kickerY,
+      20,
+      '#F6B8CC',
+      'left',
+      3.5
+    );
+
+    return `
+    <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="editorialBottomScrim" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#191014" stop-opacity="0" />
+          <stop offset="32%" stop-color="#191014" stop-opacity="0.62" />
+          <stop offset="100%" stop-color="#191014" stop-opacity="0.94" />
+        </linearGradient>
+      </defs>
+      <rect x="0" y="${scrimTop}" width="1000" height="${scrimHeight}" fill="url(#editorialBottomScrim)" />
+      <rect x="72" y="${accentBarY}" width="64" height="4" rx="2" fill="${accent}" />
+      ${kickerPath}
+      ${headlinePaths}
+      ${descPaths}
+    </svg>`;
+  };
+
   if (mode === 'cloudflare_ai') {
     const cfAccountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim().replace(/^["']|["']$/g, '');
     const cfToken = process.env.CLOUDFLARE_API_TOKEN?.trim().replace(/^["']|["']$/g, '');
+    const envModel = process.env.CLOUDFLARE_IMAGE_MODEL?.trim().replace(/^["']|["']$/g, '') || '';
     const cfModel =
-      process.env.CLOUDFLARE_IMAGE_MODEL?.trim().replace(/^["']|["']$/g, '') ||
-      '@cf/black-forest-labs/flux-1-schnell';
+      !envModel ||
+      envModel === '@cf/black-forest-labs/flux-1-schnell' ||
+      envModel === '@cf/black-forest-labs/flux-2-klein-4b'
+        ? '@cf/black-forest-labs/flux-2-klein-9b'
+        : envModel;
 
     if (!cfAccountId || !cfToken) {
       throw new Error(
@@ -422,141 +508,123 @@ Include clean, high-contrast editorial typography space featuring the headline "
       );
     }
 
-    const scenePrompt = `Editorial lifestyle studio background photograph for a Pinterest pin: ${concept.visualPrompt}. Warm natural morning sunlight, soft neutral beige and blush cream aesthetic desk styling, subtle botanical shadows, clean open uncluttered center surface, shallow depth of field, photorealistic photography, strictly no text, no letters, no words, no numbers, no watermark.`;
+    const scenePrompt = productImgBuf
+      ? `Reimagine and extend the scene from input_image_0 vertically into a cohesive 2:3 studio lifestyle photograph for "${product.name}". ${concept.visualPrompt}. Preserve the exact tablet, screen layout, and legible page design from input_image_0 cleanly and sharply in the upper-middle frame, resting naturally on a warm oak wood desk bathed in golden morning sunlight, framed with lush green pothos leaves, stacked linen books, a speckled ceramic coffee mug on a cork coaster, a white digital stylus, and soft notebook details, shot on 50mm f/1.8 DSLR photography. Keep the bottom quarter softly shadowed and uncluttered for clean typography. Strictly no extra borders, pasted frames, or watermarks.`
+      : `Vertical 2:3 sun-drenched editorial studio lifestyle photograph showcasing "${product.name}": ${concept.visualPrompt}. Sleek tablet displaying a crisp minimalist digital planner page resting on a warm oak wood desk in golden morning window light, surrounded by a lush green potted plant, stacked linen books, a speckled ceramic coffee mug, and a white stylus pen, shot on 50mm f/1.8 DSLR photography, softly darker calmer bottom quarter for text readability, strictly no text overlays, borders, or watermarks.`;
 
     const trimmedPrompt = scenePrompt.slice(0, 1900);
-    const cfEndpoint = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfAccountId)}/ai/run/${cfModel}`;
 
-    const callCloudflareAi = async (payload: Record<string, unknown>) =>
-      fetch(cfEndpoint, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${cfToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(payload),
-      });
-
-    let cfRes = await callCloudflareAi(
-      cfModel.includes('flux-1-schnell')
-        ? { prompt: trimmedPrompt, steps: 4 }
-        : { prompt: trimmedPrompt }
-    );
-
-    if (!cfRes.ok && cfRes.status === 400) {
-      const errPreview = await cfRes.clone().text().catch(() => '');
-      if (errPreview.includes('Additional or unevaluated properties') || errPreview.includes('Bad input')) {
-        cfRes = await callCloudflareAi({ prompt: trimmedPrompt });
-      }
-    }
-
-    const contentType = cfRes.headers.get('content-type') || '';
-    let aiBgBuffer: Buffer | null = null;
-
-    if (!cfRes.ok) {
-      const errBody = (await cfRes.json().catch(() => ({}))) as {
-        errors?: Array<{ message?: string }>;
-        error?: string;
-      };
-      const cfMsg = errBody.errors?.[0]?.message || errBody.error || `HTTP ${cfRes.status}`;
-      throw new Error(`Cloudflare AI image error: ${cfMsg}`);
-    }
-
-    if (contentType.includes('application/json')) {
-      const json = (await cfRes.json()) as {
-        success?: boolean;
-        result?: { image?: string };
-        errors?: Array<{ message?: string }>;
-      };
-      if (json.success === false || !json.result?.image) {
-        const cfMsg = json.errors?.[0]?.message || 'Cloudflare AI did not return an image.';
+    const parseCloudflareResponse = async (cfRes: Response): Promise<Buffer> => {
+      const contentType = cfRes.headers.get('content-type') || '';
+      if (!cfRes.ok) {
+        const errBody = (await cfRes.json().catch(() => ({}))) as {
+          errors?: Array<{ message?: string }>;
+          error?: string;
+        };
+        const cfMsg = errBody.errors?.[0]?.message || errBody.error || `HTTP ${cfRes.status}`;
         throw new Error(`Cloudflare AI image error: ${cfMsg}`);
       }
-      aiBgBuffer = Buffer.from(json.result.image, 'base64');
+      if (contentType.includes('application/json')) {
+        const json = (await cfRes.json()) as {
+          success?: boolean;
+          result?: { image?: string };
+          errors?: Array<{ message?: string }>;
+        };
+        if (json.success === false || !json.result?.image) {
+          const cfMsg = json.errors?.[0]?.message || 'Cloudflare AI did not return an image.';
+          throw new Error(`Cloudflare AI image error: ${cfMsg}`);
+        }
+        return Buffer.from(json.result.image, 'base64');
+      }
+      return Buffer.from(await cfRes.arrayBuffer());
+    };
+
+    const runFlux2Multipart = async (modelId: string): Promise<Buffer> => {
+      const form = new FormData();
+      form.append('prompt', trimmedPrompt);
+      form.append('width', '1024');
+      form.append('height', '1536');
+      if (modelId.includes('flux-2-dev')) {
+        form.append('steps', '20');
+      }
+
+      if (productImgBuf) {
+        const refPng = await sharp(productImgBuf)
+          .resize(1024, 1024, { fit: 'inside', withoutEnlargement: true })
+          .png()
+          .toBuffer();
+        form.append('input_image_0', new Blob([new Uint8Array(refPng)], { type: 'image/png' }), 'product.png');
+      }
+
+      const res = await fetch(
+        `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfAccountId)}/ai/run/${modelId}`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${cfToken}`,
+          },
+          body: form,
+        }
+      );
+      return parseCloudflareResponse(res);
+    };
+
+    const runJsonFallbackModel = async (modelId: string): Promise<Buffer> => {
+      const endpoint = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfAccountId)}/ai/run/${modelId}`;
+      const callJson = (payload: Record<string, unknown>) =>
+        fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${cfToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(payload),
+        });
+
+      let res = await callJson(
+        modelId.includes('flux-1-schnell') ? { prompt: trimmedPrompt, steps: 4 } : { prompt: trimmedPrompt }
+      );
+      if (!res.ok && res.status === 400) {
+        const errPreview = await res.clone().text().catch(() => '');
+        if (errPreview.includes('Additional or unevaluated properties') || errPreview.includes('Bad input')) {
+          res = await callJson({ prompt: trimmedPrompt });
+        }
+      }
+      return parseCloudflareResponse(res);
+    };
+
+    let aiBgBuffer: Buffer;
+    if (cfModel.includes('flux-2')) {
+      try {
+        aiBgBuffer = await runFlux2Multipart(cfModel);
+      } catch (flux2Err) {
+        const msg = flux2Err instanceof Error ? flux2Err.message : '';
+        if (msg.includes('401') || msg.includes('403') || msg.toLowerCase().includes('authentication')) {
+          throw flux2Err;
+        }
+        try {
+          aiBgBuffer =
+            cfModel !== '@cf/black-forest-labs/flux-2-klein-4b'
+              ? await runFlux2Multipart('@cf/black-forest-labs/flux-2-klein-4b')
+              : await runJsonFallbackModel('@cf/black-forest-labs/flux-1-schnell');
+        } catch {
+          aiBgBuffer = await runJsonFallbackModel('@cf/black-forest-labs/flux-1-schnell');
+        }
+      }
     } else {
-      aiBgBuffer = Buffer.from(await cfRes.arrayBuffer());
+      aiBgBuffer = await runJsonFallbackModel(cfModel);
     }
 
     const fullBleedBg = await sharp(aiBgBuffer)
       .resize(1000, 1500, { fit: 'cover', position: 'centre' })
+      .sharpen({ sigma: 0.65 })
       .png()
       .toBuffer();
 
-    const headlineLines = wrapLinesForFont(fonts.display, concept.headlineOverlay, 56, 860, 2);
-    const subLines = wrapLinesForFont(fonts.body, concept.subheadlineOverlay, 27, 840, 2);
-    const startHeadlineY = headlineLines.length === 1 ? 1292 : 1236;
-
-    const headlinePaths = headlineLines
-      .map((line, idx) => renderVectorText(fonts.display, line, 72, startHeadlineY + idx * 68, 56, '#FFFFFF', 'left'))
-      .join('\n');
-    const subStartY = startHeadlineY + headlineLines.length * 68 + 12;
-    const subPaths = subLines
-      .map((line, idx) => renderVectorText(fonts.body, line, 72, subStartY + idx * 36, 27, '#F2E8E2', 'left'))
-      .join('\n');
-    const kickerPath = renderVectorText(
-      fonts.bold,
-      'INSTANT DIGITAL PDF',
-      72,
-      startHeadlineY - 76,
-      20,
-      '#F6B8CC',
-      'left',
-      3.5
-    );
-
-    const composites: OverlayOptions[] = [];
-
-    if (productImgBuf) {
-      // Soft framed real product showcase floating cleanly over the AI lifestyle background
-      const frameW = 740;
-      const frameH = 740;
-      const frameLeft = 130;
-      const frameTop = 148;
-
-      const roundedMask = Buffer.from(
-        `<svg width="${frameW}" height="${frameH}" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="${frameW}" height="${frameH}" rx="24" fill="#FFFFFF"/></svg>`
-      );
-
-      const roundedProduct = await sharp(productImgBuf)
-        .resize(frameW, frameH, { fit: 'cover', position: 'centre' })
-        .composite([{ input: roundedMask, blend: 'dest-in' }])
-        .png()
-        .toBuffer();
-
-      const shadowAndFrameSvg = `
-      <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <filter id="cardShadow" x="-15%" y="-15%" width="130%" height="130%">
-            <feDropShadow dx="0" dy="18" stdDeviation="24" flood-color="#1A0F14" flood-opacity="0.34" />
-          </filter>
-        </defs>
-        <rect x="${frameLeft - 14}" y="${frameTop - 14}" width="${frameW + 28}" height="${frameH + 28}" rx="32" fill="#FFFFFF" filter="url(#cardShadow)" />
-      </svg>`;
-
-      composites.push({ input: Buffer.from(shadowAndFrameSvg), top: 0, left: 0 });
-      composites.push({ input: roundedProduct, top: frameTop, left: frameLeft });
-    }
-
-    const overlaySvg = `
-    <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
-      <defs>
-        <linearGradient id="cfBottomScrim" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#191014" stop-opacity="0" />
-          <stop offset="38%" stop-color="#191014" stop-opacity="0.58" />
-          <stop offset="100%" stop-color="#191014" stop-opacity="0.92" />
-        </linearGradient>
-      </defs>
-      <rect x="0" y="880" width="1000" height="620" fill="url(#cfBottomScrim)" />
-      <rect x="72" y="${startHeadlineY - 104}" width="64" height="4" rx="2" fill="${accent}" />
-      ${kickerPath}
-      ${headlinePaths}
-      ${subPaths}
-    </svg>`;
-
-    composites.push({ input: Buffer.from(overlaySvg), top: 0, left: 0 });
+    const overlaySvg = renderBottomEditorialScrimSvg(buildPhotoDescription());
 
     await sharp(fullBleedBg)
-      .composite(composites)
+      .composite([{ input: Buffer.from(overlaySvg), top: 0, left: 0 }])
       .png({ quality: 92 })
       .toFile(outputPath);
 
@@ -578,43 +646,7 @@ Include clean, high-contrast editorial typography space featuring the headline "
 
     if (!isBannerStyle) {
       // Variant A: Full-bleed edge-to-edge photo + sleek bottom dark editorial scrim
-      const headlineLines = wrapLinesForFont(fonts.display, concept.headlineOverlay, 56, 860, 2);
-      const subLines = wrapLinesForFont(fonts.body, concept.subheadlineOverlay, 27, 840, 2);
-      const startHeadlineY = headlineLines.length === 1 ? 1292 : 1236;
-
-      const headlinePaths = headlineLines
-        .map((line, idx) => renderVectorText(fonts.display, line, 72, startHeadlineY + idx * 68, 56, '#FFFFFF', 'left'))
-        .join('\n');
-      const subStartY = startHeadlineY + headlineLines.length * 68 + 12;
-      const subPaths = subLines
-        .map((line, idx) => renderVectorText(fonts.body, line, 72, subStartY + idx * 36, 27, '#F2E8E2', 'left'))
-        .join('\n');
-      const kickerPath = renderVectorText(
-        fonts.bold,
-        'INSTANT DIGITAL PDF',
-        72,
-        startHeadlineY - 76,
-        20,
-        '#F6B8CC',
-        'left',
-        3.5
-      );
-
-      const overlaySvg = `
-      <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
-        <defs>
-          <linearGradient id="bottomScrim" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stop-color="#191014" stop-opacity="0" />
-            <stop offset="38%" stop-color="#191014" stop-opacity="0.58" />
-            <stop offset="100%" stop-color="#191014" stop-opacity="0.92" />
-          </linearGradient>
-        </defs>
-        <rect x="0" y="880" width="1000" height="620" fill="url(#bottomScrim)" />
-        <rect x="72" y="${startHeadlineY - 104}" width="64" height="4" rx="2" fill="${accent}" />
-        ${kickerPath}
-        ${headlinePaths}
-        ${subPaths}
-      </svg>`;
+      const overlaySvg = renderBottomEditorialScrimSvg(buildPhotoDescription());
 
       await sharp(fullBleedPhoto)
         .composite([{ input: Buffer.from(overlaySvg), top: 0, left: 0 }])
@@ -625,32 +657,32 @@ Include clean, high-contrast editorial typography space featuring the headline "
     }
 
     // Variant B: Full-bleed edge-to-edge photo + floating warm-cream editorial bottom band
-    const headlineLines = wrapLinesForFont(fonts.display, concept.headlineOverlay, 50, 810, 2);
-    const subLines = wrapLinesForFont(fonts.body, concept.subheadlineOverlay, 25, 790, 2);
-    const startHeadlineY = headlineLines.length === 1 ? 1278 : 1236;
+    const headlineLines = wrapLinesForFont(fonts.display, concept.headlineOverlay, 48, 810, 2);
+    const subLines = wrapLinesForFont(fonts.body, buildPhotoDescription(), 24, 800, 3);
+    const startHeadlineY = headlineLines.length === 1 ? 1244 : 1204;
 
     const kickerPath = renderVectorText(
       fonts.bold,
       'DIGITAL PDF DOWNLOAD',
       500,
-      1158,
+      1130,
       19,
       accent,
       'center',
       3.5
     );
     const headlinePaths = headlineLines
-      .map((line, idx) => renderVectorText(fonts.display, line, 500, startHeadlineY + idx * 62, 50, '#22181C', 'center'))
+      .map((line, idx) => renderVectorText(fonts.display, line, 500, startHeadlineY + idx * 58, 48, '#22181C', 'center'))
       .join('\n');
-    const subStartY = startHeadlineY + headlineLines.length * 62 + 8;
+    const subStartY = startHeadlineY + headlineLines.length * 58 + 8;
     const subPaths = subLines
-      .map((line, idx) => renderVectorText(fonts.body, line, 500, subStartY + idx * 34, 25, '#5E4B52', 'center'))
+      .map((line, idx) => renderVectorText(fonts.body, line, 500, subStartY + idx * 32, 24, '#5E4B52', 'center'))
       .join('\n');
 
     const overlaySvg = `
     <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
-      <rect x="44" y="1096" width="912" height="356" rx="22" fill="#FCF8F4" fill-opacity="0.97" stroke="#E8DCD4" stroke-width="2" />
-      <line x1="420" y1="1176" x2="580" y2="1176" stroke="${accent}" stroke-width="2.5" opacity="0.55" />
+      <rect x="44" y="1076" width="912" height="380" rx="22" fill="#FCF8F4" fill-opacity="0.97" stroke="#E8DCD4" stroke-width="2" />
+      <line x1="420" y1="1148" x2="580" y2="1148" stroke="${accent}" stroke-width="2.5" opacity="0.55" />
       ${kickerPath}
       ${headlinePaths}
       ${subPaths}
