@@ -163,7 +163,7 @@ async function startServer() {
         return;
       }
 
-      await sharp(rawBuf).resize(1200, 1200, { fit: 'inside', withoutEnlargement: true }).png().toFile(outputPath);
+      await sharp(rawBuf).resize(2400, 2400, { fit: 'inside', withoutEnlargement: true }).png().toFile(outputPath);
       res.json({ url: signMediaUrl(`/media/uploads/${filename}`) });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to process uploaded image.' });

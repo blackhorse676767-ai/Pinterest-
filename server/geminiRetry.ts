@@ -43,9 +43,9 @@ export function formatReadableAiError(err: unknown, fallback = 'AI request faile
 export async function generateGeminiWithFallback(
   ai: GoogleGenAI,
   params: Omit<GenerateContentParameters, 'model'>,
-  models: string[] = ['gemini-4-hydrogen', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.5-flash-lite']
+  models: string[] = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite']
 ): Promise<GenerateContentResponse> {
-  const delays = [1200, 1500, 2200];
+  const delays = [800, 1500, 2200];
   let lastErr: unknown = null;
 
   for (let i = 0; i < models.length; i++) {

@@ -155,7 +155,11 @@ Requirements:
     },
   });
 
-  const rawText = (response.text ?? '').trim();
+  const rawText = (response.text ?? '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
   if (!rawText) {
     throw new Error('Gemini returned an empty response while analyzing the product.');
   }
@@ -493,8 +497,11 @@ Include clean, high-contrast editorial typography space featuring the headline "
   };
 
   if (mode === 'cloudflare_ai') {
-    const cfAccountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim().replace(/^["']|["']$/g, '');
-    const cfToken = process.env.CLOUDFLARE_API_TOKEN?.trim().replace(/^["']|["']$/g, '');
+    const cfAccountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim().replace(/^["']|["']$/g, '').trim();
+    const cfToken = process.env.CLOUDFLARE_API_TOKEN?.trim()
+      .replace(/^["']|["']$/g, '')
+      .replace(/^Bearer\s+/i, '')
+      .trim();
     const envModel = process.env.CLOUDFLARE_IMAGE_MODEL?.trim().replace(/^["']|["']$/g, '') || '';
     const cfModel =
       !envModel ||
@@ -579,7 +586,7 @@ Include clean, high-contrast editorial typography space featuring the headline "
       form.append('width', '1024');
       form.append('height', '1536');
       if (isDev) {
-        form.append('steps', '16');
+        form.append('steps', '25');
       }
 
       if (productImgBuf) {
@@ -598,6 +605,7 @@ Include clean, high-contrast editorial typography space featuring the headline "
             Authorization: `Bearer ${cfToken}`,
           },
           body: form,
+          signal: AbortSignal.timeout(70000),
         }
       );
       return parseCloudflareResponse(res);
@@ -613,6 +621,7 @@ Include clean, high-contrast editorial typography space featuring the headline "
             'Content-Type': 'application/json',
           },
           body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(70000),
         });
 
       let res = await callJson(
@@ -633,8 +642,18 @@ Include clean, high-contrast editorial typography space featuring the headline "
           return await runFlux2Multipart(cfModel, promptText);
         } catch (flux2Err) {
           const msg = flux2Err instanceof Error ? flux2Err.message : '';
-          if (msg.includes('401') || msg.includes('403') || msg.toLowerCase().includes('authentication')) {
-            throw flux2Err;
+          const lower = msg.toLowerCase();
+          if (
+            msg.includes('401') ||
+            msg.includes('403') ||
+            lower.includes('authentication') ||
+            lower.includes('authenticate') ||
+            lower.includes('unauthorized') ||
+            lower.includes('invalid access token')
+          ) {
+            throw new Error(
+              'Cloudflare rejected your API Token or Account ID. Check CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN (Workers AI permission, no extra spaces).'
+            );
           }
           try {
             return cfModel !== '@cf/black-forest-labs/flux-2-klein-9b'
@@ -655,7 +674,8 @@ Include clean, high-contrast editorial typography space featuring the headline "
     const baseVariationIdx = Math.max(1, conceptIndex) - 1;
     let rawSceneBuf = await generateCfScene(buildScenePrompt(baseVariationIdx, false));
     let fullBleedBg: Buffer = await sharp(rawSceneBuf)
-      .resize(1000, 1500, { fit: 'cover', position: 'centre' })
+      .resize(1000, 1500, { fit: 'cover', position: 'centre', kernel: sharp.kernel.lanczos3 })
+      .sharpen({ sigma: 0.65 })
       .png()
       .toBuffer();
 
@@ -665,7 +685,8 @@ Include clean, high-contrast editorial typography space featuring the headline "
         // Retry once with strict flatlay framing so all 4 tablet screen corners are cleanly available
         rawSceneBuf = await generateCfScene(buildScenePrompt(baseVariationIdx + 2, true));
         fullBleedBg = await sharp(rawSceneBuf)
-          .resize(1000, 1500, { fit: 'cover', position: 'centre' })
+          .resize(1000, 1500, { fit: 'cover', position: 'centre', kernel: sharp.kernel.lanczos3 })
+          .sharpen({ sigma: 0.65 })
           .png()
           .toBuffer();
         restoreResult = await restoreSharpScreenOntoScene(geminiAi, fullBleedBg, extractedScreen);
@@ -674,8 +695,6 @@ Include clean, high-contrast editorial typography space featuring the headline "
         fullBleedBg = restoreResult.buf;
       }
     }
-
-    fullBleedBg = await sharp(fullBleedBg).sharpen({ sigma: 0.35 }).png().toBuffer();
 
     const overlaySvg = renderBottomEditorialScrimSvg(buildPhotoDescription());
 

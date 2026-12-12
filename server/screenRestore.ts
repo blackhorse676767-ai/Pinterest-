@@ -234,32 +234,57 @@ function snapQuadToBezelEdges(
   }));
 }
 
-function sampleBilinear(
+function cubicWeights(t: number): [number, number, number, number] {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return [
+    -0.5 * t3 + t2 - 0.5 * t,
+    1.5 * t3 - 2.5 * t2 + 1,
+    -1.5 * t3 + 2 * t2 + 0.5 * t,
+    0.5 * t3 - 0.5 * t2,
+  ];
+}
+
+function sampleBicubic(
   data: Buffer,
   w: number,
   h: number,
   u: number,
   v: number
 ): [number, number, number, number] {
-  const x0 = Math.max(0, Math.min(w - 1, Math.floor(u)));
-  const y0 = Math.max(0, Math.min(h - 1, Math.floor(v)));
-  const x1 = Math.min(w - 1, x0 + 1);
-  const y1 = Math.min(h - 1, y0 + 1);
-  const fx = Math.max(0, Math.min(1, u - x0));
-  const fy = Math.max(0, Math.min(1, v - y0));
+  const xi = Math.floor(u);
+  const yi = Math.floor(v);
+  const fx = Math.max(0, Math.min(1, u - xi));
+  const fy = Math.max(0, Math.min(1, v - yi));
+  const wx = cubicWeights(fx);
+  const wy = cubicWeights(fy);
 
-  const i00 = (y0 * w + x0) * 4;
-  const i10 = (y0 * w + x1) * 4;
-  const i01 = (y1 * w + x0) * 4;
-  const i11 = (y1 * w + x1) * 4;
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  let a = 0;
 
-  const out: [number, number, number, number] = [0, 0, 0, 0];
-  for (let c = 0; c < 4; c++) {
-    const top = data[i00 + c] * (1 - fx) + data[i10 + c] * fx;
-    const bot = data[i01 + c] * (1 - fx) + data[i11 + c] * fx;
-    out[c] = top * (1 - fy) + bot * fy;
+  for (let m = -1; m <= 2; m++) {
+    const sy = Math.max(0, Math.min(h - 1, yi + m));
+    const weightY = wy[m + 1];
+    const rowOffset = sy * w;
+    for (let n = -1; n <= 2; n++) {
+      const sx = Math.max(0, Math.min(w - 1, xi + n));
+      const weight = weightY * wx[n + 1];
+      const idx = (rowOffset + sx) * 4;
+      r += data[idx] * weight;
+      g += data[idx + 1] * weight;
+      b += data[idx + 2] * weight;
+      a += data[idx + 3] * weight;
+    }
   }
-  return out;
+
+  return [
+    Math.max(0, Math.min(255, r)),
+    Math.max(0, Math.min(255, g)),
+    Math.max(0, Math.min(255, b)),
+    Math.max(0, Math.min(255, a)),
+  ];
 }
 
 function quadArea(pts: Point2D[]): number {
@@ -377,8 +402,11 @@ export async function extractSharpScreenContent(
         const leftH = Math.hypot(srcQuad[3].x - srcQuad[0].x, srcQuad[3].y - srcQuad[0].y);
         const rightH = Math.hypot(srcQuad[2].x - srcQuad[1].x, srcQuad[2].y - srcQuad[1].y);
 
-        const outW = Math.max(480, Math.round(Math.max(topW, botW)));
-        const outH = Math.max(480, Math.round(Math.max(leftH, rightH)));
+        const rawOutW = Math.max(1, Math.round(Math.max(topW, botW)));
+        const rawOutH = Math.max(1, Math.round(Math.max(leftH, rightH)));
+        const upScale = Math.max(1, Math.min(2, 920 / Math.min(rawOutW, rawOutH)));
+        const outW = Math.round(rawOutW * upScale);
+        const outH = Math.round(rawOutH * upScale);
         const dstRect: Point2D[] = [
           { x: 0, y: 0 },
           { x: outW - 1, y: 0 },
@@ -391,7 +419,7 @@ export async function extractSharpScreenContent(
         for (let y = 0; y < outH; y++) {
           for (let x = 0; x < outW; x++) {
             const { x: u, y: v } = applyH(H, x, y);
-            const [r, g, b, a] = sampleBilinear(srcRaw.data, sw, sh, u, v);
+            const [r, g, b, a] = sampleBicubic(srcRaw.data, sw, sh, u, v);
             const idx = (y * outW + x) * 4;
             out[idx] = Math.round(r);
             out[idx + 1] = Math.round(g);
@@ -401,7 +429,7 @@ export async function extractSharpScreenContent(
         }
 
         const rectifiedPng = await sharp(out, { raw: { width: outW, height: outH, channels: 4 } })
-          .sharpen({ sigma: 0.4 })
+          .sharpen({ sigma: 0.7, m1: 0.6, m2: 1.8 })
           .png()
           .toBuffer();
 
@@ -500,9 +528,9 @@ export async function restoreSharpScreenOntoScene(
 
     const rawQuad = [parsed.topLeft, parsed.topRight, parsed.bottomRight, parsed.bottomLeft];
     const inBounds = rawQuad.every(
-      (p) => Number.isFinite(p.x) && Number.isFinite(p.y) && p.x >= -25 && p.x <= 1025 && p.y >= -25 && p.y <= 1025
+      (p) => Number.isFinite(p.x) && Number.isFinite(p.y) && p.x >= -40 && p.x <= 1040 && p.y >= -40 && p.y <= 1040
     );
-    if (!inBounds || !isConvexQuad(rawQuad) || quadArea(rawQuad) < 90000) {
+    if (!inBounds || !isConvexQuad(rawQuad) || quadArea(rawQuad) < 85000) {
       return { restored: false, buf: targetSceneBuf, reason: 'small_or_clipped' };
     }
 
@@ -527,7 +555,7 @@ export async function restoreSharpScreenOntoScene(
       2;
     const targetRatio = targetW / Math.max(1, targetH);
 
-    if (Math.max(extracted.aspectRatio / targetRatio, targetRatio / extracted.aspectRatio) > 1.55) {
+    if (Math.max(extracted.aspectRatio / targetRatio, targetRatio / extracted.aspectRatio) > 1.68) {
       return { restored: false, buf: targetSceneBuf, reason: 'aspect_mismatch' };
     }
 
@@ -590,7 +618,7 @@ export async function restoreSharpScreenOntoScene(
           for (const ox of [-0.25, 0.25]) {
             const { x: u, y: v } = applyH(H, x + ox, y + oy);
             if (isInsideRoundedSrc(u, v)) {
-              const [r, g, b] = sampleBilinear(srcRaw.data, sw, sh, u, v);
+              const [r, g, b] = sampleBicubic(srcRaw.data, sw, sh, u, v);
               rSum += r;
               gSum += g;
               bSum += b;
