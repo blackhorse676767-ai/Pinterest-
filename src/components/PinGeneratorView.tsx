@@ -116,9 +116,9 @@ export function PinGeneratorView({
       <section className="rounded-xl border border-[#EAE0D8] bg-white p-6">
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#EFE6DF] pb-5">
           <div>
-            <h2 className="font-display text-xl font-semibold text-[#22181C]">AI Pin Concept & 1000×1500 Studio</h2>
+            <h2 className="font-display text-xl font-semibold text-[#22181C]">Pin Concept & 1000×1500 Studio</h2>
             <p className="mt-1 text-sm text-[#6B5860]">
-              Gemini analyzes your digital PDF listing, identifies selling points, writes unique SEO copy, and creates vertical 1000×1500 PNG pins.
+              Prepares selling points, writes unique Pinterest SEO copy, and renders vertical 1000×1500 PNG pin graphics from your product listing.
             </p>
           </div>
           <button
@@ -243,7 +243,7 @@ export function PinGeneratorView({
                           : 'text-[#6B5860] hover:text-[#22181C]'
                       }`}
                     >
-                      Cloudflare AI
+                      Lifestyle Scene
                     </button>
                     <button
                       type="button"
@@ -254,7 +254,7 @@ export function PinGeneratorView({
                           : 'text-[#6B5860] hover:text-[#22181C]'
                       }`}
                     >
-                      Gemini AI
+                      Studio Render
                     </button>
                   </div>
                 </div>
@@ -262,10 +262,10 @@ export function PinGeneratorView({
 
               <p className="text-xs leading-relaxed text-[#6B5860]">
                 {imageMode === 'gemini_ai'
-                  ? 'Gemini AI Image uses Gemini image generation resized cleanly to 1000×1500 PNG. Requires a billing-enabled GEMINI_API_KEY.'
+                  ? 'Studio Render creates a custom 1000×1500 studio photograph from your product listing.'
                   : imageMode === 'cloudflare_ai'
-                  ? 'Free Cloudflare AI creates brand-new 1000×1500 studio desk scenes (different angles, lighting, and props) while restoring your exact crisp planner screen and adding headline and description typography.'
-                  : 'Editorial 1000×1500 renders a full-bleed studio PNG using your uploaded product image, Gemini-analyzed selling points, and crisp typography.'}
+                  ? 'Lifestyle Scene creates fresh 1000×1500 studio desk and lifestyle mockups (different angles, lighting, and props) with your crisp product screen, headline, and description.'
+                  : 'Editorial 1000×1500 renders a full-bleed studio PNG using your uploaded product image, key selling points, and crisp typography.'}
               </p>
 
               {imageMode === 'editorial_composite' && activeProduct && activeProduct.images.length === 0 && (
@@ -278,7 +278,7 @@ export function PinGeneratorView({
                     onClick={() => handleSelectImageMode('cloudflare_ai')}
                     className="font-semibold text-[#C83E6B] underline"
                   >
-                    Switch to Free Cloudflare AI for generated lifestyle photos
+                    Switch to Lifestyle Scene for studio mockups
                   </button>
                 </div>
               )}
@@ -350,7 +350,7 @@ export function PinGeneratorView({
                   }}
                   className="mt-1 inline-block font-semibold underline"
                 >
-                  Switch to Free Cloudflare AI mode
+                  Switch to Lifestyle Scene mode
                 </button>
               )}
               {imageMode === 'cloudflare_ai' && error.toLowerCase().includes('neuron') && (
@@ -410,9 +410,9 @@ export function PinGeneratorView({
                     <div className="text-xs font-medium text-[#C83E6B]">
                       Concept {pin.conceptIndex} · {pin.conceptName} ·{' '}
                       {pin.imageMode === 'cloudflare_ai'
-                        ? 'Cloudflare AI'
+                        ? 'Lifestyle Scene'
                         : pin.imageMode === 'gemini_ai'
-                        ? 'Gemini AI'
+                        ? 'Studio Render'
                         : 'Editorial'}
                     </div>
                     <h3 className="font-display text-base font-semibold text-[#22181C] leading-snug">

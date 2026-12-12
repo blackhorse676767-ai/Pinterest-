@@ -404,7 +404,7 @@ Include clean, high-contrast editorial typography space featuring the headline "
       const raw = formatReadableAiError(err);
       if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED') || raw.toLowerCase().includes('quota')) {
         throw new Error(
-          'Gemini AI Image requires a billing-enabled GEMINI_API_KEY (Free Tier image quota is 0). Switch to "Cloudflare AI" or "Editorial" mode.'
+          'Studio Render image mode requires a billing-enabled GEMINI_API_KEY (Free Tier image quota is 0). Switch to "Lifestyle Scene" or "Editorial" mode.'
         );
       }
       throw new Error(raw);

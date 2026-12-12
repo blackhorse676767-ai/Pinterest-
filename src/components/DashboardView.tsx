@@ -131,7 +131,7 @@ export function DashboardView({ summary, loading, onNavigate }: DashboardViewPro
               <Layers className="mx-auto h-8 w-8 text-[#C8A6B2]" />
               <p className="mt-3 text-sm font-medium text-[#22181C]">No active digital PDF products yet</p>
               <p className="mt-1 text-xs text-[#6B5860]">
-                Add your first digital PDF listing to start fair rotation and AI pin creation.
+                Add your first digital PDF listing to start fair rotation and pin studio design.
               </p>
               <button
                 type="button"

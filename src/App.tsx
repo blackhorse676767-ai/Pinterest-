@@ -37,7 +37,7 @@ type TabId = 'dashboard' | 'products' | 'generator' | 'gallery' | 'automation' |
 const NAV_ITEMS: { id: TabId; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'products', label: 'Product Library', icon: BookOpen },
-  { id: 'generator', label: 'AI Pin Generator', icon: Sparkles },
+  { id: 'generator', label: 'Pin Studio', icon: Sparkles },
   { id: 'gallery', label: 'Design Gallery', icon: ImageIcon },
   { id: 'automation', label: 'Daily Schedule', icon: CalendarClock },
   { id: 'pinterest', label: 'Pinterest Connection', icon: Link2 },

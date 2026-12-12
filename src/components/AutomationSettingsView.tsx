@@ -196,7 +196,7 @@ export function AutomationSettingsView({
                 }`}
               >
                 <div className="font-semibold text-[#22181C]">Editorial 1000×1500</div>
-                <div className="mt-0.5 text-[#6B5860]">Your product image + Gemini copy</div>
+                <div className="mt-0.5 text-[#6B5860]">Your product image + studio copy</div>
               </button>
               <button
                 type="button"
@@ -207,8 +207,8 @@ export function AutomationSettingsView({
                     : 'border-[#EAE0D8] bg-[#FCF9F6]'
                 }`}
               >
-                <div className="font-semibold text-[#22181C]">Free Cloudflare AI</div>
-                <div className="mt-0.5 text-[#6B5860]">Free AI scene + your product</div>
+                <div className="font-semibold text-[#22181C]">Lifestyle Scene</div>
+                <div className="mt-0.5 text-[#6B5860]">Studio desk scene + your product</div>
               </button>
               <button
                 type="button"
@@ -219,8 +219,8 @@ export function AutomationSettingsView({
                     : 'border-[#EAE0D8] bg-[#FCF9F6]'
                 }`}
               >
-                <div className="font-semibold text-[#22181C]">Gemini AI Image</div>
-                <div className="mt-0.5 text-[#6B5860]">Requires paid GEMINI_API_KEY</div>
+                <div className="font-semibold text-[#22181C]">Studio Render</div>
+                <div className="mt-0.5 text-[#6B5860]">Custom 1000×1500 studio artwork</div>
               </button>
             </div>
           </div>

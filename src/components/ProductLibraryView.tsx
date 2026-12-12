@@ -192,7 +192,7 @@ export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }
             {products.length === 0 ? 'Your Digital PDF Library is Empty' : 'No matching PDF products'}
           </h3>
           <p className="mt-1.5 mx-auto max-w-md text-sm text-[#6B5860]">
-            Add your digital PDF listings with their product URL, target audience, keywords, and mockup images to power AI pin generation and fair rotation.
+            Add your digital PDF listings with their product URL, target audience, keywords, and mockup images to power 1000×1500 pin design and fair rotation.
           </p>
           {products.length === 0 && (
             <button

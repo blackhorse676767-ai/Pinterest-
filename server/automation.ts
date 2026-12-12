@@ -114,9 +114,9 @@ export async function runPinGenerationForProduct(options: {
         eventType: 'generated',
         details: `Generated 1000x1500 pin (${
           imageMode === 'gemini_ai'
-            ? 'Gemini AI'
+            ? 'Studio Render'
             : imageMode === 'cloudflare_ai'
-            ? 'Cloudflare AI + Product'
+            ? 'Lifestyle Scene'
             : 'Editorial Composite'
         }) via ${options.triggerSource}`,
       });
