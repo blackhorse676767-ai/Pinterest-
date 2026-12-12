@@ -70,11 +70,11 @@ ${existingList}
 
 Requirements:
 1. Identify 4 concise, high-converting selling points specific to this digital PDF product.
-2. Create ${count} completely distinct pin concepts (different emotional hooks, visual styles, and search angles — e.g. minimalist desk mockup, benefit-driven checklist preview, aesthetic lifestyle flatlay, or problem-solution editorial layout).
+2. Create ${count} completely distinct pin concepts — each concept MUST use a DIFFERENT camera angle, desk surface, lighting mood, and prop arrangement (for example: Concept 1 = overhead 90-degree flatlay on travertine stone with matcha cup; Concept 2 = 45-degree side-angle tablet propped on wooden stand in a sunlit cafe with iced coffee and glasses; Concept 3 = close-up three-quarter perspective with a person's hand holding a stylus writing on the tablet beside linen books and warm candle).
 3. For each concept:
    - conceptName: Short 2-4 word internal name for the design direction.
    - conceptAngle: 1 sentence explaining the marketing angle and audience hook.
-   - visualPrompt: Detailed prompt for generating a cohesive vertical 2:3 (1000x1500) sun-drenched editorial lifestyle photograph showcasing the product (inspired by any attached reference photo) on a warm oak wood desk with natural morning sunlight, lush green potted plant, stacked linen books, speckled ceramic coffee mug, white stylus pen, and a calmer slightly darker bottom area for typography.
+   - visualPrompt: Detailed prompt describing ONLY the brand-new camera angle, desk/table surface, natural lighting, and fresh styling props for this vertical 2:3 (1000x1500) lifestyle photograph, explicitly changing the setting and composition from the reference image while keeping a calmer darker bottom area for typography.
    - headlineOverlay: Punchy 4-8 word pin headline for the vertical graphic.
    - subheadlineOverlay: Clear, descriptive 10-18 word product description for the pin graphic (highlighting what is inside and the main benefit, e.g. "Hyperlinked daily, weekly and monthly PDF pages to plan calm, focused study weeks."). No URLs or hashtags.
    - seoTitle: High-converting Pinterest SEO title, max 95 characters, natural English.
@@ -508,9 +508,17 @@ Include clean, high-contrast editorial typography space featuring the headline "
       );
     }
 
+    const SCENE_DIRECTIONS = [
+      'Overhead 90-degree top-down flatlay camera angle on a pale travertine stone desk in crisp morning daylight. Tilt the tablet slightly diagonally in the upper-middle frame, styled with a matcha latte in a handmade ceramic cup, a cream linen journal, brass paperclips, and dried eucalyptus stems casting delicate leaf shadows.',
+      'Dynamic 45-degree three-quarter lifestyle camera angle in a cozy sunlit reading nook or minimalist cafe. Stand the tablet upright at an inviting viewing angle on a warm walnut surface beside an iced latte in ribbed glass, tortoiseshell reading glasses, soft sheer window curtains, and blurred greenery bokeh.',
+      'Close-up editorial perspective with a natural hand holding a sleek white stylus pen gently writing on the tablet screen, angled across a textured warm beige linen and pale oak tabletop beside an open clothbound book, an amber glass scented candle, and soft golden-hour window sunlight.',
+      'Elevated three-quarter studio shot on a soft matte cream plaster and warm blush-sand surface. Restage the tablet at a fresh perspective angle surrounded by a minimalist ceramic vase with dried botanicals, a fountain pen, an espresso cup, and dramatic architectural window-blind shadows.',
+    ];
+    const sceneVariation = SCENE_DIRECTIONS[(Math.max(1, conceptIndex) - 1) % SCENE_DIRECTIONS.length];
+
     const scenePrompt = productImgBuf
-      ? `Reimagine and extend the scene from input_image_0 vertically into a cohesive 2:3 studio lifestyle photograph for "${product.name}". ${concept.visualPrompt}. Preserve the exact tablet, screen layout, and legible page design from input_image_0 cleanly and sharply in the upper-middle frame, resting naturally on a warm oak wood desk bathed in golden morning sunlight, framed with lush green pothos leaves, stacked linen books, a speckled ceramic coffee mug on a cork coaster, a white digital stylus, and soft notebook details, shot on 50mm f/1.8 DSLR photography. Keep the bottom quarter softly shadowed and uncluttered for clean typography. Strictly no extra borders, pasted frames, or watermarks.`
-      : `Vertical 2:3 sun-drenched editorial studio lifestyle photograph showcasing "${product.name}": ${concept.visualPrompt}. Sleek tablet displaying a crisp minimalist digital planner page resting on a warm oak wood desk in golden morning window light, surrounded by a lush green potted plant, stacked linen books, a speckled ceramic coffee mug, and a white stylus pen, shot on 50mm f/1.8 DSLR photography, softly darker calmer bottom quarter for text readability, strictly no text overlays, borders, or watermarks.`;
+      ? `Create a brand-new vertical 2:3 lifestyle photograph with a completely DIFFERENT camera angle, surface, lighting, and props from input_image_0. Take ONLY the digital planner / tablet screen design shown in input_image_0 and restage it inside this fresh scene for "${product.name}": ${sceneVariation} Additional creative direction: ${concept.visualPrompt}. Do NOT copy the original camera angle, wooden table, or background objects from input_image_0 — re-compose and transform the entire environment so it looks like a newly photographed studio shoot, keeping the tablet screen clean and realistic in the upper two-thirds and the bottom quarter softly shadowed and uncluttered for typography. Strictly 50mm f/1.8 DSLR photography, no text overlays, no watermarks, no borders.`
+      : `Vertical 2:3 sun-drenched editorial studio lifestyle photograph showcasing "${product.name}": ${sceneVariation} ${concept.visualPrompt}. Sleek tablet displaying a crisp minimalist digital planner page, shot on 50mm f/1.8 DSLR photography, softly darker calmer bottom quarter for text readability, strictly no text overlays, borders, or watermarks.`;
 
     const trimmedPrompt = scenePrompt.slice(0, 1900);
 
