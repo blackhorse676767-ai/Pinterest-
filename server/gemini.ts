@@ -424,21 +424,31 @@ Include clean, high-contrast editorial typography space featuring the headline "
 
     const scenePrompt = `Editorial lifestyle studio background photograph for a Pinterest pin: ${concept.visualPrompt}. Warm natural morning sunlight, soft neutral beige and blush cream aesthetic desk styling, subtle botanical shadows, clean open uncluttered center surface, shallow depth of field, photorealistic photography, strictly no text, no letters, no words, no numbers, no watermark.`;
 
-    const cfRes = await fetch(
-      `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfAccountId)}/ai/run/${cfModel}`,
-      {
+    const trimmedPrompt = scenePrompt.slice(0, 1900);
+    const cfEndpoint = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfAccountId)}/ai/run/${cfModel}`;
+
+    const callCloudflareAi = async (payload: Record<string, unknown>) =>
+      fetch(cfEndpoint, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${cfToken}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          prompt: scenePrompt.slice(0, 1900),
-          steps: 4,
-          seed: Math.floor(Math.random() * 2147483647),
-        }),
-      }
+        body: JSON.stringify(payload),
+      });
+
+    let cfRes = await callCloudflareAi(
+      cfModel.includes('flux-1-schnell')
+        ? { prompt: trimmedPrompt, steps: 4 }
+        : { prompt: trimmedPrompt }
     );
+
+    if (!cfRes.ok && cfRes.status === 400) {
+      const errPreview = await cfRes.clone().text().catch(() => '');
+      if (errPreview.includes('Additional or unevaluated properties') || errPreview.includes('Bad input')) {
+        cfRes = await callCloudflareAi({ prompt: trimmedPrompt });
+      }
+    }
 
     const contentType = cfRes.headers.get('content-type') || '';
     let aiBgBuffer: Buffer | null = null;
