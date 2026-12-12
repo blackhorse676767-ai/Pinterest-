@@ -21,6 +21,7 @@ import {
   UPLOADS_DIR,
 } from './server/db.ts';
 import { generatePinImage1000x1500 } from './server/gemini.ts';
+import { formatReadableAiError } from './server/geminiRetry.ts';
 import {
   createPinterestAuthUrl,
   createPinterestBoard,
@@ -327,8 +328,7 @@ async function startServer() {
 
       res.json(result);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to generate pins.';
-      res.status(500).json({ error: message });
+      res.status(500).json({ error: formatReadableAiError(err, 'Failed to generate pins.') });
     }
   });
 
@@ -451,7 +451,7 @@ async function startServer() {
       db.prepare(`UPDATE pins SET image_path = ?, image_mode = ? WHERE id = ?`).run(newImagePath, mode, id);
       res.json({ pin: getPinById(id) });
     } catch (err) {
-      res.status(500).json({ error: err instanceof Error ? err.message : 'Image regeneration failed.' });
+      res.status(500).json({ error: formatReadableAiError(err, 'Image regeneration failed.') });
     }
   });
 

@@ -1,5 +1,6 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import sharp from 'sharp';
+import { generateGeminiWithFallback } from './geminiRetry.ts';
 
 export interface Point2D {
   x: number;
@@ -302,57 +303,48 @@ export async function extractSharpScreenContent(
 
   try {
     const thumb = await sharp(productImgBuf).resize(1100, 1100, { fit: 'inside' }).png().toBuffer();
-    const callExtractVision = () =>
-      ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: {
-          parts: [
-            { inlineData: { data: thumb.toString('base64'), mimeType: 'image/png' } },
-            {
-              text: `Inspect this digital product image carefully.
+    const res = await generateGeminiWithFallback(ai, {
+      contents: {
+        parts: [
+          { inlineData: { data: thumb.toString('base64'), mimeType: 'image/png' } },
+          {
+            text: `Inspect this digital product image carefully.
 1. Set isDeviceMockup = true ONLY if the planner/page is shown inside a physical tablet, e-reader, phone, or laptop screen sitting on a desk/background (or inside a black-bezel device frame). Set isDeviceMockup = false if the image itself IS a flat page, printable layout, or cover graphic without a surrounding device/desk scene.
 2. If isDeviceMockup = true, return normalized 0..1000 coordinates (x: 0 left to 1000 right, y: 0 top to 1000 bottom) for the 4 EXACT inner corners of the bright screen display content inside the dark bezel (topLeft, topRight, bottomRight, bottomLeft).`,
-            },
-          ],
-        },
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              isDeviceMockup: { type: Type.BOOLEAN },
-              topLeft: {
-                type: Type.OBJECT,
-                properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
-                required: ['x', 'y'],
-              },
-              topRight: {
-                type: Type.OBJECT,
-                properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
-                required: ['x', 'y'],
-              },
-              bottomRight: {
-                type: Type.OBJECT,
-                properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
-                required: ['x', 'y'],
-              },
-              bottomLeft: {
-                type: Type.OBJECT,
-                properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
-                required: ['x', 'y'],
-              },
-            },
-            required: ['isDeviceMockup', 'topLeft', 'topRight', 'bottomRight', 'bottomLeft'],
           },
+        ],
+      },
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            isDeviceMockup: { type: Type.BOOLEAN },
+            topLeft: {
+              type: Type.OBJECT,
+              properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
+              required: ['x', 'y'],
+            },
+            topRight: {
+              type: Type.OBJECT,
+              properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
+              required: ['x', 'y'],
+            },
+            bottomRight: {
+              type: Type.OBJECT,
+              properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
+              required: ['x', 'y'],
+            },
+            bottomLeft: {
+              type: Type.OBJECT,
+              properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
+              required: ['x', 'y'],
+            },
+          },
+          required: ['isDeviceMockup', 'topLeft', 'topRight', 'bottomRight', 'bottomLeft'],
         },
-      });
-
-    let res;
-    try {
-      res = await callExtractVision();
-    } catch {
-      res = await callExtractVision();
-    }
+      },
+    });
 
     const parsed = JSON.parse((res.text || '{}').trim()) as {
       isDeviceMockup?: boolean;
@@ -441,59 +433,50 @@ export async function restoreSharpScreenOntoScene(
 ): Promise<{ restored: boolean; buf: Buffer; reason?: string }> {
   try {
     const thumb = await sharp(targetSceneBuf).resize(1000, 1500, { fit: 'inside' }).png().toBuffer();
-    const callTargetVision = () =>
-      ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: {
-          parts: [
-            { inlineData: { data: thumb.toString('base64'), mimeType: 'image/png' } },
-            {
-              text: `Locate the primary digital tablet or e-reader screen in this 2:3 studio photograph.
+    const res = await generateGeminiWithFallback(ai, {
+      contents: {
+        parts: [
+          { inlineData: { data: thumb.toString('base64'), mimeType: 'image/png' } },
+          {
+            text: `Locate the primary digital tablet or e-reader screen in this 2:3 studio photograph.
 - Set found = true if a large tablet/e-reader screen is clearly visible.
 - Set occluded = true ONLY if a hand, finger, stylus, plant leaf, or cup physically sits IN FRONT OF and covers part of the screen face itself (a slim bottom stand holding only the bottom metal edge does NOT count as occluded).
 - Return normalized 0..1000 coordinates (x: 0 left to 1000 right, y: 0 top to 1000 bottom) for the 4 EXACT inner corners of the lit display area tightly INSIDE the dark bezel (topLeft, topRight, bottomRight, bottomLeft).`,
-            },
-          ],
-        },
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              found: { type: Type.BOOLEAN },
-              occluded: { type: Type.BOOLEAN },
-              topLeft: {
-                type: Type.OBJECT,
-                properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
-                required: ['x', 'y'],
-              },
-              topRight: {
-                type: Type.OBJECT,
-                properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
-                required: ['x', 'y'],
-              },
-              bottomRight: {
-                type: Type.OBJECT,
-                properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
-                required: ['x', 'y'],
-              },
-              bottomLeft: {
-                type: Type.OBJECT,
-                properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
-                required: ['x', 'y'],
-              },
-            },
-            required: ['found', 'occluded', 'topLeft', 'topRight', 'bottomRight', 'bottomLeft'],
           },
+        ],
+      },
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            found: { type: Type.BOOLEAN },
+            occluded: { type: Type.BOOLEAN },
+            topLeft: {
+              type: Type.OBJECT,
+              properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
+              required: ['x', 'y'],
+            },
+            topRight: {
+              type: Type.OBJECT,
+              properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
+              required: ['x', 'y'],
+            },
+            bottomRight: {
+              type: Type.OBJECT,
+              properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
+              required: ['x', 'y'],
+            },
+            bottomLeft: {
+              type: Type.OBJECT,
+              properties: { x: { type: Type.NUMBER }, y: { type: Type.NUMBER } },
+              required: ['x', 'y'],
+            },
+          },
+          required: ['found', 'occluded', 'topLeft', 'topRight', 'bottomRight', 'bottomLeft'],
         },
-      });
-
-    let res;
-    try {
-      res = await callTargetVision();
-    } catch {
-      res = await callTargetVision();
-    }
+      },
+    });
 
     const parsed = JSON.parse((res.text || '{}').trim()) as {
       found?: boolean;

@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import type { EtsyProduct, ImageSourceMode } from '../src/types.ts';
 import { PINS_DIR, UPLOADS_DIR } from './db.ts';
 import { extractSharpScreenContent, restoreSharpScreenOntoScene, type ExtractedScreen } from './screenRestore.ts';
+import { formatReadableAiError, generateGeminiWithFallback } from './geminiRetry.ts';
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -102,8 +103,7 @@ Requirements:
   }
   contentsParts.push({ text: prompt });
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
+  const response = await generateGeminiWithFallback(ai, {
     contents: { parts: contentsParts },
     config: {
       systemInstruction:
@@ -397,13 +397,13 @@ Include clean, high-contrast editorial typography space featuring the headline "
         },
       });
     } catch (err) {
-      const raw = err instanceof Error ? err.message : String(err);
-      if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED') || raw.includes('quota')) {
+      const raw = formatReadableAiError(err);
+      if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED') || raw.toLowerCase().includes('quota')) {
         throw new Error(
-          'Gemini AI Image requires a billing-enabled GEMINI_API_KEY (Free Tier image quota is 0). Switch to "Editorial 1000×1500" mode to generate pins using your uploaded product image.'
+          'Gemini AI Image requires a billing-enabled GEMINI_API_KEY (Free Tier image quota is 0). Switch to "Cloudflare AI" or "Editorial" mode.'
         );
       }
-      throw err;
+      throw new Error(raw);
     }
 
     let imageBuffer: Buffer | null = null;
