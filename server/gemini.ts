@@ -650,18 +650,22 @@ Include clean, high-contrast editorial typography space featuring the headline "
           errors?: Array<{ message?: string; code?: number }>;
           error?: string;
         };
-        const cfMsg = errBody.errors?.[0]?.message || errBody.error || `HTTP ${cfRes.status}`;
-        throw new Error(`Cloudflare AI image error (HTTP ${cfRes.status}): ${cfMsg}`);
+        const firstErr = errBody.errors?.[0];
+        const codeTag = firstErr?.code ? ` [code ${firstErr.code}]` : '';
+        const cfMsg = firstErr?.message || errBody.error || `HTTP ${cfRes.status}`;
+        throw new Error(`Cloudflare AI image error (HTTP ${cfRes.status}${codeTag}): ${cfMsg}`);
       }
       if (contentType.includes('application/json')) {
         const json = (await cfRes.json()) as {
           success?: boolean;
           result?: { image?: string };
-          errors?: Array<{ message?: string }>;
+          errors?: Array<{ message?: string; code?: number }>;
         };
         if (json.success === false || !json.result?.image) {
-          const cfMsg = json.errors?.[0]?.message || 'Cloudflare AI did not return an image.';
-          throw new Error(`Cloudflare AI image error: ${cfMsg}`);
+          const firstErr = json.errors?.[0];
+          const codeTag = firstErr?.code ? ` [code ${firstErr.code}]` : '';
+          const cfMsg = firstErr?.message || 'Cloudflare AI did not return an image.';
+          throw new Error(`Cloudflare AI image error${codeTag}: ${cfMsg}`);
         }
         return Buffer.from(json.result.image, 'base64');
       }
@@ -672,7 +676,7 @@ Include clean, high-contrast editorial typography space featuring the headline "
       const lower = msg.toLowerCase();
       return (
         msg.includes('HTTP 401') ||
-        (msg.includes('HTTP 403') && !lower.includes('workers paid')) ||
+        (msg.includes('HTTP 403') && !lower.includes('workers paid') && !lower.includes('paid plan')) ||
         lower.includes('authentication error') ||
         lower.includes('unable to authenticate') ||
         lower.includes('unauthorized') ||
@@ -682,17 +686,43 @@ Include clean, high-contrast editorial typography space featuring the headline "
 
     const isCfDailyQuotaExhausted = (msg: string): boolean => {
       const lower = msg.toLowerCase();
-      const mentionsQuota =
-        lower.includes('10,000 neurons') ||
-        lower.includes('daily free allocation') ||
-        lower.includes('daily limit') ||
-        lower.includes('quota exceeded') ||
-        msg.includes('HTTP 429');
       const isPaidPlanGateOnly =
         (lower.includes('workers paid plan') || lower.includes('paid plan')) &&
         !lower.includes('10,000 neurons') &&
+        !lower.includes('10000 neurons') &&
         !lower.includes('daily free allocation');
-      return mentionsQuota && !isPaidPlanGateOnly;
+      if (isPaidPlanGateOnly) return false;
+      return (
+        lower.includes('10,000 neurons') ||
+        lower.includes('10000 neurons') ||
+        lower.includes('daily free allocation') ||
+        lower.includes('free allocation limit') ||
+        lower.includes('[code 4006]')
+      );
+    };
+
+    const isCfRateLimit = (msg: string): boolean => {
+      const lower = msg.toLowerCase();
+      return (msg.includes('HTTP 429') || lower.includes('rate limit') || lower.includes('too many requests')) && !isCfDailyQuotaExhausted(msg);
+    };
+
+    const formatCfFailure = (errMsg: string): Error => {
+      if (isCfAuthError(errMsg)) {
+        return new Error(
+          `Cloudflare rejected your API Token or Account ID (${errMsg}). Check CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN (Workers AI permission, no extra spaces).`
+        );
+      }
+      if (isCfDailyQuotaExhausted(errMsg)) {
+        return new Error(
+          `Your Cloudflare free daily limit (10,000 Neurons) was reached for today (resets at 00:00 UTC). Switch to Editorial mode for unlimited free 1000×1500 pins right now. (${errMsg})`
+        );
+      }
+      if (isCfRateLimit(errMsg)) {
+        return new Error(
+          `Cloudflare rate-limited rapid requests (${errMsg}). Wait a few seconds and try again, or switch to Editorial mode.`
+        );
+      }
+      return new Error(errMsg);
     };
 
     const runFlux2Multipart = async (modelId: string, promptText: string): Promise<Buffer> => {
@@ -756,20 +786,20 @@ Include clean, high-contrast editorial typography space featuring the headline "
       const freeModels = ['@cf/black-forest-labs/flux-1-schnell'];
       let lastErr: unknown = null;
       for (const fallbackModel of freeModels) {
-        try {
-          return await runJsonFallbackModel(fallbackModel, textPrompt);
-        } catch (err) {
-          lastErr = err;
-          const errMsg = err instanceof Error ? err.message : String(err);
-          if (isCfAuthError(errMsg)) {
-            throw new Error(
-              'Cloudflare rejected your API Token or Account ID. Check CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN (Workers AI permission, no extra spaces).'
-            );
-          }
-          if (isCfDailyQuotaExhausted(errMsg)) {
-            throw new Error(
-              'Your Cloudflare free daily limit (10,000 Neurons) was reached for today (resets at 00:00 UTC). Switch to Editorial mode for unlimited free 1000×1500 pins right now.'
-            );
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            return await runJsonFallbackModel(fallbackModel, textPrompt);
+          } catch (err) {
+            lastErr = err;
+            const errMsg = err instanceof Error ? err.message : String(err);
+            if (isCfAuthError(errMsg) || isCfDailyQuotaExhausted(errMsg)) {
+              throw formatCfFailure(errMsg);
+            }
+            if (attempt === 0 && isCfRateLimit(errMsg)) {
+              await new Promise((r) => setTimeout(r, 2500));
+              continue;
+            }
+            throw formatCfFailure(errMsg);
           }
         }
       }
@@ -787,26 +817,25 @@ Include clean, high-contrast editorial typography space featuring the headline "
           const msg = flux2Err instanceof Error ? flux2Err.message : '';
           const lower = msg.toLowerCase();
           if (isCfAuthError(msg)) {
-            throw new Error(
-              'Cloudflare rejected your API Token or Account ID. Check CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN (Workers AI permission, no extra spaces).'
-            );
+            throw formatCfFailure(msg);
           }
-          if (isCfDailyQuotaExhausted(msg)) {
-            throw new Error(
-              'Your Cloudflare free daily limit (10,000 Neurons) was reached for today (resets at 00:00 UTC). Switch to Editorial mode for unlimited free 1000×1500 pins right now.'
-            );
+          // Always fall back to free-tier flux-1-schnell if flux-2 is blocked by Workers Paid plan or errors out;
+          // only try another flux-2 variant if the failure wasn't a paid-plan or daily-quota gate.
+          const isPaidGate =
+            lower.includes('workers paid') ||
+            lower.includes('paid plan') ||
+            msg.includes('HTTP 402') ||
+            msg.includes('HTTP 403');
+          if (!isPaidGate && !isCfDailyQuotaExhausted(msg)) {
+            try {
+              return cfModel !== '@cf/black-forest-labs/flux-2-klein-9b'
+                ? await runFlux2Multipart('@cf/black-forest-labs/flux-2-klein-9b', flux2Prompt)
+                : await runFlux2Multipart('@cf/black-forest-labs/flux-2-klein-4b', flux2Prompt);
+            } catch {
+              // Fall through to free-tier flux-1-schnell
+            }
           }
-          // Partner models like flux-2-klein require a Workers Paid plan; seamlessly fall back to free-tier flux-1-schnell
-          if (lower.includes('workers paid plan') || lower.includes('paid plan')) {
-            return await runFreeTextToImageFallback(textOnlyPrompt);
-          }
-          try {
-            return cfModel !== '@cf/black-forest-labs/flux-2-klein-9b'
-              ? await runFlux2Multipart('@cf/black-forest-labs/flux-2-klein-9b', flux2Prompt)
-              : await runFlux2Multipart('@cf/black-forest-labs/flux-2-klein-4b', flux2Prompt);
-          } catch {
-            return await runFreeTextToImageFallback(textOnlyPrompt);
-          }
+          return await runFreeTextToImageFallback(textOnlyPrompt);
         }
       }
 
@@ -815,19 +844,21 @@ Include clean, high-contrast editorial typography space featuring the headline "
       } catch (err) {
         const msg = err instanceof Error ? err.message : '';
         if (isCfAuthError(msg)) {
-          throw new Error(
-            'Cloudflare rejected your API Token or Account ID. Check CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN (Workers AI permission, no extra spaces).'
-          );
-        }
-        if (isCfDailyQuotaExhausted(msg)) {
-          throw new Error(
-            'Your Cloudflare free daily limit (10,000 Neurons) was reached for today (resets at 00:00 UTC). Switch to Editorial mode for unlimited free 1000×1500 pins right now.'
-          );
+          throw formatCfFailure(msg);
         }
         if (cfModel !== '@cf/black-forest-labs/flux-1-schnell') {
           return await runFreeTextToImageFallback(textOnlyPrompt);
         }
-        throw err;
+        if (isCfRateLimit(msg)) {
+          await new Promise((r) => setTimeout(r, 2500));
+          try {
+            return await runJsonFallbackModel(cfModel, textOnlyPrompt);
+          } catch (retryErr) {
+            const retryMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+            throw formatCfFailure(retryMsg);
+          }
+        }
+        throw formatCfFailure(msg);
       }
     };
 
