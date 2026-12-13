@@ -4,6 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import type {
   AutomationSettings,
+  BoardSelectionMode,
   DashboardSummary,
   EtsyProduct,
   GeneratedPin,
@@ -172,6 +173,24 @@ try {
   // Column already exists
 }
 
+try {
+  db.exec(`ALTER TABLE products ADD COLUMN board_id TEXT`);
+} catch {
+  // Column already exists
+}
+
+try {
+  db.exec(`ALTER TABLE products ADD COLUMN board_name TEXT`);
+} catch {
+  // Column already exists
+}
+
+try {
+  db.exec(`ALTER TABLE automation_settings ADD COLUMN board_selection_mode TEXT NOT NULL DEFAULT 'smart'`);
+} catch {
+  // Column already exists
+}
+
 // Ensure singleton rows exist
 db.prepare(`
   INSERT OR IGNORE INTO automation_settings (id, enabled, pins_per_day, run_time_utc, timezone_label, publishing_mode, auto_publish_confirmed, preferred_image_mode)
@@ -209,6 +228,8 @@ export function mapProductRow(row: Record<string, unknown>): EtsyProduct {
     pdfFileName: row.pdf_file_name ? String(row.pdf_file_name) : null,
     targetAudience: String(row.target_audience),
     keywords: safeJsonParse<string[]>(row.keywords_json as string, []),
+    boardId: row.board_id ? String(row.board_id) : null,
+    boardName: row.board_name ? String(row.board_name) : null,
     isActive: Boolean(row.is_active),
     promotionCount: Number(row.promotion_count ?? 0),
     lastPromotedAt: row.last_promoted_at ? String(row.last_promoted_at) : null,
@@ -412,6 +433,14 @@ export function getAutomationSettings(): AutomationSettings {
       ? 'gemini_ai'
       : 'editorial_composite';
 
+  const rawBoardMode = String(row.board_selection_mode || '');
+  const boardSelectionMode: BoardSelectionMode =
+    rawBoardMode === 'product_then_default'
+      ? 'product_then_default'
+      : rawBoardMode === 'default_only'
+      ? 'default_only'
+      : 'smart';
+
   return {
     enabled,
     pinsPerDay: Number(row.pins_per_day) === 3 ? 3 : 2,
@@ -420,6 +449,7 @@ export function getAutomationSettings(): AutomationSettings {
     publishingMode: (row.publishing_mode as PublishingMode) === 'auto' ? 'auto' : 'manual',
     autoPublishConfirmed: Boolean(row.auto_publish_confirmed),
     preferredImageMode,
+    boardSelectionMode,
     lastRunAt: row.last_run_at ? String(row.last_run_at) : null,
     lastRunDate,
     lastRunSummary: row.last_run_summary ? String(row.last_run_summary) : null,
@@ -439,6 +469,7 @@ export function updateAutomationSettings(patch: Partial<{
   publishingMode: PublishingMode;
   autoPublishConfirmed: boolean;
   preferredImageMode: ImageSourceMode;
+  boardSelectionMode: BoardSelectionMode;
 }>): AutomationSettings {
   const current = getAutomationSettings();
   const nextEnabled = patch.enabled !== undefined ? patch.enabled : current.enabled;
@@ -462,6 +493,14 @@ export function updateAutomationSettings(patch: Partial<{
       : patch.preferredImageMode === 'gemini_ai'
       ? 'gemini_ai'
       : current.preferredImageMode;
+  const nextBoardMode: BoardSelectionMode =
+    patch.boardSelectionMode === 'product_then_default'
+      ? 'product_then_default'
+      : patch.boardSelectionMode === 'default_only'
+      ? 'default_only'
+      : patch.boardSelectionMode === 'smart'
+      ? 'smart'
+      : current.boardSelectionMode;
 
   const nextScheduledAt = computeNextScheduledAt(nextRunTime, current.lastRunDate, nextEnabled);
 
@@ -474,6 +513,7 @@ export function updateAutomationSettings(patch: Partial<{
          publishing_mode = ?,
          auto_publish_confirmed = ?,
          preferred_image_mode = ?,
+         board_selection_mode = ?,
          next_scheduled_at = ?
      WHERE id = 1`
   ).run(
@@ -484,6 +524,7 @@ export function updateAutomationSettings(patch: Partial<{
     nextMode,
     nextConfirmed ? 1 : 0,
     nextImageMode,
+    nextBoardMode,
     nextScheduledAt
   );
 

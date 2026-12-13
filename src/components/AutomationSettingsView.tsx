@@ -1,20 +1,35 @@
 import { useState, useEffect } from 'react';
-import { CalendarClock, Check, Copy, ExternalLink, Play, ShieldAlert } from 'lucide-react';
+import { CalendarClock, Check, Copy, ExternalLink, Play, RefreshCw, ShieldAlert } from 'lucide-react';
 import { api } from '../api';
-import type { AutomationSettings, EtsyProduct, ImageSourceMode, PublishingMode } from '../types';
+import type {
+  AutomationSettings,
+  BoardSelectionMode,
+  EtsyProduct,
+  ImageSourceMode,
+  PinterestBoard,
+  PublishingMode,
+} from '../types';
 
 interface AutomationSettingsViewProps {
   settings: AutomationSettings | null;
   rotationQueue: EtsyProduct[];
   pinterestConnected: boolean;
+  boards?: PinterestBoard[];
+  selectedBoardId?: string | null;
+  selectedBoardName?: string | null;
   onRefresh: () => Promise<void>;
+  onRefreshPinterest?: () => Promise<void>;
 }
 
 export function AutomationSettingsView({
   settings,
   rotationQueue,
   pinterestConnected,
+  boards = [],
+  selectedBoardId = null,
+  selectedBoardName = null,
   onRefresh,
+  onRefreshPinterest,
 }: AutomationSettingsViewProps) {
   const [enabled, setEnabled] = useState(settings?.enabled ?? false);
   const [pinsPerDay, setPinsPerDay] = useState<2 | 3>(settings?.pinsPerDay ?? 2);
@@ -24,6 +39,11 @@ export function AutomationSettingsView({
   const [preferredImageMode, setPreferredImageMode] = useState<ImageSourceMode>(
     settings?.preferredImageMode ?? 'editorial_composite'
   );
+  const [boardSelectionMode, setBoardSelectionMode] = useState<BoardSelectionMode>(
+    settings?.boardSelectionMode ?? 'smart'
+  );
+  const [defaultBoardId, setDefaultBoardId] = useState<string>(selectedBoardId ?? '');
+  const [refreshingBoards, setRefreshingBoards] = useState(false);
   const [saving, setSaving] = useState(false);
   const [runningNow, setRunningNow] = useState(false);
   const [copiedTick, setCopiedTick] = useState(false);
@@ -48,8 +68,25 @@ export function AutomationSettingsView({
       setPublishingMode(settings.publishingMode);
       setAutoPublishConfirmed(settings.autoPublishConfirmed);
       setPreferredImageMode(settings.preferredImageMode);
+      setBoardSelectionMode(settings.boardSelectionMode);
     }
   }, [settings]);
+
+  useEffect(() => {
+    if (selectedBoardId !== undefined) {
+      setDefaultBoardId(selectedBoardId ?? '');
+    }
+  }, [selectedBoardId]);
+
+  const handleRefreshBoards = async () => {
+    if (!onRefreshPinterest) return;
+    setRefreshingBoards(true);
+    try {
+      await onRefreshPinterest();
+    } finally {
+      setRefreshingBoards(false);
+    }
+  };
 
   const handleSave = async () => {
     setSaving(true);
@@ -62,9 +99,21 @@ export function AutomationSettingsView({
         publishingMode,
         autoPublishConfirmed,
         preferredImageMode,
+        boardSelectionMode,
       });
+
+      if (pinterestConnected && defaultBoardId && defaultBoardId !== (selectedBoardId ?? '')) {
+        const chosenBoard = boards.find((b) => b.id === defaultBoardId);
+        if (chosenBoard) {
+          await api.selectPinterestBoard(chosenBoard.id, chosenBoard.name);
+        }
+      }
+
       await onRefresh();
-      setFeedback({ type: 'success', message: 'Daily schedule settings saved.' });
+      if (onRefreshPinterest && pinterestConnected) {
+        await onRefreshPinterest();
+      }
+      setFeedback({ type: 'success', message: 'Daily schedule and board settings saved.' });
     } catch (err) {
       setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Unable to save settings.' });
     } finally {
@@ -85,6 +134,29 @@ export function AutomationSettingsView({
       setRunningNow(false);
     }
   };
+
+  const activeDefaultBoardName =
+    boards.find((b) => b.id === defaultBoardId)?.name || selectedBoardName || null;
+  const nextProduct = rotationQueue[0] ?? null;
+  const nextBoardPreview = (() => {
+    if (!pinterestConnected) return 'Connect Pinterest first';
+    if (boardSelectionMode === 'default_only') {
+      return activeDefaultBoardName || 'No default board selected';
+    }
+    if (nextProduct?.boardName) {
+      return `${nextProduct.boardName} (Product board)`;
+    }
+    if (boardSelectionMode === 'smart') {
+      const publicCount = boards.filter((b) => (b.privacy || 'PUBLIC').toUpperCase() !== 'SECRET').length;
+      if (publicCount > 0) {
+        return `Smart match (${publicCount} public ${publicCount === 1 ? 'board' : 'boards'}${
+          activeDefaultBoardName ? ` · fallback: ${activeDefaultBoardName}` : ''
+        })`;
+      }
+      return activeDefaultBoardName || 'No board selected';
+    }
+    return activeDefaultBoardName || 'No default board selected';
+  })();
 
   return (
     <div className="space-y-6">
@@ -225,6 +297,109 @@ export function AutomationSettingsView({
             </div>
           </div>
 
+          {/* Board Selection Strategy */}
+          <div className="space-y-3 border-t border-[#EFE6DF] pt-5">
+            <div>
+              <label className="block text-xs font-semibold text-[#22181C]">Pinterest Board Selection in Automation</label>
+              <p className="mt-0.5 text-xs text-[#6B5860]">
+                Choose how daily automation decides which Pinterest board receives each product&apos;s pins.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+              <button
+                type="button"
+                onClick={() => setBoardSelectionMode('smart')}
+                className={`rounded-xl border p-3 text-left text-xs transition-colors ${
+                  boardSelectionMode === 'smart'
+                    ? 'border-[#C83E6B] bg-[#FDF2F6]'
+                    : 'border-[#EAE0D8] bg-[#FCF9F6]'
+                }`}
+              >
+                <div className="font-semibold text-[#22181C]">Smart Match + Default</div>
+                <div className="mt-1 text-[#6B5860]">
+                  Uses product board first, else matches best public board, else default board.
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setBoardSelectionMode('product_then_default')}
+                className={`rounded-xl border p-3 text-left text-xs transition-colors ${
+                  boardSelectionMode === 'product_then_default'
+                    ? 'border-[#C83E6B] bg-[#FDF2F6]'
+                    : 'border-[#EAE0D8] bg-[#FCF9F6]'
+                }`}
+              >
+                <div className="font-semibold text-[#22181C]">Product → Default</div>
+                <div className="mt-1 text-[#6B5860]">
+                  Uses product&apos;s assigned board if set, otherwise always uses Default Board.
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setBoardSelectionMode('default_only')}
+                className={`rounded-xl border p-3 text-left text-xs transition-colors ${
+                  boardSelectionMode === 'default_only'
+                    ? 'border-[#C83E6B] bg-[#FDF2F6]'
+                    : 'border-[#EAE0D8] bg-[#FCF9F6]'
+                }`}
+              >
+                <div className="font-semibold text-[#22181C]">Single Default Board</div>
+                <div className="mt-1 text-[#6B5860]">
+                  Sends every automated batch directly to the Default Board below.
+                </div>
+              </button>
+            </div>
+
+            <div className="rounded-xl border border-[#EAE0D8] bg-[#FAF6F2] p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-[#22181C]">
+                  {boardSelectionMode === 'default_only' ? 'Default Automation Board' : 'Fallback / Default Board'}
+                </label>
+                {pinterestConnected && onRefreshPinterest && (
+                  <button
+                    type="button"
+                    onClick={handleRefreshBoards}
+                    disabled={refreshingBoards}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#C83E6B] hover:underline"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${refreshingBoards ? 'animate-spin' : ''}`} />
+                    Refresh Boards
+                  </button>
+                )}
+              </div>
+
+              {pinterestConnected ? (
+                boards.length > 0 ? (
+                  <select
+                    value={defaultBoardId}
+                    onChange={(e) => setDefaultBoardId(e.target.value)}
+                    className="w-full rounded-lg border border-[#DFD2C8] bg-white px-3 py-2 text-xs text-[#22181C] focus:border-[#C83E6B] focus:outline-none"
+                  >
+                    <option value="">Select a default Pinterest board...</option>
+                    {boards.map((board) => (
+                      <option key={board.id} value={board.id}>
+                        {board.name} ({board.privacy} · {board.pinCount} pins)
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="text-xs text-[#6B5860]">
+                    {selectedBoardName
+                      ? `Current default board: ${selectedBoardName}. Click Refresh Boards to view all boards.`
+                      : 'No boards loaded yet. Click Refresh Boards or create one in Pinterest Connection.'}
+                  </div>
+                )
+              ) : (
+                <div className="text-xs text-[#6B5860]">
+                  Connect your Pinterest account in the Pinterest Connection tab to pick your boards.
+                </div>
+              )}
+            </div>
+          </div>
+
           {/* Publishing Modes */}
           <div className="space-y-3 border-t border-[#EFE6DF] pt-5">
             <label className="block text-xs font-semibold text-[#22181C]">Publishing Mode</label>
@@ -255,7 +430,7 @@ export function AutomationSettingsView({
               >
                 <div className="text-xs font-semibold text-[#22181C]">Scheduled Publishing Mode</div>
                 <p className="mt-1 text-xs text-[#6B5860]">
-                  Publishes daily pins to your selected Pinterest board on your schedule after confirmation.
+                  Publishes daily pins to the selected Pinterest board on your schedule after confirmation.
                 </p>
               </button>
             </div>
@@ -317,10 +492,16 @@ export function AutomationSettingsView({
                   {settings?.lastRunAt ? new Date(`${settings.lastRunAt}Z`).toLocaleString() : 'Never'}
                 </dd>
               </div>
-              <div className="flex justify-between py-2">
-                <dt className="text-[#6B5860]">Next Product in Queue</dt>
+              <div className="flex justify-between gap-2 py-2">
+                <dt className="text-[#6B5860] shrink-0">Next Product in Queue</dt>
                 <dd className="font-medium text-[#22181C] truncate max-w-[200px]">
                   {rotationQueue[0]?.name || 'None'}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-2 py-2">
+                <dt className="text-[#6B5860] shrink-0">Next Board Target</dt>
+                <dd className="font-medium text-[#22181C] truncate max-w-[220px] text-right">
+                  {nextBoardPreview}
                 </dd>
               </div>
             </dl>
@@ -360,3 +541,4 @@ export function AutomationSettingsView({
     </div>
   );
 }
+

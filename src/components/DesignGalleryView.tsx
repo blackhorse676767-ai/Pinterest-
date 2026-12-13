@@ -260,8 +260,10 @@ export function DesignGalleryView({
                     <div className="text-xs text-[#6B5860] truncate">
                       {pin.productName} · {pin.sourcePageLabel || pin.conceptName}
                     </div>
-                    {pin.styleName && (
-                      <div className="text-[11px] text-[#8C7A80] truncate">{pin.styleName}</div>
+                    {(pin.styleName || pin.boardName) && (
+                      <div className="text-[11px] text-[#8C7A80] truncate">
+                        {[pin.styleName, pin.boardName ? `Board: ${pin.boardName}` : null].filter(Boolean).join(' · ')}
+                      </div>
                     )}
                     {pin.publishError && (
                       <p className="text-xs text-[#B91C1C] line-clamp-2">{pin.publishError}</p>

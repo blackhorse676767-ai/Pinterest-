@@ -49,7 +49,7 @@ import {
   verifyOwnerLogin,
   verifyOwnerSessionToken,
 } from './server/auth.ts';
-import type { ImageSourceMode, PinStatus } from './src/types.ts';
+import type { BoardSelectionMode, ImageSourceMode, PinStatus } from './src/types.ts';
 
 function isValidHttpUrl(input: string): boolean {
   try {
@@ -182,7 +182,7 @@ async function startServer() {
   });
 
   app.post('/api/products', requireOwnerAuth, (req, res) => {
-    const { name, etsyUrl, description, images, pdfPages, pdfFileName, targetAudience, keywords, isActive } =
+    const { name, etsyUrl, description, images, pdfPages, pdfFileName, targetAudience, keywords, boardId, boardName, isActive } =
       req.body as {
         name?: string;
         etsyUrl?: string;
@@ -192,6 +192,8 @@ async function startServer() {
         pdfFileName?: string | null;
         targetAudience?: string;
         keywords?: string[];
+        boardId?: string | null;
+        boardName?: string | null;
         isActive?: boolean;
       };
 
@@ -221,11 +223,15 @@ async function startServer() {
     const cleanKeywords = Array.isArray(keywords)
       ? keywords.map((k) => String(k).trim()).filter(Boolean).slice(0, 20)
       : [];
+    const cleanBoardId = typeof boardId === 'string' && boardId.trim() ? boardId.trim().slice(0, 120) : null;
+    const cleanBoardName = cleanBoardId && typeof boardName === 'string' && boardName.trim()
+      ? boardName.trim().slice(0, 120)
+      : null;
 
     const info = db
       .prepare(
-        `INSERT INTO products (name, etsy_url, description, images_json, pdf_pages_json, pdf_file_name, target_audience, keywords_json, is_active)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO products (name, etsy_url, description, images_json, pdf_pages_json, pdf_file_name, target_audience, keywords_json, board_id, board_name, is_active)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         name.trim(),
@@ -236,6 +242,8 @@ async function startServer() {
         cleanPdfFileName,
         (targetAudience || 'Digital planners & printable buyers').trim(),
         JSON.stringify(cleanKeywords),
+        cleanBoardId,
+        cleanBoardName,
         isActive === false ? 0 : 1
       );
 
@@ -251,7 +259,7 @@ async function startServer() {
       return;
     }
 
-    const { name, etsyUrl, description, images, pdfPages, pdfFileName, targetAudience, keywords, isActive } =
+    const { name, etsyUrl, description, images, pdfPages, pdfFileName, targetAudience, keywords, boardId, boardName, isActive } =
       req.body as {
         name?: string;
         etsyUrl?: string;
@@ -261,6 +269,8 @@ async function startServer() {
         pdfFileName?: string | null;
         targetAudience?: string;
         keywords?: string[];
+        boardId?: string | null;
+        boardName?: string | null;
         isActive?: boolean;
       };
 
@@ -292,6 +302,18 @@ async function startServer() {
         : existing.pdfFileName;
     const cleanKeywords =
       keywords !== undefined ? keywords.map((k) => String(k).trim()).filter(Boolean).slice(0, 20) : existing.keywords;
+    const cleanBoardId =
+      boardId !== undefined
+        ? typeof boardId === 'string' && boardId.trim()
+          ? boardId.trim().slice(0, 120)
+          : null
+        : existing.boardId;
+    const cleanBoardName =
+      boardId !== undefined
+        ? cleanBoardId && typeof boardName === 'string' && boardName.trim()
+          ? boardName.trim().slice(0, 120)
+          : null
+        : existing.boardName;
 
     db.prepare(
       `UPDATE products
@@ -303,6 +325,8 @@ async function startServer() {
            pdf_file_name = ?,
            target_audience = ?,
            keywords_json = ?,
+           board_id = ?,
+           board_name = ?,
            is_active = ?,
            updated_at = datetime('now')
        WHERE id = ?`
@@ -315,6 +339,8 @@ async function startServer() {
       cleanPdfFileName,
       (targetAudience ?? existing.targetAudience).trim(),
       JSON.stringify(cleanKeywords),
+      cleanBoardId,
+      cleanBoardName,
       isActive === undefined ? (existing.isActive ? 1 : 0) : isActive ? 1 : 0,
       id
     );
@@ -336,12 +362,13 @@ async function startServer() {
   // AI Pin Generator
   app.post('/api/pins/generate', requireOwnerAuth, async (req, res) => {
     try {
-      const { productId, count, imageMode, useFairRotation, selectionMode } = req.body as {
+      const { productId, count, imageMode, useFairRotation, selectionMode, referenceImageUrl } = req.body as {
         productId?: number;
         count?: 2 | 3;
         imageMode?: ImageSourceMode;
         useFairRotation?: boolean;
         selectionMode?: 'fair_rotation' | 'specific' | 'random';
+        referenceImageUrl?: string | null;
       };
 
       const resolvedMode: ImageSourceMode =
@@ -362,12 +389,21 @@ async function startServer() {
           ? 'specific'
           : 'fair_rotation';
 
+      const cleanReferenceUrl =
+        typeof referenceImageUrl === 'string' &&
+        (referenceImageUrl.startsWith('/media/uploads/') || isValidHttpUrl(referenceImageUrl.trim()))
+          ? referenceImageUrl.startsWith('/media/uploads/')
+            ? referenceImageUrl.split('?')[0]
+            : referenceImageUrl.trim()
+          : null;
+
       const targetProductId = resolvedSelectionMode === 'specific' ? productId ?? null : null;
       const result = await runPinGenerationForProduct({
         productId: targetProductId,
         selectionMode: resolvedSelectionMode,
         count: count === 3 ? 3 : 2,
         imageMode: resolvedMode,
+        referenceImageUrl: cleanReferenceUrl,
         autoPublishIfEnabled: false,
         triggerSource: 'manual',
       });
@@ -672,6 +708,7 @@ async function startServer() {
       publishingMode: 'manual' | 'auto';
       autoPublishConfirmed: boolean;
       preferredImageMode: ImageSourceMode;
+      boardSelectionMode: BoardSelectionMode;
     }>;
 
     if (body.publishingMode === 'auto' && !body.autoPublishConfirmed && !getAutomationSettings().autoPublishConfirmed) {

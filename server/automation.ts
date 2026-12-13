@@ -20,6 +20,7 @@ import {
 } from './gemini.ts';
 import { pickRandomPagesForProduct, pickVariedStyles } from './pinStyles.ts';
 import { getPinterestStatus, publishPinToPinterest } from './pinterest.ts';
+import { resolveBoardForAutomation } from './boardSelector.ts';
 
 export interface GenerationBatchResult {
   product: EtsyProduct;
@@ -27,6 +28,8 @@ export interface GenerationBatchResult {
   pins: GeneratedPin[];
   publishedCount: number;
   warnings: string[];
+  boardName?: string | null;
+  boardReason?: string;
 }
 
 export async function runPinGenerationForProduct(options: {
@@ -34,6 +37,7 @@ export async function runPinGenerationForProduct(options: {
   selectionMode?: 'fair_rotation' | 'specific' | 'random';
   count?: 2 | 3;
   imageMode?: ImageSourceMode;
+  referenceImageUrl?: string | null;
   autoPublishIfEnabled?: boolean;
   triggerSource: 'manual' | 'scheduler';
 }): Promise<GenerationBatchResult> {
@@ -62,15 +66,30 @@ export async function runPinGenerationForProduct(options: {
   );
   const pickedStyles = pickVariedStyles(count);
 
+  const customRefUrl = options.referenceImageUrl?.trim() || null;
   const conceptPlans: ConceptGenerationPlan[] = Array.from({ length: count }, (_, idx) => ({
-    pageLabel: pickedPages[idx]?.pageLabel ?? null,
-    sourceUrl: pickedPages[idx]?.sourceUrl ?? null,
+    pageLabel: customRefUrl ? 'Custom Reference Image' : pickedPages[idx]?.pageLabel ?? null,
+    sourceUrl: customRefUrl || (pickedPages[idx]?.sourceUrl ?? null),
     style: pickedStyles[idx % pickedStyles.length],
   }));
 
   const analysis = await analyzeProductAndCreateConcepts(product, count, existingSignatures, conceptPlans);
   const batchId = `batch_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
-  const pinterestStatus = await getPinterestStatus(false);
+  let pinterestStatus = await getPinterestStatus(false);
+  if (pinterestStatus.connected && (settings.boardSelectionMode === 'smart' || Boolean(product.boardId))) {
+    try {
+      pinterestStatus = await getPinterestStatus(true);
+    } catch {
+      // Keep non-board status if Pinterest boards endpoint is temporarily unavailable
+    }
+  }
+  const resolvedBoard = await resolveBoardForAutomation({
+    product,
+    mode: settings.boardSelectionMode,
+    defaultBoardId: pinterestStatus.selectedBoardId,
+    defaultBoardName: pinterestStatus.selectedBoardName,
+    boards: pinterestStatus.boards,
+  });
   const createdPins: GeneratedPin[] = [];
   const warnings: string[] = [];
   let publishedCount = 0;
@@ -127,8 +146,8 @@ export async function runPinGenerationForProduct(options: {
         plan?.pageLabel ?? null,
         plan?.style.name ?? null,
         'pending_approval',
-        pinterestStatus.selectedBoardId,
-        pinterestStatus.selectedBoardName,
+        resolvedBoard.boardId,
+        resolvedBoard.boardName,
         batchId,
         JSON.stringify(analysis.sellingPoints)
       );
@@ -142,7 +161,9 @@ export async function runPinGenerationForProduct(options: {
           : imageMode === 'cloudflare_ai'
           ? 'Cloudflare AI + Product'
           : 'Editorial Composite';
-      const metaParts = [modeLabel, plan?.pageLabel, plan?.style.name].filter(Boolean).join(' · ');
+      const metaParts = [modeLabel, plan?.pageLabel, plan?.style.name, resolvedBoard.boardName ? `Board: ${resolvedBoard.boardName}` : null]
+        .filter(Boolean)
+        .join(' · ');
 
       addHistoryEntry({
         pinId: savedPin.id,
@@ -151,7 +172,7 @@ export async function runPinGenerationForProduct(options: {
         designConcept: savedPin.conceptName,
         seoTitle: savedPin.seoTitle,
         eventType: 'generated',
-        details: `Generated 1000x1500 pin (${metaParts}) via ${options.triggerSource}`,
+        details: `Generated 1000x1500 pin (${metaParts}; ${resolvedBoard.reason}) via ${options.triggerSource}`,
       });
 
       const shouldAutoPublish =
@@ -160,8 +181,13 @@ export async function runPinGenerationForProduct(options: {
         settings.autoPublishConfirmed;
 
       if (shouldAutoPublish) {
-        if (pinterestStatus.connected && pinterestStatus.selectedBoardId) {
-          const pubResult = await publishPinToPinterest(savedPin);
+        const targetBoardId = savedPin.boardId || pinterestStatus.selectedBoardId;
+        if (pinterestStatus.connected && targetBoardId) {
+          const pubResult = await publishPinToPinterest(
+            savedPin,
+            savedPin.boardId ?? pinterestStatus.selectedBoardId,
+            savedPin.boardName ?? pinterestStatus.selectedBoardName
+          );
           if (pubResult.success) {
             publishedCount += 1;
           } else if (pubResult.error) {
@@ -191,6 +217,8 @@ export async function runPinGenerationForProduct(options: {
     pins: createdPins,
     publishedCount,
     warnings,
+    boardName: resolvedBoard.boardName,
+    boardReason: resolvedBoard.reason,
   };
 }
 
@@ -218,11 +246,12 @@ export async function runDailyAutomationCycle(triggerSource: 'manual' | 'schedul
       triggerSource,
     });
 
+    const boardSuffix = result.boardName ? ` → Board: "${result.boardName}"` : '';
     const summary = `Generated ${result.pins.length} pins for "${result.product.name}" (${
       result.publishedCount > 0
         ? `${result.publishedCount} published via schedule`
         : 'awaiting approval'
-    }).`;
+    }${boardSuffix}).`;
 
     const nextAt = computeNextScheduledAt(settings.runTimeUtc, todayStr, settings.enabled);
 

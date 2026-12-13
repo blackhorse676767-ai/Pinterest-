@@ -91,6 +91,8 @@ export const api = {
     pdfFileName?: string | null;
     targetAudience: string;
     keywords: string[];
+    boardId?: string | null;
+    boardName?: string | null;
     isActive: boolean;
   }) => apiRequest<{ product: EtsyProduct }>('/api/products', { method: 'POST', body: JSON.stringify(payload) }),
 
@@ -105,6 +107,8 @@ export const api = {
       pdfFileName: string | null;
       targetAudience: string;
       keywords: string[];
+      boardId: string | null;
+      boardName: string | null;
       isActive: boolean;
     }>
   ) => apiRequest<{ product: EtsyProduct }>(`/api/products/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
@@ -120,6 +124,7 @@ export const api = {
     imageMode: ImageSourceMode;
     useFairRotation: boolean;
     selectionMode?: 'fair_rotation' | 'specific' | 'random';
+    referenceImageUrl?: string | null;
   }) =>
     apiRequest<{
       product: EtsyProduct;

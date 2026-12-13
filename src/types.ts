@@ -8,6 +8,8 @@ export interface EtsyProduct {
   pdfFileName: string | null;
   targetAudience: string;
   keywords: string[];
+  boardId: string | null;
+  boardName: string | null;
   isActive: boolean;
   promotionCount: number;
   lastPromotedAt: string | null;
@@ -75,6 +77,7 @@ export interface PinterestStatus {
 }
 
 export type PublishingMode = 'manual' | 'auto';
+export type BoardSelectionMode = 'smart' | 'product_then_default' | 'default_only';
 
 export interface AuthStatus {
   authenticated: boolean;
@@ -90,6 +93,7 @@ export interface AutomationSettings {
   publishingMode: PublishingMode;
   autoPublishConfirmed: boolean;
   preferredImageMode: ImageSourceMode;
+  boardSelectionMode: BoardSelectionMode;
   lastRunAt: string | null;
   lastRunDate: string | null;
   lastRunSummary: string | null;

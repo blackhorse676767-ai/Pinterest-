@@ -2,10 +2,11 @@ import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'r
 import { Check, ExternalLink, FileText, ImagePlus, Loader2, Pencil, Plus, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import { api } from '../api';
 import { openPdfFile, renderPdfPageToDataUrl, type PdfSession } from '../utils/pdfImport';
-import type { EtsyProduct } from '../types';
+import type { EtsyProduct, PinterestBoard } from '../types';
 
 interface ProductLibraryViewProps {
   products: EtsyProduct[];
+  boards?: PinterestBoard[];
   onRefresh: () => Promise<void>;
   onGenerateForProduct: (productId: number) => void;
 }
@@ -16,6 +17,8 @@ interface ProductFormState {
   description: string;
   targetAudience: string;
   keywordsText: string;
+  boardId: string;
+  boardName: string | null;
   images: string[];
   pdfPages: string[];
   pdfFileName: string | null;
@@ -29,6 +32,8 @@ const emptyForm: ProductFormState = {
   description: '',
   targetAudience: '',
   keywordsText: '',
+  boardId: '',
+  boardName: null,
   images: [],
   pdfPages: [],
   pdfFileName: null,
@@ -43,7 +48,7 @@ interface PdfThumb {
 
 const PDF_BATCH_SIZE = 8;
 
-export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }: ProductLibraryViewProps) {
+export function ProductLibraryView({ products, boards = [], onRefresh, onGenerateForProduct }: ProductLibraryViewProps) {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [form, setForm] = useState<ProductFormState>(emptyForm);
@@ -109,6 +114,8 @@ export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }
       description: product.description,
       targetAudience: product.targetAudience,
       keywordsText: product.keywords.join(', '),
+      boardId: product.boardId || '',
+      boardName: product.boardName || null,
       images: product.images,
       pdfPages: product.pdfPages || [],
       pdfFileName: product.pdfFileName || null,
@@ -334,6 +341,8 @@ export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }
         description: form.description.trim(),
         targetAudience: form.targetAudience.trim() || 'Digital printable & planner shoppers',
         keywords,
+        boardId: form.boardId || null,
+        boardName: form.boardId ? form.boardName : null,
         images: form.images,
         pdfPages: form.pdfPages,
         pdfFileName: form.pdfFileName,
@@ -467,6 +476,12 @@ export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }
                     <span className="font-medium text-[#22181C]">Audience:</span> {product.targetAudience}
                   </div>
 
+                  {product.boardName && (
+                    <div className="text-xs text-[#6B5860] truncate">
+                      <span className="font-medium text-[#22181C]">Board:</span> {product.boardName}
+                    </div>
+                  )}
+
                   {product.keywords.length > 0 && (
                     <div className="text-xs text-[#8C7A80] line-clamp-2">
                       {product.keywords.join(' · ')}
@@ -597,6 +612,38 @@ export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }
                     className="mt-1.5 w-full rounded-lg border border-[#DFD2C8] bg-[#FCF9F6] px-3.5 py-2 text-sm text-[#22181C] focus:border-[#C83E6B] focus:bg-white focus:outline-none"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#22181C]">
+                  Destination Pinterest Board (Optional)
+                </label>
+                <p className="mt-0.5 text-[11px] text-[#6B5860]">
+                  Pin this product to a specific board every time, or leave on Automatic to let Daily Schedule match the best board.
+                </p>
+                <select
+                  value={form.boardId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    const found = boards.find((b) => b.id === nextId);
+                    setForm({
+                      ...form,
+                      boardId: nextId,
+                      boardName: found ? found.name : nextId ? form.boardName : null,
+                    });
+                  }}
+                  className="mt-1.5 w-full rounded-lg border border-[#DFD2C8] bg-[#FCF9F6] px-3.5 py-2 text-sm text-[#22181C] focus:border-[#C83E6B] focus:bg-white focus:outline-none"
+                >
+                  <option value="">Automatic (Smart Match / Default Board)</option>
+                  {form.boardId && !boards.some((b) => b.id === form.boardId) && (
+                    <option value={form.boardId}>{form.boardName || form.boardId}</option>
+                  )}
+                  {boards.map((board) => (
+                    <option key={board.id} value={board.id}>
+                      {board.name} ({board.privacy} · {board.pinCount} pins)
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div>

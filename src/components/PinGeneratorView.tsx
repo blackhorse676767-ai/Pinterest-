@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { AlertCircle, CheckCircle2, Dices, ExternalLink, Layers, RefreshCw, Sparkles } from 'lucide-react';
+import { useState, useEffect, type ChangeEvent } from 'react';
+import { AlertCircle, CheckCircle2, Dices, ExternalLink, ImagePlus, Layers, RefreshCw, Sparkles, X } from 'lucide-react';
 import { api } from '../api';
 import type { EtsyProduct, GeneratedPin, ImageSourceMode } from '../types';
 
@@ -67,6 +67,8 @@ export function PinGeneratorView({
     }
   }, [cloudflareConfigured]);
   const [generating, setGenerating] = useState(false);
+  const [uploadingRef, setUploadingRef] = useState(false);
+  const [referenceImageUrl, setReferenceImageUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<{
     product: EtsyProduct;
@@ -96,6 +98,28 @@ export function PinGeneratorView({
       ? products.find((p) => p.id === selectedProductId) ?? null
       : rotationQueue[0] ?? products[0] ?? null;
 
+  const handleReferenceUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingRef(true);
+    setError(null);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error('Failed to read reference image.'));
+        reader.readAsDataURL(file);
+      });
+      const { url } = await api.uploadProductImage(dataUrl);
+      setReferenceImageUrl(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Reference image upload failed.');
+    } finally {
+      setUploadingRef(false);
+    }
+  };
+
   const handleGenerate = async () => {
     setGenerating(true);
     setError(null);
@@ -106,6 +130,7 @@ export function PinGeneratorView({
         imageMode,
         useFairRotation: selectionMode === 'fair_rotation',
         selectionMode,
+        referenceImageUrl,
       });
       setResult(data);
       onClearPreselect();
@@ -299,6 +324,77 @@ export function PinGeneratorView({
                   : 'Editorial 1000×1500 renders a full-bleed studio PNG using your uploaded product image, key selling points, and crisp typography.'}
               </p>
 
+              {/* Reference Image Input (Optional) */}
+              <div className="rounded-xl border border-[#EAE0D8] bg-[#FCF9F6] p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold text-[#22181C]">Reference Image Input (Optional)</div>
+                    <p className="text-[11px] text-[#6B5860]">
+                      Upload a custom photo/page or pick one below to lock this batch to that exact reference image.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {referenceImageUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setReferenceImageUrl(null)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#DFD2C8] bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#6B5860] hover:text-[#B91C1C]"
+                      >
+                        <X className="h-3 w-3" />
+                        Auto
+                      </button>
+                    )}
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#DFD2C8] bg-white px-3 py-1.5 text-[11px] font-semibold text-[#22181C] hover:bg-[#FAF6F2]">
+                      <ImagePlus className="h-3.5 w-3.5 text-[#C83E6B]" />
+                      {uploadingRef ? 'Uploading...' : 'Upload Reference'}
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={handleReferenceUpload}
+                        disabled={uploadingRef || generating}
+                        className="sr-only"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {referenceImageUrl && (
+                  <div className="flex items-center gap-3 rounded-lg border border-[#E6C5D1] bg-white p-2">
+                    <img
+                      src={referenceImageUrl}
+                      alt="Selected reference"
+                      referrerPolicy="no-referrer"
+                      className="h-12 w-12 rounded border border-[#EAE0D8] object-cover shrink-0"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold text-[#22181C]">Custom reference image active</div>
+                      <div className="text-[11px] text-[#6B5860]">All concepts in this batch will showcase this reference image.</div>
+                    </div>
+                  </div>
+                )}
+
+                {activeProduct && selectionMode !== 'random' && (activeProduct.images.length > 0 || activeProduct.pdfPages.length > 0) && (
+                  <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                    {Array.from(new Set([...activeProduct.images, ...activeProduct.pdfPages])).slice(0, 8).map((imgUrl, idx) => {
+                      const isChosen = referenceImageUrl === imgUrl;
+                      return (
+                        <button
+                          key={`${imgUrl}-${idx}`}
+                          type="button"
+                          onClick={() => setReferenceImageUrl(isChosen ? null : imgUrl)}
+                          className={`h-11 w-11 shrink-0 overflow-hidden rounded-md border transition-all ${
+                            isChosen ? 'border-[#C83E6B] ring-2 ring-[#C83E6B]/30' : 'border-[#EAE0D8] opacity-80 hover:opacity-100'
+                          }`}
+                          title={`Use product visual ${idx + 1} as reference`}
+                        >
+                          <img src={imgUrl} alt={`Visual ${idx + 1}`} referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               {imageMode === 'editorial_composite' &&
                 activeProduct &&
                 activeProduct.images.length === 0 &&
@@ -473,6 +569,11 @@ export function PinGeneratorView({
                     <div className="text-xs text-[#8C7A80]">
                       <span className="font-medium text-[#22181C]">Keywords:</span> {pin.keywords.join(', ')}
                     </div>
+                    {pin.boardName && (
+                      <div className="text-xs text-[#6B5860] truncate">
+                        <span className="font-medium text-[#22181C]">Target Board:</span> {pin.boardName}
+                      </div>
+                    )}
                     <div className="pt-1 text-xs text-[#6B5860] truncate">
                       Product Link:{' '}
                       <a

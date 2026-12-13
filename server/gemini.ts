@@ -568,12 +568,7 @@ Include clean, high-contrast editorial typography space featuring the headline "
       .replace(/^Bearer\s+/i, '')
       .trim();
     const envModel = process.env.CLOUDFLARE_IMAGE_MODEL?.trim().replace(/^["']|["']$/g, '') || '';
-    const cfModel =
-      !envModel ||
-      envModel === '@cf/black-forest-labs/flux-1-schnell' ||
-      envModel === '@cf/black-forest-labs/flux-2-dev'
-        ? '@cf/black-forest-labs/flux-2-klein-4b'
-        : envModel;
+    const cfModel = envModel || '@cf/black-forest-labs/flux-2-klein-4b';
 
     if (!cfAccountId || !cfToken) {
       throw new Error(
@@ -589,6 +584,26 @@ Include clean, high-contrast editorial typography space featuring the headline "
     const extractedScreen: ExtractedScreen | null =
       productImgBuf && geminiAi ? await extractSharpScreenContent(geminiAi, productImgBuf) : null;
 
+    let visionReferenceSummary = '';
+    if (productImgBuf && geminiAi) {
+      try {
+        const refThumb = await sharp(productImgBuf).resize(512, 512, { fit: 'inside' }).png().toBuffer();
+        const refSummaryRes = await generateGeminiWithFallback(geminiAi, {
+          contents: {
+            parts: [
+              { inlineData: { data: refThumb.toString('base64'), mimeType: 'image/png' } },
+              {
+                text: 'In one concise sentence (max 180 chars), describe only the visual colors, layout, and aesthetic of this printable/planner page (e.g., "cream daily planner layout with soft sage headers, clean checklist rows, and minimal serif typography"). No commentary.',
+              },
+            ],
+          },
+        });
+        visionReferenceSummary = (refSummaryRes.text || '').replace(/\s+/g, ' ').trim().slice(0, 180);
+      } catch {
+        visionReferenceSummary = '';
+      }
+    }
+
     const tabletOrientationHint =
       extractedScreen?.orientation === 'landscape'
         ? 'horizontal landscape-oriented sleek dark-bezel tablet'
@@ -602,12 +617,19 @@ Include clean, high-contrast editorial typography space featuring the headline "
       .replace(/\s{2,}/g, ' ')
       .trim();
 
-    const buildScenePrompt = (targetStyle: PinVisualStyle, extraStrictFraming = false): string => {
+    const buildScenePrompt = (
+      targetStyle: PinVisualStyle,
+      extraStrictFraming = false,
+      withReferenceImage = true
+    ): string => {
       const sceneVariation = targetStyle.buildSceneDescription(tabletOrientationHint);
       const cleanTableBottom =
         'Extend the continuous, natural sunlit tabletop surface (wood grain, travertine marble, or woven linen) smoothly all the way down to the bottom edge of the photograph as an open empty surface.';
-      if (!productImgBuf) {
-        return `Vertical 2:3 photorealistic editorial studio lifestyle photograph showcasing "${product.name}": ${sceneVariation} ${cleanSceneMood}. Color palette: ${targetStyle.paletteName}. Sleek tablet displaying a crisp minimalist digital planner page, shot on 50mm f/1.8 DSLR photography. ${cleanTableBottom}`.slice(
+      if (!productImgBuf || !withReferenceImage) {
+        const refScreenDesc = visionReferenceSummary
+          ? `displaying ${visionReferenceSummary}`
+          : 'displaying a clean minimalist digital planner page';
+        return `Vertical 2:3 photorealistic editorial studio lifestyle photograph showcasing "${product.name}": ${sceneVariation} ${cleanSceneMood}. Color palette: ${targetStyle.paletteName}. Sleek ${tabletOrientationHint} ${refScreenDesc}, positioned in the upper-middle frame with ~10% top margin and all four screen corners unobstructed, shot on 50mm f/1.8 DSLR photography. ${cleanTableBottom}`.slice(
           0,
           1900
         );
@@ -625,11 +647,11 @@ Include clean, high-contrast editorial typography space featuring the headline "
       const contentType = cfRes.headers.get('content-type') || '';
       if (!cfRes.ok) {
         const errBody = (await cfRes.json().catch(() => ({}))) as {
-          errors?: Array<{ message?: string }>;
+          errors?: Array<{ message?: string; code?: number }>;
           error?: string;
         };
         const cfMsg = errBody.errors?.[0]?.message || errBody.error || `HTTP ${cfRes.status}`;
-        throw new Error(`Cloudflare AI image error: ${cfMsg}`);
+        throw new Error(`Cloudflare AI image error (HTTP ${cfRes.status}): ${cfMsg}`);
       }
       if (contentType.includes('application/json')) {
         const json = (await cfRes.json()) as {
@@ -644,6 +666,33 @@ Include clean, high-contrast editorial typography space featuring the headline "
         return Buffer.from(json.result.image, 'base64');
       }
       return Buffer.from(await cfRes.arrayBuffer());
+    };
+
+    const isCfAuthError = (msg: string): boolean => {
+      const lower = msg.toLowerCase();
+      return (
+        msg.includes('HTTP 401') ||
+        (msg.includes('HTTP 403') && !lower.includes('workers paid')) ||
+        lower.includes('authentication error') ||
+        lower.includes('unable to authenticate') ||
+        lower.includes('unauthorized') ||
+        lower.includes('invalid access token')
+      );
+    };
+
+    const isCfDailyQuotaExhausted = (msg: string): boolean => {
+      const lower = msg.toLowerCase();
+      const mentionsQuota =
+        lower.includes('10,000 neurons') ||
+        lower.includes('daily free allocation') ||
+        lower.includes('daily limit') ||
+        lower.includes('quota exceeded') ||
+        msg.includes('HTTP 429');
+      const isPaidPlanGateOnly =
+        (lower.includes('workers paid plan') || lower.includes('paid plan')) &&
+        !lower.includes('10,000 neurons') &&
+        !lower.includes('daily free allocation');
+      return mentionsQuota && !isPaidPlanGateOnly;
     };
 
     const runFlux2Multipart = async (modelId: string, promptText: string): Promise<Buffer> => {
@@ -703,43 +752,86 @@ Include clean, high-contrast editorial typography space featuring the headline "
       return parseCloudflareResponse(res);
     };
 
-    const generateCfScene = async (promptText: string): Promise<Buffer> => {
-      if (cfModel.includes('flux-2')) {
+    const runFreeTextToImageFallback = async (textPrompt: string): Promise<Buffer> => {
+      const freeModels = ['@cf/black-forest-labs/flux-1-schnell'];
+      let lastErr: unknown = null;
+      for (const fallbackModel of freeModels) {
         try {
-          return await runFlux2Multipart(cfModel, promptText);
-        } catch (flux2Err) {
-          const msg = flux2Err instanceof Error ? flux2Err.message : '';
-          const lower = msg.toLowerCase();
-          if (
-            msg.includes('401') ||
-            msg.includes('403') ||
-            lower.includes('authentication') ||
-            lower.includes('authenticate') ||
-            lower.includes('unauthorized') ||
-            lower.includes('invalid access token')
-          ) {
+          return await runJsonFallbackModel(fallbackModel, textPrompt);
+        } catch (err) {
+          lastErr = err;
+          const errMsg = err instanceof Error ? err.message : String(err);
+          if (isCfAuthError(errMsg)) {
             throw new Error(
               'Cloudflare rejected your API Token or Account ID. Check CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN (Workers AI permission, no extra spaces).'
             );
           }
-          if (lower.includes('10,000 neurons') || lower.includes('daily free allocation') || lower.includes('workers paid plan')) {
+          if (isCfDailyQuotaExhausted(errMsg)) {
             throw new Error(
               'Your Cloudflare free daily limit (10,000 Neurons) was reached for today (resets at 00:00 UTC). Switch to Editorial mode for unlimited free 1000×1500 pins right now.'
             );
           }
+        }
+      }
+      throw lastErr instanceof Error ? lastErr : new Error('Cloudflare AI image generation failed.');
+    };
+
+    const generateCfScene = async (targetStyle: PinVisualStyle, extraStrictFraming = false): Promise<Buffer> => {
+      const flux2Prompt = buildScenePrompt(targetStyle, extraStrictFraming, true);
+      const textOnlyPrompt = buildScenePrompt(targetStyle, extraStrictFraming, false);
+
+      if (cfModel.includes('flux-2')) {
+        try {
+          return await runFlux2Multipart(cfModel, flux2Prompt);
+        } catch (flux2Err) {
+          const msg = flux2Err instanceof Error ? flux2Err.message : '';
+          const lower = msg.toLowerCase();
+          if (isCfAuthError(msg)) {
+            throw new Error(
+              'Cloudflare rejected your API Token or Account ID. Check CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN (Workers AI permission, no extra spaces).'
+            );
+          }
+          if (isCfDailyQuotaExhausted(msg)) {
+            throw new Error(
+              'Your Cloudflare free daily limit (10,000 Neurons) was reached for today (resets at 00:00 UTC). Switch to Editorial mode for unlimited free 1000×1500 pins right now.'
+            );
+          }
+          // Partner models like flux-2-klein require a Workers Paid plan; seamlessly fall back to free-tier flux-1-schnell
+          if (lower.includes('workers paid plan') || lower.includes('paid plan')) {
+            return await runFreeTextToImageFallback(textOnlyPrompt);
+          }
           try {
             return cfModel !== '@cf/black-forest-labs/flux-2-klein-9b'
-              ? await runFlux2Multipart('@cf/black-forest-labs/flux-2-klein-9b', promptText)
-              : await runFlux2Multipart('@cf/black-forest-labs/flux-2-klein-4b', promptText);
+              ? await runFlux2Multipart('@cf/black-forest-labs/flux-2-klein-9b', flux2Prompt)
+              : await runFlux2Multipart('@cf/black-forest-labs/flux-2-klein-4b', flux2Prompt);
           } catch {
-            return await runJsonFallbackModel('@cf/black-forest-labs/flux-1-schnell', promptText);
+            return await runFreeTextToImageFallback(textOnlyPrompt);
           }
         }
       }
-      return await runJsonFallbackModel(cfModel, promptText);
+
+      try {
+        return await runJsonFallbackModel(cfModel, textOnlyPrompt);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (isCfAuthError(msg)) {
+          throw new Error(
+            'Cloudflare rejected your API Token or Account ID. Check CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN (Workers AI permission, no extra spaces).'
+          );
+        }
+        if (isCfDailyQuotaExhausted(msg)) {
+          throw new Error(
+            'Your Cloudflare free daily limit (10,000 Neurons) was reached for today (resets at 00:00 UTC). Switch to Editorial mode for unlimited free 1000×1500 pins right now.'
+          );
+        }
+        if (cfModel !== '@cf/black-forest-labs/flux-1-schnell') {
+          return await runFreeTextToImageFallback(textOnlyPrompt);
+        }
+        throw err;
+      }
     };
 
-    let rawSceneBuf = await generateCfScene(buildScenePrompt(style, false));
+    let rawSceneBuf = await generateCfScene(style, false);
     let fullBleedBg: Buffer = await sharp(rawSceneBuf)
       .resize(1000, 1500, { fit: 'cover', position: 'centre', kernel: sharp.kernel.lanczos3 })
       .sharpen({ sigma: 0.65 })
@@ -752,7 +844,7 @@ Include clean, high-contrast editorial typography space featuring the headline "
         // Retry once with a clean overhead non-hand desk style so all 4 screen corners are unobstructed
         const retryStyle =
           CURATED_PIN_STYLES.find((s) => !s.hasHumanHands && s.id !== style.id) ?? style;
-        rawSceneBuf = await generateCfScene(buildScenePrompt(retryStyle, true));
+        rawSceneBuf = await generateCfScene(retryStyle, true);
         fullBleedBg = await sharp(rawSceneBuf)
           .resize(1000, 1500, { fit: 'cover', position: 'centre', kernel: sharp.kernel.lanczos3 })
           .sharpen({ sigma: 0.65 })
@@ -762,6 +854,41 @@ Include clean, high-contrast editorial typography space featuring the headline "
       }
       if (restoreResult.restored) {
         fullBleedBg = restoreResult.buf;
+      } else {
+        // Guaranteed fallback: neatly frame the real reference screen inside a realistic studio tablet card
+        const screenMaxW = extractedScreen.orientation === 'landscape' ? 760 : 560;
+        const screenMaxH = extractedScreen.orientation === 'landscape' ? 560 : 740;
+        const fitScreen = await sharp(extractedScreen.screenBuf)
+          .resize(screenMaxW, screenMaxH, { fit: 'inside', withoutEnlargement: false })
+          .sharpen({ sigma: 0.55 })
+          .png()
+          .toBuffer();
+        const sMeta = await sharp(fitScreen).metadata();
+        const sw = sMeta.width || 540;
+        const sh = sMeta.height || 720;
+        const bezel = 16;
+        const frameW = sw + bezel * 2;
+        const frameH = sh + bezel * 2;
+        const frameLeft = Math.round((1000 - frameW) / 2);
+        const frameTop = Math.max(96, Math.round(110 + (780 - frameH) / 2));
+
+        const tabletSvg = `
+        <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <filter id="tabletShadow" x="-15%" y="-15%" width="130%" height="130%">
+              <feDropShadow dx="0" dy="20" stdDeviation="22" flood-color="#140D10" flood-opacity="0.34" />
+            </filter>
+          </defs>
+          <rect x="${frameLeft}" y="${frameTop}" width="${frameW}" height="${frameH}" rx="26" fill="#181619" stroke="#363136" stroke-width="2" filter="url(#tabletShadow)" />
+        </svg>`;
+
+        fullBleedBg = await sharp(fullBleedBg)
+          .composite([
+            { input: Buffer.from(tabletSvg), top: 0, left: 0 },
+            { input: fitScreen, top: frameTop + bezel, left: frameLeft + bezel },
+          ])
+          .png()
+          .toBuffer();
       }
     }
 

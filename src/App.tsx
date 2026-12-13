@@ -566,6 +566,7 @@ export default function App() {
           {activeTab === 'products' && (
             <ProductLibraryView
               products={products}
+              boards={pinterest?.boards ?? []}
               onRefresh={() => refreshAll(false)}
               onGenerateForProduct={handleGenerateForProduct}
             />
@@ -602,7 +603,11 @@ export default function App() {
               settings={automation}
               rotationQueue={rotationQueue}
               pinterestConnected={Boolean(pinterest?.connected)}
+              boards={pinterest?.boards ?? []}
+              selectedBoardId={pinterest?.selectedBoardId ?? null}
+              selectedBoardName={pinterest?.selectedBoardName ?? null}
               onRefresh={() => refreshAll(false)}
+              onRefreshPinterest={() => refreshPinterest(true)}
             />
           )}
 
