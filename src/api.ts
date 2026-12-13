@@ -127,6 +127,7 @@ export const api = {
     referenceImageUrl?: string | null;
     cloudflareModel?: string;
     pollinationsModel?: string;
+    autoPublish?: boolean;
   }) =>
     apiRequest<{
       product: EtsyProduct;
@@ -174,6 +175,12 @@ export const api = {
         body: JSON.stringify({ boardId, boardName }),
       }
     ),
+
+  publishAllPins: (includePending = false) =>
+    apiRequest<{ publishedCount: number; failedCount: number; errors: string[] }>('/api/pins/publish-all', {
+      method: 'POST',
+      body: JSON.stringify({ includePending }),
+    }),
 
   deletePin: (id: number) => apiRequest<{ deleted: boolean }>(`/api/pins/${id}`, { method: 'DELETE' }),
 

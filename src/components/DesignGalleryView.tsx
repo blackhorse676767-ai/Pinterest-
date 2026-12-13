@@ -71,8 +71,12 @@ export function DesignGalleryView({
   const [cloudflareModel, setCloudflareModel] = useState(defaultCloudflareModel);
   const [pollinationsModel, setPollinationsModel] = useState(defaultPollinationsModel);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [publishingBatch, setPublishingBatch] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
+
+  const approvedCount = pins.filter((p) => p.status === 'approved').length;
+  const pendingCount = pins.filter((p) => p.status === 'pending_approval').length;
 
   const filteredPins = pins.filter((p) => {
     if (statusFilter !== 'all' && p.status !== statusFilter) return false;
@@ -187,6 +191,25 @@ export function DesignGalleryView({
     setBusyId(null);
   };
 
+  const handlePublishBatch = async (includePending: boolean) => {
+    setPublishingBatch(true);
+    setFeedback(null);
+    try {
+      const res = await api.publishAllPins(includePending);
+      await onRefresh();
+      setFeedback({
+        type: res.failedCount > 0 && res.publishedCount === 0 ? 'error' : 'success',
+        message: `Published ${res.publishedCount} ${res.publishedCount === 1 ? 'pin' : 'pins'} automatically to Pinterest${
+          res.failedCount > 0 ? ` (${res.failedCount} failed: ${res.errors[0] || ''})` : '.'
+        }`,
+      });
+    } catch (err) {
+      setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Batch publish failed.' });
+    } finally {
+      setPublishingBatch(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Filter Toolbar */}
@@ -208,18 +231,35 @@ export function DesignGalleryView({
           ))}
         </div>
 
-        <select
-          value={productFilter}
-          onChange={(e) => setProductFilter(e.target.value)}
-          className="rounded-lg border border-[#DFD2C8] bg-white px-3.5 py-2 text-xs font-medium text-[#22181C] focus:border-[#C83E6B] focus:outline-none"
-        >
-          <option value="all">All PDF Products</option>
-          {products.map((p) => (
-            <option key={p.id} value={String(p.id)}>
-              {p.name}
-            </option>
-          ))}
-        </select>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {pinterestConnected && (approvedCount > 0 || pendingCount > 0) && (
+            <button
+              type="button"
+              disabled={publishingBatch}
+              onClick={() => handlePublishBatch(approvedCount === 0)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#C83E6B] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#B0305B] disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <Send className="h-3.5 w-3.5" />
+              {publishingBatch
+                ? 'Publishing...'
+                : approvedCount > 0
+                ? `Publish Approved (${approvedCount})`
+                : `Auto-Publish Pending (${pendingCount})`}
+            </button>
+          )}
+          <select
+            value={productFilter}
+            onChange={(e) => setProductFilter(e.target.value)}
+            className="rounded-lg border border-[#DFD2C8] bg-white px-3.5 py-2 text-xs font-medium text-[#22181C] focus:border-[#C83E6B] focus:outline-none"
+          >
+            <option value="all">All PDF Products</option>
+            {products.map((p) => (
+              <option key={p.id} value={String(p.id)}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
       {feedback && !selectedPin && (

@@ -582,6 +582,9 @@ export default function App() {
               preferredImageMode={automation?.preferredImageMode}
               preferredCloudflareModel={automation?.cloudflareModel ?? ''}
               preferredPollinationsModel={automation?.pollinationsModel ?? ''}
+              pinterestConnected={Boolean(pinterest?.connected)}
+              defaultBoardName={pinterest?.selectedBoardName ?? null}
+              autoPublishDefault={Boolean(automation?.publishingMode === 'auto' && automation?.autoPublishConfirmed)}
               onClearPreselect={() => setPreselectedProductId(null)}
               onGenerated={() => refreshAll(false)}
               onOpenGallery={() => handleNavigate('gallery')}

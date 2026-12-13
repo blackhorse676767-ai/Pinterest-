@@ -107,6 +107,14 @@ export function AutomationSettingsView({
   };
 
   const handleSave = async () => {
+    if (publishingMode === 'auto' && !autoPublishConfirmed) {
+      setFeedback({
+        type: 'error',
+        message: 'Tick the confirmation checkbox inside Auto-Publish Automatically before saving.',
+      });
+      return;
+    }
+
     setSaving(true);
     setFeedback(null);
     try {
@@ -134,7 +142,15 @@ export function AutomationSettingsView({
       if (onRefreshPinterest && pinterestConnected) {
         await onRefreshPinterest();
       }
-      setFeedback({ type: 'success', message: 'Daily schedule and board settings saved.' });
+      setFeedback({
+        type: 'success',
+        message:
+          publishingMode === 'auto' && !enabled
+            ? 'Auto-Publish saved. Turn on "Server-Side Daily Scheduler" above so it runs automatically on schedule.'
+            : publishingMode === 'auto'
+            ? `Auto-Publish active! Daily pins will generate and publish automatically at ${runTimeUtc} PKT.`
+            : 'Daily schedule and board settings saved.',
+      });
     } catch (err) {
       setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Unable to save settings.' });
     } finally {
@@ -470,7 +486,7 @@ export function AutomationSettingsView({
 
           {/* Publishing Modes */}
           <div className="space-y-3 border-t border-[#EFE6DF] pt-5">
-            <label className="block text-xs font-semibold text-[#22181C]">Publishing Mode</label>
+            <label className="block text-xs font-semibold text-[#22181C]">Publishing Mode (Manual vs. Auto-Publish)</label>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <button
                 type="button"
@@ -496,32 +512,50 @@ export function AutomationSettingsView({
                     : 'border-[#EAE0D8] bg-[#FCF9F6]'
                 }`}
               >
-                <div className="text-xs font-semibold text-[#22181C]">Scheduled Publishing Mode</div>
+                <div className="text-xs font-semibold text-[#22181C]">Auto-Publish Automatically</div>
                 <p className="mt-1 text-xs text-[#6B5860]">
-                  Publishes daily pins to the selected Pinterest board on your schedule after confirmation.
+                  Automatically generates and publishes pins straight to Pinterest on schedule—no manual approval needed.
                 </p>
               </button>
             </div>
 
             {publishingMode === 'auto' && (
-              <div className="rounded-xl border border-[#F3D0DC] bg-[#FDF6F8] p-4 space-y-2.5">
+              <div className="rounded-xl border border-[#F3D0DC] bg-[#FDF6F8] p-4 space-y-3">
                 <div className="flex items-start gap-2 text-xs text-[#9D174D]">
                   <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
                   <span>
                     {pinterestConnected
-                      ? 'Explicit opt-in required before pins publish on your schedule without manual review.'
+                      ? 'Confirm below to publish pins automatically to your Pinterest board without waiting in Awaiting Approval.'
                       : 'Connect your Pinterest account and select a board first; otherwise pins will safely wait in Awaiting Approval.'}
                   </span>
                 </div>
-                <label className="flex items-start gap-2.5 text-xs font-medium text-[#22181C]">
+                <label className="flex items-start gap-2.5 text-xs font-medium text-[#22181C] cursor-pointer">
                   <input
                     type="checkbox"
                     checked={autoPublishConfirmed}
                     onChange={(e) => setAutoPublishConfirmed(e.target.checked)}
                     className="mt-0.5 h-4 w-4 rounded border-[#DFD2C8] text-[#C83E6B] focus:ring-[#C83E6B]"
                   />
-                  I explicitly enable Scheduled Publishing Mode for daily scheduled pins.
+                  Yes, automatically publish daily pins to Pinterest without manual review.
                 </label>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#EFE0E6] bg-white px-3 py-2 text-xs">
+                  <span className="text-[#57454C]">
+                    Daily Scheduler:{' '}
+                    <strong className={enabled ? 'text-[#15803D]' : 'text-[#B45309]'}>
+                      {enabled ? `Active (${runTimeUtc} PKT)` : 'Paused'}
+                    </strong>
+                  </span>
+                  {!enabled && (
+                    <button
+                      type="button"
+                      onClick={() => setEnabled(true)}
+                      className="rounded-md bg-[#C83E6B] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#B0305B]"
+                    >
+                      Turn Scheduler On
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>

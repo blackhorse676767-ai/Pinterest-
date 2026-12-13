@@ -13,6 +13,9 @@ interface PinGeneratorViewProps {
   preferredImageMode?: ImageSourceMode;
   preferredCloudflareModel?: string;
   preferredPollinationsModel?: string;
+  pinterestConnected?: boolean;
+  defaultBoardName?: string | null;
+  autoPublishDefault?: boolean;
   onClearPreselect: () => void;
   onGenerated: () => Promise<void>;
   onOpenGallery: () => void;
@@ -52,6 +55,9 @@ export function PinGeneratorView({
   preferredImageMode,
   preferredCloudflareModel = '',
   preferredPollinationsModel = '',
+  pinterestConnected = false,
+  defaultBoardName = null,
+  autoPublishDefault = false,
   onClearPreselect,
   onGenerated,
   onOpenGallery,
@@ -126,6 +132,7 @@ export function PinGeneratorView({
     }
   }, [preferredPollinationsModel]);
   const [generating, setGenerating] = useState(false);
+  const [autoPublish, setAutoPublish] = useState<boolean>(Boolean(autoPublishDefault && pinterestConnected));
   const [uploadingRef, setUploadingRef] = useState(false);
   const [referenceImageUrl, setReferenceImageUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -133,8 +140,15 @@ export function PinGeneratorView({
     product: EtsyProduct;
     sellingPoints: string[];
     pins: GeneratedPin[];
+    publishedCount: number;
     warnings: string[];
   } | null>(null);
+
+  useEffect(() => {
+    if (!pinterestConnected) {
+      setAutoPublish(false);
+    }
+  }, [pinterestConnected]);
 
   useEffect(() => {
     if (preselectedProductId) {
@@ -192,6 +206,7 @@ export function PinGeneratorView({
         referenceImageUrl,
         cloudflareModel: imageMode === 'cloudflare_ai' ? cloudflareModel : undefined,
         pollinationsModel: imageMode === 'pollinations_ai' ? pollinationsModel : undefined,
+        autoPublish,
       });
       setResult(data);
       onClearPreselect();
@@ -222,12 +237,14 @@ export function PinGeneratorView({
             {generating ? (
               <>
                 <RefreshCw className="h-4 w-4 animate-spin" />
-                Generating {pinCount} Pins...
+                {autoPublish ? `Generating & Publishing ${pinCount} Pins...` : `Generating ${pinCount} Pins...`}
               </>
             ) : (
               <>
                 <Sparkles className="h-4 w-4" />
-                {selectionMode === 'random'
+                {autoPublish
+                  ? `Generate & Auto-Publish ${pinCount} Pins`
+                  : selectionMode === 'random'
                   ? `Generate ${pinCount} Random Pins`
                   : `Generate ${pinCount} Pin Concepts`}
               </>
@@ -509,6 +526,36 @@ export function PinGeneratorView({
                 )}
               </div>
 
+              {/* Auto-Publish Option */}
+              <div className="flex items-center justify-between gap-4 rounded-xl border border-[#EAE0D8] bg-[#FAF6F2] p-3.5">
+                <div>
+                  <div className="text-xs font-semibold text-[#22181C]">Auto-Publish to Pinterest</div>
+                  <p className="text-[11px] text-[#6B5860]">
+                    {pinterestConnected
+                      ? `Immediately publish generated pins to ${
+                          activeProduct?.boardName || defaultBoardName || 'your selected board'
+                        } without waiting for approval.`
+                      : 'Connect your Pinterest account first to enable automatic publishing.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoPublish}
+                  disabled={!pinterestConnected || generating}
+                  onClick={() => setAutoPublish((v) => !v)}
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                    autoPublish ? 'bg-[#C83E6B]' : 'bg-[#D6C7BF]'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                      autoPublish ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
               {imageMode === 'editorial_composite' &&
                 activeProduct &&
                 activeProduct.images.length === 0 &&
@@ -681,10 +728,14 @@ export function PinGeneratorView({
               <div className="flex items-center gap-2 text-xs font-semibold text-[#15803D]">
                 <CheckCircle2 className="h-4 w-4" />
                 Generated {result.pins.length} Unique 1000×1500 Pins for "{result.product.name}"
+                {result.publishedCount > 0 ? ` · ${result.publishedCount} Published Automatically` : ''}
               </div>
               <div className="text-xs text-[#6B5860]">
                 Key Selling Points: {result.sellingPoints.join(' · ')}
               </div>
+              {result.warnings.length > 0 && (
+                <div className="text-xs text-[#9D174D]">{result.warnings.join(' ')}</div>
+              )}
             </div>
             <button
               type="button"
@@ -733,6 +784,18 @@ export function PinGeneratorView({
                     {pin.boardName && (
                       <div className="text-xs text-[#6B5860] truncate">
                         <span className="font-medium text-[#22181C]">Target Board:</span> {pin.boardName}
+                      </div>
+                    )}
+                    {pin.pinterestUrl && (
+                      <div>
+                        <a
+                          href={pin.pinterestUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-[#15803D] hover:underline"
+                        >
+                          Published Live on Pinterest <ExternalLink className="h-3 w-3" />
+                        </a>
                       </div>
                     )}
                     <div className="pt-1 text-xs text-[#6B5860] truncate">

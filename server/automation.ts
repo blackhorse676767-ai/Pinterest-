@@ -42,6 +42,7 @@ export async function runPinGenerationForProduct(options: {
   cloudflareModel?: string;
   pollinationsModel?: string;
   autoPublishIfEnabled?: boolean;
+  forceAutoPublish?: boolean;
   triggerSource: 'manual' | 'scheduler';
 }): Promise<GenerationBatchResult> {
   const settings = getAutomationSettings();
@@ -185,9 +186,10 @@ export async function runPinGenerationForProduct(options: {
       });
 
       const shouldAutoPublish =
-        Boolean(options.autoPublishIfEnabled) &&
-        settings.publishingMode === 'auto' &&
-        settings.autoPublishConfirmed;
+        Boolean(options.forceAutoPublish) ||
+        (Boolean(options.autoPublishIfEnabled) &&
+          settings.publishingMode === 'auto' &&
+          settings.autoPublishConfirmed);
 
       if (shouldAutoPublish) {
         const targetBoardId = savedPin.boardId || pinterestStatus.selectedBoardId;

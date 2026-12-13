@@ -362,7 +362,7 @@ async function startServer() {
   // AI Pin Generator
   app.post('/api/pins/generate', requireOwnerAuth, async (req, res) => {
     try {
-      const { productId, count, imageMode, useFairRotation, selectionMode, referenceImageUrl, cloudflareModel, pollinationsModel } = req.body as {
+      const { productId, count, imageMode, useFairRotation, selectionMode, referenceImageUrl, cloudflareModel, pollinationsModel, autoPublish } = req.body as {
         productId?: number;
         count?: 2 | 3;
         imageMode?: ImageSourceMode;
@@ -371,6 +371,7 @@ async function startServer() {
         referenceImageUrl?: string | null;
         cloudflareModel?: string;
         pollinationsModel?: string;
+        autoPublish?: boolean;
       };
 
       const resolvedMode: ImageSourceMode =
@@ -410,7 +411,8 @@ async function startServer() {
         referenceImageUrl: cleanReferenceUrl,
         cloudflareModel: typeof cloudflareModel === 'string' ? cloudflareModel.trim().slice(0, 120) : undefined,
         pollinationsModel: typeof pollinationsModel === 'string' ? pollinationsModel.trim().slice(0, 120) : undefined,
-        autoPublishIfEnabled: false,
+        autoPublishIfEnabled: true,
+        forceAutoPublish: Boolean(autoPublish),
         triggerSource: 'manual',
       });
 
@@ -589,6 +591,58 @@ async function startServer() {
       pinterestPinId: result.pinterestPinId,
       pinterestUrl: result.pinterestUrl,
       pin: updatedPin,
+    });
+  });
+
+  app.post('/api/pins/publish-all', requireOwnerAuth, async (req, res) => {
+    const { includePending } = (req.body || {}) as { includePending?: boolean };
+    const status = await getPinterestStatus(false);
+    if (!status.connected) {
+      res.status(400).json({ error: 'Connect your Pinterest account first before auto-publishing.' });
+      return;
+    }
+
+    const targetStatuses = includePending ? ['approved', 'pending_approval'] : ['approved'];
+    const placeholders = targetStatuses.map(() => '?').join(', ');
+    const rows = db
+      .prepare(`SELECT id FROM pins WHERE status IN (${placeholders}) ORDER BY id ASC`)
+      .all(...targetStatuses) as { id: number }[];
+
+    if (rows.length === 0) {
+      res.status(400).json({ error: includePending ? 'No pending or approved pins to publish.' : 'No approved pins ready to publish.' });
+      return;
+    }
+
+    let publishedCount = 0;
+    let failedCount = 0;
+    const errors: string[] = [];
+
+    for (const row of rows) {
+      const pin = getPinById(row.id);
+      if (!pin) continue;
+      const targetBoardId = pin.boardId || status.selectedBoardId;
+      const targetBoardName = pin.boardName || status.selectedBoardName;
+      if (!targetBoardId) {
+        failedCount += 1;
+        errors.push(`Pin #${pin.id} has no target Pinterest board.`);
+        continue;
+      }
+      if (pin.status === 'pending_approval') {
+        db.prepare(`UPDATE pins SET status = 'approved' WHERE id = ?`).run(pin.id);
+      }
+      const pubRes = await publishPinToPinterest(pin, targetBoardId, targetBoardName);
+      if (pubRes.success) {
+        publishedCount += 1;
+      } else {
+        failedCount += 1;
+        if (pubRes.error) errors.push(`Pin #${pin.id}: ${pubRes.error}`);
+      }
+    }
+
+    res.json({
+      publishedCount,
+      failedCount,
+      errors,
     });
   });
 
