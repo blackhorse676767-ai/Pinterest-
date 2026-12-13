@@ -7,6 +7,7 @@ import {
   getAutomationSettings,
   getExistingPinsForProduct,
   getPinById,
+  getPktNowParts,
   getProductById,
   markProductPromoted,
   normalizeContentHash,
@@ -244,7 +245,7 @@ export async function runDailyAutomationCycle(triggerSource: 'manual' | 'schedul
   schedulerRunning = true;
   try {
     const settings = getAutomationSettings();
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getPktNowParts().dateStr;
 
     const result = await runPinGenerationForProduct({
       productId: null, // Strictly fair rotation
@@ -309,8 +310,8 @@ export async function checkAndRunDueSchedule(): Promise<{
   }
 
   const now = new Date();
-  const todayStr = now.toISOString().slice(0, 10);
-  if (settings.lastRunDate === todayStr) {
+  const pktNow = getPktNowParts(now);
+  if (settings.lastRunDate === pktNow.dateStr) {
     return { ran: false, reason: 'Today’s scheduled batch has already run.' };
   }
 
@@ -321,11 +322,11 @@ export async function checkAndRunDueSchedule(): Promise<{
     return { ran: false, reason: 'Invalid scheduled time.' };
   }
 
-  const currentMinutes = now.getUTCHours() * 60 + now.getUTCMinutes();
+  const currentMinutes = pktNow.totalMinutes;
   const targetMinutes = targetHour * 60 + targetMin;
 
   if (currentMinutes < targetMinutes) {
-    return { ran: false, reason: `Waiting until ${settings.runTimeUtc} UTC.` };
+    return { ran: false, reason: `Waiting until ${settings.runTimeUtc} PKT.` };
   }
 
   const outcome = await runDailyAutomationCycle('scheduler');

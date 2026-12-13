@@ -11,12 +11,13 @@ function formatDate(iso: string | null): string {
   if (!iso) return 'Not scheduled';
   const d = new Date(iso.endsWith('Z') || iso.includes('+') ? iso : `${iso}Z`);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString(undefined, {
+  return `${d.toLocaleString(undefined, {
+    timeZone: 'Asia/Karachi',
     month: 'short',
     day: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
-  });
+  })} PKT`;
 }
 
 export function DashboardView({ summary, loading, onNavigate }: DashboardViewProps) {

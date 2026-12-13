@@ -22,6 +22,19 @@ interface AutomationSettingsViewProps {
   onRefreshPinterest?: () => Promise<void>;
 }
 
+function formatPktDateTime(iso: string | null | undefined, fallback: string): string {
+  if (!iso) return fallback;
+  const d = new Date(iso.endsWith('Z') || iso.includes('+') ? iso : `${iso}Z`);
+  if (Number.isNaN(d.getTime())) return iso;
+  return `${d.toLocaleString(undefined, {
+    timeZone: 'Asia/Karachi',
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })} PKT`;
+}
+
 export function AutomationSettingsView({
   settings,
   rotationQueue,
@@ -34,7 +47,7 @@ export function AutomationSettingsView({
 }: AutomationSettingsViewProps) {
   const [enabled, setEnabled] = useState(settings?.enabled ?? false);
   const [pinsPerDay, setPinsPerDay] = useState<2 | 3>(settings?.pinsPerDay ?? 2);
-  const [runTimeUtc, setRunTimeUtc] = useState(settings?.runTimeUtc ?? '14:00');
+  const [runTimeUtc, setRunTimeUtc] = useState(settings?.runTimeUtc ?? '19:00');
   const [publishingMode, setPublishingMode] = useState<PublishingMode>(settings?.publishingMode ?? 'manual');
   const [autoPublishConfirmed, setAutoPublishConfirmed] = useState(settings?.autoPublishConfirmed ?? false);
   const [preferredImageMode, setPreferredImageMode] = useState<ImageSourceMode>(
@@ -101,6 +114,7 @@ export function AutomationSettingsView({
         enabled,
         pinsPerDay,
         runTimeUtc,
+        timezoneLabel: 'PKT',
         publishingMode,
         autoPublishConfirmed,
         preferredImageMode,
@@ -251,13 +265,14 @@ export function AutomationSettingsView({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-[#22181C]">Daily Run Time (UTC)</label>
+              <label className="block text-xs font-semibold text-[#22181C]">Daily Run Time (Pakistan Time · PKT)</label>
               <input
                 type="time"
                 value={runTimeUtc}
                 onChange={(e) => setRunTimeUtc(e.target.value)}
                 className="mt-2 w-full rounded-lg border border-[#DFD2C8] bg-white px-3.5 py-2 font-mono text-sm text-[#22181C] focus:border-[#C83E6B] focus:outline-none"
               />
+              <p className="mt-1 text-[11px] text-[#8C7A80]">Asia/Karachi (UTC+5)</p>
             </div>
           </div>
 
@@ -534,15 +549,13 @@ export function AutomationSettingsView({
               <div className="flex justify-between py-2">
                 <dt className="text-[#6B5860]">Next Scheduled Run</dt>
                 <dd className="font-mono tabular-nums text-[#22181C]">
-                  {settings?.nextScheduledAt
-                    ? new Date(settings.nextScheduledAt).toLocaleString()
-                    : 'Paused'}
+                  {formatPktDateTime(settings?.nextScheduledAt, 'Paused')}
                 </dd>
               </div>
               <div className="flex justify-between py-2">
                 <dt className="text-[#6B5860]">Last Run</dt>
                 <dd className="font-mono tabular-nums text-[#22181C]">
-                  {settings?.lastRunAt ? new Date(`${settings.lastRunAt}Z`).toLocaleString() : 'Never'}
+                  {formatPktDateTime(settings?.lastRunAt, 'Never')}
                 </dd>
               </div>
               <div className="flex justify-between gap-2 py-2">
@@ -575,7 +588,7 @@ export function AutomationSettingsView({
               >
                 cron-job.org <ExternalLink className="h-3 w-3" />
               </a>{' '}
-              (every 15 minutes or once daily after your UTC run time) to wake the server and run due pins:
+              (every 15 minutes or once daily after your PKT run time) to wake the server and run due pins:
             </p>
             <div className="flex items-center gap-2 rounded-lg border border-[#EAE0D8] bg-[#FAF6F2] p-2">
               <code className="flex-1 truncate font-mono text-[11px] text-[#22181C]">{cronTickUrl}</code>

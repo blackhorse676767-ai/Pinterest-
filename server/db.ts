@@ -203,11 +203,26 @@ try {
   // Column already exists
 }
 
-// Ensure singleton rows exist
+// Ensure singleton rows exist (default 19:00 PKT = 14:00 UTC)
 db.prepare(`
   INSERT OR IGNORE INTO automation_settings (id, enabled, pins_per_day, run_time_utc, timezone_label, publishing_mode, auto_publish_confirmed, preferred_image_mode)
-  VALUES (1, 0, 2, '14:00', 'UTC', 'manual', 0, 'editorial_composite')
+  VALUES (1, 0, 2, '19:00', 'PKT', 'manual', 0, 'editorial_composite')
 `).run();
+
+// One-time migration: convert legacy UTC schedule time (+05:00) to Pakistan Standard Time (PKT)
+{
+  const row = db.prepare(`SELECT run_time_utc, timezone_label FROM automation_settings WHERE id = 1`).get() as
+    | { run_time_utc?: string; timezone_label?: string }
+    | undefined;
+  if (row && String(row.timezone_label || 'UTC').toUpperCase() === 'UTC') {
+    const parts = String(row.run_time_utc || '14:00').split(':');
+    const utcH = Number(parts[0] ?? 14);
+    const utcM = Number(parts[1] ?? 0);
+    const pktTotalMin = (((Number.isFinite(utcH) ? utcH : 14) * 60 + (Number.isFinite(utcM) ? utcM : 0) + 300) % 1440 + 1440) % 1440;
+    const pktTime = `${String(Math.floor(pktTotalMin / 60)).padStart(2, '0')}:${String(pktTotalMin % 60).padStart(2, '0')}`;
+    db.prepare(`UPDATE automation_settings SET run_time_utc = ?, timezone_label = 'PKT' WHERE id = 1`).run(pktTime);
+  }
+}
 
 db.prepare(`
   INSERT OR IGNORE INTO pinterest_auth (id) VALUES (1)
@@ -413,18 +428,48 @@ export function listHistory(limit = 100): HistoryEntry[] {
   return rows.map(mapHistoryRow);
 }
 
-export function computeNextScheduledAt(runTimeUtc: string, lastRunDate: string | null, enabled: boolean): string | null {
+const PKT_OFFSET_MS = 5 * 60 * 60 * 1000;
+
+export function getPktNowParts(now = new Date()): {
+  dateStr: string;
+  year: number;
+  monthIndex: number;
+  day: number;
+  hours: number;
+  minutes: number;
+  totalMinutes: number;
+} {
+  const pkt = new Date(now.getTime() + PKT_OFFSET_MS);
+  const year = pkt.getUTCFullYear();
+  const monthIndex = pkt.getUTCMonth();
+  const day = pkt.getUTCDate();
+  const hours = pkt.getUTCHours();
+  const minutes = pkt.getUTCMinutes();
+  const dateStr = `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  return {
+    dateStr,
+    year,
+    monthIndex,
+    day,
+    hours,
+    minutes,
+    totalMinutes: hours * 60 + minutes,
+  };
+}
+
+export function computeNextScheduledAt(runTimePkt: string, lastRunDate: string | null, enabled: boolean): string | null {
   if (!enabled) return null;
-  const parts = runTimeUtc.split(':');
-  const hour = Number(parts[0] ?? 14);
+  const parts = runTimePkt.split(':');
+  const hour = Number(parts[0] ?? 19);
   const minute = Number(parts[1] ?? 0);
   if (!Number.isFinite(hour) || !Number.isFinite(minute)) return null;
 
   const now = new Date();
-  const todayStr = now.toISOString().slice(0, 10);
-  const candidate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), hour, minute, 0));
+  const pktNow = getPktNowParts(now);
+  // Convert Pakistan Standard Time (UTC+5, no DST) into exact UTC instant
+  const candidate = new Date(Date.UTC(pktNow.year, pktNow.monthIndex, pktNow.day, hour - 5, minute, 0));
 
-  if (lastRunDate === todayStr || candidate.getTime() <= now.getTime()) {
+  if (lastRunDate === pktNow.dateStr || candidate.getTime() <= now.getTime()) {
     candidate.setUTCDate(candidate.getUTCDate() + 1);
   }
   return candidate.toISOString();
@@ -433,7 +478,7 @@ export function computeNextScheduledAt(runTimeUtc: string, lastRunDate: string |
 export function getAutomationSettings(): AutomationSettings {
   const row = db.prepare(`SELECT * FROM automation_settings WHERE id = 1`).get() as Record<string, unknown>;
   const enabled = Boolean(row.enabled);
-  const runTimeUtc = String(row.run_time_utc || '14:00');
+  const runTimeUtc = String(row.run_time_utc || '19:00');
   const lastRunDate = row.last_run_date ? String(row.last_run_date) : null;
   const nextScheduledAt = computeNextScheduledAt(runTimeUtc, lastRunDate, enabled);
 
@@ -459,7 +504,7 @@ export function getAutomationSettings(): AutomationSettings {
     enabled,
     pinsPerDay: Number(row.pins_per_day) === 3 ? 3 : 2,
     runTimeUtc,
-    timezoneLabel: String(row.timezone_label || 'UTC'),
+    timezoneLabel: String(row.timezone_label || 'PKT'),
     publishingMode: (row.publishing_mode as PublishingMode) === 'auto' ? 'auto' : 'manual',
     autoPublishConfirmed: Boolean(row.auto_publish_confirmed),
     preferredImageMode,

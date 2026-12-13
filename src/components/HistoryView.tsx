@@ -9,13 +9,14 @@ interface HistoryViewProps {
 function formatDate(iso: string): string {
   const d = new Date(iso.endsWith('Z') || iso.includes('+') ? iso : `${iso}Z`);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleString(undefined, {
+  return `${d.toLocaleString(undefined, {
+    timeZone: 'Asia/Karachi',
     year: 'numeric',
     month: 'short',
     day: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
-  });
+  })} PKT`;
 }
 
 function eventLabel(type: HistoryEntry['eventType']): { text: string; color: string } {
