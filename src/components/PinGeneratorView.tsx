@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { AlertCircle, CheckCircle2, ExternalLink, Layers, RefreshCw, Sparkles } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Dices, ExternalLink, Layers, RefreshCw, Sparkles } from 'lucide-react';
 import { api } from '../api';
 import type { EtsyProduct, GeneratedPin, ImageSourceMode } from '../types';
 
@@ -38,7 +38,9 @@ export function PinGeneratorView({
   onGenerated,
   onOpenGallery,
 }: PinGeneratorViewProps) {
-  const [useFairRotation, setUseFairRotation] = useState(!preselectedProductId);
+  const [selectionMode, setSelectionMode] = useState<'fair_rotation' | 'random' | 'specific'>(
+    preselectedProductId ? 'specific' : 'fair_rotation'
+  );
   const [selectedProductId, setSelectedProductId] = useState<number>(
     preselectedProductId ?? rotationQueue[0]?.id ?? products[0]?.id ?? 0
   );
@@ -75,7 +77,7 @@ export function PinGeneratorView({
 
   useEffect(() => {
     if (preselectedProductId) {
-      setUseFairRotation(false);
+      setSelectionMode('specific');
       setSelectedProductId(preselectedProductId);
     }
   }, [preselectedProductId]);
@@ -87,19 +89,23 @@ export function PinGeneratorView({
   }, [products, rotationQueue, selectedProductId]);
 
   const nextFairProduct = rotationQueue[0] ?? null;
-  const activeProduct = useFairRotation
-    ? nextFairProduct
-    : products.find((p) => p.id === selectedProductId) ?? null;
+  const activeProduct =
+    selectionMode === 'fair_rotation'
+      ? nextFairProduct
+      : selectionMode === 'specific'
+      ? products.find((p) => p.id === selectedProductId) ?? null
+      : rotationQueue[0] ?? products[0] ?? null;
 
   const handleGenerate = async () => {
     setGenerating(true);
     setError(null);
     try {
       const data = await api.generatePins({
-        productId: useFairRotation ? null : selectedProductId,
+        productId: selectionMode === 'specific' ? selectedProductId : null,
         count: pinCount,
         imageMode,
-        useFairRotation,
+        useFairRotation: selectionMode === 'fair_rotation',
+        selectionMode,
       });
       setResult(data);
       onClearPreselect();
@@ -116,9 +122,9 @@ export function PinGeneratorView({
       <section className="rounded-xl border border-[#EAE0D8] bg-white p-6">
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#EFE6DF] pb-5">
           <div>
-            <h2 className="font-display text-xl font-semibold text-[#22181C]">Pin Concept & 1000×1500 Studio</h2>
+            <h2 className="font-display text-xl font-semibold text-[#22181C]">AI Pin Concept & Image Generator</h2>
             <p className="mt-1 text-sm text-[#6B5860]">
-              Prepares selling points, writes unique Pinterest SEO copy, and renders vertical 1000×1500 PNG pin graphics from your product listing.
+              Extracts selling points, writes unique Pinterest SEO copy, and renders vertical 1000×1500 PNG pin graphics from your product listing.
             </p>
           </div>
           <button
@@ -135,7 +141,9 @@ export function PinGeneratorView({
             ) : (
               <>
                 <Sparkles className="h-4 w-4" />
-                Generate {pinCount} Pin Concepts
+                {selectionMode === 'random'
+                  ? `Generate ${pinCount} Random Pins`
+                  : `Generate ${pinCount} Pin Concepts`}
               </>
             )}
           </button>
@@ -150,43 +158,66 @@ export function PinGeneratorView({
             {/* Selection Controls */}
             <div className="lg:col-span-7 space-y-5">
               <div>
-                <label className="block text-xs font-semibold text-[#22181C]">Product Selection Mode</label>
-                <div className="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <label className="block text-xs font-semibold text-[#22181C]">Product &amp; Page Selection Mode</label>
+                <div className="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                   <button
                     type="button"
                     onClick={() => {
-                      setUseFairRotation(true);
+                      setSelectionMode('fair_rotation');
                       onClearPreselect();
                     }}
                     className={`rounded-xl border p-3.5 text-left transition-colors ${
-                      useFairRotation
+                      selectionMode === 'fair_rotation'
                         ? 'border-[#C83E6B] bg-[#FDF2F6]'
                         : 'border-[#EAE0D8] bg-[#FCF9F6] hover:border-[#D9A7B8]'
                     }`}
                   >
-                    <div className="text-xs font-semibold text-[#22181C]">Fair Rotation (Recommended)</div>
-                    <div className="mt-1 text-xs text-[#6B5860]">
+                    <div className="text-xs font-semibold text-[#22181C]">Fair Rotation</div>
+                    <div className="mt-1 text-[11px] text-[#6B5860]">
                       {nextFairProduct
-                        ? `Auto-selects "${nextFairProduct.name}" (${nextFairProduct.promotionCount} runs)`
+                        ? `Queues "${nextFairProduct.name}" + random PDF pages`
                         : 'No active products in queue'}
                     </div>
                   </button>
 
                   <button
                     type="button"
-                    onClick={() => setUseFairRotation(false)}
+                    onClick={() => {
+                      setSelectionMode('random');
+                      onClearPreselect();
+                    }}
                     className={`rounded-xl border p-3.5 text-left transition-colors ${
-                      !useFairRotation
+                      selectionMode === 'random'
                         ? 'border-[#C83E6B] bg-[#FDF2F6]'
                         : 'border-[#EAE0D8] bg-[#FCF9F6] hover:border-[#D9A7B8]'
                     }`}
                   >
-                    <div className="text-xs font-semibold text-[#22181C]">Specific Product Override</div>
-                    <div className="mt-1 text-xs text-[#6B5860]">Choose any PDF manually from your library</div>
+                    <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#22181C]">
+                      <Dices className="h-3.5 w-3.5 text-[#C83E6B]" />
+                      Random Pin Generator
+                    </div>
+                    <div className="mt-1 text-[11px] text-[#6B5860]">
+                      Random product, random PDF pages &amp; varied realistic styles
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setSelectionMode('specific')}
+                    className={`rounded-xl border p-3.5 text-left transition-colors ${
+                      selectionMode === 'specific'
+                        ? 'border-[#C83E6B] bg-[#FDF2F6]'
+                        : 'border-[#EAE0D8] bg-[#FCF9F6] hover:border-[#D9A7B8]'
+                    }`}
+                  >
+                    <div className="text-xs font-semibold text-[#22181C]">Specific Product</div>
+                    <div className="mt-1 text-[11px] text-[#6B5860]">
+                      Pick any PDF &amp; generate from random pages inside it
+                    </div>
                   </button>
                 </div>
 
-                {!useFairRotation && (
+                {selectionMode === 'specific' && (
                   <select
                     value={selectedProductId}
                     onChange={(e) => setSelectedProductId(Number(e.target.value))}
@@ -194,7 +225,7 @@ export function PinGeneratorView({
                   >
                     {products.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.name} ({p.promotionCount} promotions)
+                        {p.name} ({p.pdfPages.length > 0 ? `${p.pdfPages.length} PDF pgs · ` : ''}{p.promotionCount} promotions)
                       </option>
                     ))}
                   </select>
@@ -243,7 +274,7 @@ export function PinGeneratorView({
                           : 'text-[#6B5860] hover:text-[#22181C]'
                       }`}
                     >
-                      Lifestyle Scene
+                      Cloudflare AI
                     </button>
                     <button
                       type="button"
@@ -254,7 +285,7 @@ export function PinGeneratorView({
                           : 'text-[#6B5860] hover:text-[#22181C]'
                       }`}
                     >
-                      Studio Render
+                      Gemini AI
                     </button>
                   </div>
                 </div>
@@ -262,23 +293,26 @@ export function PinGeneratorView({
 
               <p className="text-xs leading-relaxed text-[#6B5860]">
                 {imageMode === 'gemini_ai'
-                  ? 'Studio Render creates a custom 1000×1500 studio photograph from your product listing.'
+                  ? 'Gemini AI generates a brand-new custom 1000×1500 studio image from your product listing.'
                   : imageMode === 'cloudflare_ai'
-                  ? 'Lifestyle Scene creates fresh 1000×1500 studio desk and lifestyle mockups (different angles, lighting, and props) with your crisp product screen, headline, and description.'
+                  ? 'Free Cloudflare AI creates brand-new 1000×1500 studio desk scenes (different angles, lighting, and props) while restoring your exact crisp planner screen and adding headline and description typography.'
                   : 'Editorial 1000×1500 renders a full-bleed studio PNG using your uploaded product image, key selling points, and crisp typography.'}
               </p>
 
-              {imageMode === 'editorial_composite' && activeProduct && activeProduct.images.length === 0 && (
+              {imageMode === 'editorial_composite' &&
+                activeProduct &&
+                activeProduct.images.length === 0 &&
+                activeProduct.pdfPages.length === 0 && (
                 <div className="rounded-lg border border-[#F3D0DC] bg-[#FDF6F8] p-3 text-xs text-[#7F1D47] space-y-1.5">
                   <p>
-                    <strong>Note:</strong> "{activeProduct.name}" has no uploaded product image yet, so Editorial mode creates a text-only card.
+                    <strong>Note:</strong> "{activeProduct.name}" has no uploaded photo or PDF pages yet, so Editorial mode creates a styled card.
                   </p>
                   <button
                     type="button"
                     onClick={() => handleSelectImageMode('cloudflare_ai')}
                     className="font-semibold text-[#C83E6B] underline"
                   >
-                    Switch to Lifestyle Scene for studio mockups
+                    Switch to Cloudflare AI for free AI mockups
                   </button>
                 </div>
               )}
@@ -286,14 +320,25 @@ export function PinGeneratorView({
 
             {/* Active Product Preview */}
             <div className="lg:col-span-5 rounded-xl border border-[#EAE0D8] bg-[#FAF6F2] p-4 space-y-3">
-              <div className="text-xs font-semibold text-[#6B5860]">Selected PDF Product</div>
-              {activeProduct ? (
+              <div className="text-xs font-semibold text-[#6B5860]">
+                {selectionMode === 'random' ? 'Random Pin Generator Pool' : 'Selected PDF Product'}
+              </div>
+              {selectionMode === 'random' ? (
+                <div className="space-y-2.5 text-xs text-[#57454C]">
+                  <p className="font-semibold text-[#22181C]">
+                    {rotationQueue.length} active {rotationQueue.length === 1 ? 'product' : 'products'} ready in random pool
+                  </p>
+                  <p className="leading-relaxed">
+                    Each run randomly picks a product and unused pages from its uploaded 20–30+ page PDF (or photos), inspects those pages, and renders varied realistic styles, beautiful color palettes, and occasional human-hand mockups.
+                  </p>
+                </div>
+              ) : activeProduct ? (
                 <>
                   <div className="flex items-start gap-3">
                     <div className="h-16 w-16 shrink-0 rounded-lg border border-[#EAE0D8] bg-white overflow-hidden">
-                      {activeProduct.images[0] ? (
+                      {activeProduct.images[0] || activeProduct.pdfPages[0] ? (
                         <img
-                          src={activeProduct.images[0]}
+                          src={activeProduct.images[0] || activeProduct.pdfPages[0]}
                           alt={activeProduct.name}
                           referrerPolicy="no-referrer"
                           className="h-full w-full object-cover"
@@ -310,6 +355,9 @@ export function PinGeneratorView({
                       </h3>
                       <p className="mt-1 text-xs text-[#6B5860] line-clamp-1">
                         {activeProduct.targetAudience}
+                        {activeProduct.pdfPages.length > 0
+                          ? ` · ${activeProduct.pdfPages.length} PDF pages`
+                          : ''}
                       </p>
                       <a
                         href={activeProduct.etsyUrl}
@@ -350,7 +398,7 @@ export function PinGeneratorView({
                   }}
                   className="mt-1 inline-block font-semibold underline"
                 >
-                  Switch to Lifestyle Scene mode
+                  Switch to Cloudflare AI mode
                 </button>
               )}
               {imageMode === 'cloudflare_ai' && error.toLowerCase().includes('neuron') && (
@@ -408,11 +456,13 @@ export function PinGeneratorView({
                   </div>
                   <div className="sm:col-span-7 space-y-3 min-w-0">
                     <div className="text-xs font-medium text-[#C83E6B]">
-                      Concept {pin.conceptIndex} · {pin.conceptName} ·{' '}
+                      Concept {pin.conceptIndex} · {pin.conceptName}
+                      {pin.sourcePageLabel ? ` · ${pin.sourcePageLabel}` : ''}
+                      {pin.styleName ? ` · ${pin.styleName}` : ''} ·{' '}
                       {pin.imageMode === 'cloudflare_ai'
-                        ? 'Lifestyle Scene'
+                        ? 'Cloudflare AI'
                         : pin.imageMode === 'gemini_ai'
-                        ? 'Studio Render'
+                        ? 'Gemini AI'
                         : 'Editorial'}
                     </div>
                     <h3 className="font-display text-base font-semibold text-[#22181C] leading-snug">

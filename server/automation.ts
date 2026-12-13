@@ -11,8 +11,14 @@ import {
   markProductPromoted,
   normalizeContentHash,
   selectNextFairProduct,
+  selectRandomActiveProduct,
 } from './db.ts';
-import { analyzeProductAndCreateConcepts, generatePinImage1000x1500 } from './gemini.ts';
+import {
+  analyzeProductAndCreateConcepts,
+  generatePinImage1000x1500,
+  type ConceptGenerationPlan,
+} from './gemini.ts';
+import { pickRandomPagesForProduct, pickVariedStyles } from './pinStyles.ts';
 import { getPinterestStatus, publishPinToPinterest } from './pinterest.ts';
 
 export interface GenerationBatchResult {
@@ -25,6 +31,7 @@ export interface GenerationBatchResult {
 
 export async function runPinGenerationForProduct(options: {
   productId?: number | null;
+  selectionMode?: 'fair_rotation' | 'specific' | 'random';
   count?: 2 | 3;
   imageMode?: ImageSourceMode;
   autoPublishIfEnabled?: boolean;
@@ -34,7 +41,13 @@ export async function runPinGenerationForProduct(options: {
   const count = options.count ?? settings.pinsPerDay;
   const imageMode = options.imageMode ?? settings.preferredImageMode;
 
-  const product = options.productId ? getProductById(options.productId) : selectNextFairProduct();
+  const product =
+    options.selectionMode === 'random'
+      ? selectRandomActiveProduct()
+      : options.productId
+      ? getProductById(options.productId)
+      : selectNextFairProduct();
+
   if (!product) {
     throw new Error('No active digital PDF products available in the library. Add a product first.');
   }
@@ -42,7 +55,20 @@ export async function runPinGenerationForProduct(options: {
   const existingSignatures = getExistingPinsForProduct(product.id);
   const existingHashSet = new Set(existingSignatures.map((s) => s.contentHash));
 
-  const analysis = await analyzeProductAndCreateConcepts(product, count, existingSignatures);
+  const pickedPages = pickRandomPagesForProduct(
+    product,
+    count,
+    existingSignatures.map((s) => s.sourcePageLabel)
+  );
+  const pickedStyles = pickVariedStyles(count);
+
+  const conceptPlans: ConceptGenerationPlan[] = Array.from({ length: count }, (_, idx) => ({
+    pageLabel: pickedPages[idx]?.pageLabel ?? null,
+    sourceUrl: pickedPages[idx]?.sourceUrl ?? null,
+    style: pickedStyles[idx % pickedStyles.length],
+  }));
+
+  const analysis = await analyzeProductAndCreateConcepts(product, count, existingSignatures, conceptPlans);
   const batchId = `batch_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
   const pinterestStatus = await getPinterestStatus(false);
   const createdPins: GeneratedPin[] = [];
@@ -51,6 +77,7 @@ export async function runPinGenerationForProduct(options: {
 
   for (let i = 0; i < analysis.concepts.length; i++) {
     const concept = analysis.concepts[i];
+    const plan = conceptPlans[i] ?? conceptPlans[0];
     let candidateTitle = concept.seoTitle;
     let contentHash = normalizeContentHash(product.id, candidateTitle, concept.conceptName);
 
@@ -67,6 +94,8 @@ export async function runPinGenerationForProduct(options: {
       sellingPoints: analysis.sellingPoints,
       mode: imageMode,
       conceptIndex: i + 1,
+      sourceImageUrl: plan?.sourceUrl ?? null,
+      visualStyle: plan?.style ?? null,
     });
 
     const insertResult = db
@@ -74,9 +103,9 @@ export async function runPinGenerationForProduct(options: {
         `INSERT INTO pins (
           product_id, product_name, etsy_url, concept_index, concept_name, concept_angle,
           visual_prompt, headline_overlay, subheadline_overlay, seo_title, seo_description,
-          keywords_json, hashtags_json, content_hash, image_path, image_mode, status,
-          board_id, board_name, generation_batch_id, selling_points_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          keywords_json, hashtags_json, content_hash, image_path, image_mode, source_page_label,
+          style_name, status, board_id, board_name, generation_batch_id, selling_points_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         product.id,
@@ -95,6 +124,8 @@ export async function runPinGenerationForProduct(options: {
         contentHash,
         imagePath,
         imageMode,
+        plan?.pageLabel ?? null,
+        plan?.style.name ?? null,
         'pending_approval',
         pinterestStatus.selectedBoardId,
         pinterestStatus.selectedBoardName,
@@ -105,6 +136,14 @@ export async function runPinGenerationForProduct(options: {
     const newPinId = Number(insertResult.lastInsertRowid);
     const savedPin = getPinById(newPinId);
     if (savedPin) {
+      const modeLabel =
+        imageMode === 'gemini_ai'
+          ? 'Gemini AI'
+          : imageMode === 'cloudflare_ai'
+          ? 'Cloudflare AI + Product'
+          : 'Editorial Composite';
+      const metaParts = [modeLabel, plan?.pageLabel, plan?.style.name].filter(Boolean).join(' · ');
+
       addHistoryEntry({
         pinId: savedPin.id,
         productId: product.id,
@@ -112,13 +151,7 @@ export async function runPinGenerationForProduct(options: {
         designConcept: savedPin.conceptName,
         seoTitle: savedPin.seoTitle,
         eventType: 'generated',
-        details: `Generated 1000x1500 pin (${
-          imageMode === 'gemini_ai'
-            ? 'Studio Render'
-            : imageMode === 'cloudflare_ai'
-            ? 'Lifestyle Scene'
-            : 'Editorial Composite'
-        }) via ${options.triggerSource}`,
+        details: `Generated 1000x1500 pin (${metaParts}) via ${options.triggerSource}`,
       });
 
       const shouldAutoPublish =

@@ -1,6 +1,7 @@
-import { useState, type ChangeEvent, type FormEvent } from 'react';
-import { ExternalLink, ImagePlus, Pencil, Plus, Sparkles, Trash2, Upload, X } from 'lucide-react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { Check, ExternalLink, FileText, ImagePlus, Loader2, Pencil, Plus, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import { api } from '../api';
+import { openPdfFile, renderPdfPageToDataUrl, type PdfSession } from '../utils/pdfImport';
 import type { EtsyProduct } from '../types';
 
 interface ProductLibraryViewProps {
@@ -16,6 +17,8 @@ interface ProductFormState {
   targetAudience: string;
   keywordsText: string;
   images: string[];
+  pdfPages: string[];
+  pdfFileName: string | null;
   imageUrlInput: string;
   isActive: boolean;
 }
@@ -27,9 +30,18 @@ const emptyForm: ProductFormState = {
   targetAudience: '',
   keywordsText: '',
   images: [],
+  pdfPages: [],
+  pdfFileName: null,
   imageUrlInput: '',
   isActive: true,
 };
+
+interface PdfThumb {
+  pageNumber: number;
+  dataUrl: string;
+}
+
+const PDF_BATCH_SIZE = 8;
 
 export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }: ProductLibraryViewProps) {
   const [modalOpen, setModalOpen] = useState(false);
@@ -37,17 +49,59 @@ export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }
   const [form, setForm] = useState<ProductFormState>(emptyForm);
   const [submitting, setSubmitting] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadingPdf, setUploadingPdf] = useState(false);
+  const [pdfExtractProgress, setPdfExtractProgress] = useState<{ done: number; total: number } | null>(null);
+  const [pdfNotice, setPdfNotice] = useState<string | null>(null);
+  const [pdfSession, setPdfSession] = useState<PdfSession | null>(null);
+  const [pdfThumbs, setPdfThumbs] = useState<PdfThumb[]>([]);
+  const [selectedPdfPages, setSelectedPdfPages] = useState<number[]>([]);
+  const [loadingPdfPages, setLoadingPdfPages] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState('');
+  const activePdfRef = useRef<PdfSession | null>(null);
+
+  const closePdfPicker = () => {
+    if (activePdfRef.current) {
+      void activePdfRef.current.close();
+      activePdfRef.current = null;
+    }
+    setPdfSession(null);
+    setPdfThumbs([]);
+    setSelectedPdfPages([]);
+    setLoadingPdfPages(false);
+    setPdfExtractProgress(null);
+  };
+
+  useEffect(() => {
+    activePdfRef.current = pdfSession;
+  }, [pdfSession]);
+
+  useEffect(() => {
+    return () => {
+      if (activePdfRef.current) {
+        void activePdfRef.current.close();
+        activePdfRef.current = null;
+      }
+    };
+  }, []);
+
+  const closeModal = () => {
+    closePdfPicker();
+    setPdfNotice(null);
+    setModalOpen(false);
+  };
 
   const openNewModal = () => {
+    closePdfPicker();
     setEditingId(null);
     setForm(emptyForm);
+    setPdfNotice(null);
     setError(null);
     setModalOpen(true);
   };
 
   const openEditModal = (product: EtsyProduct) => {
+    closePdfPicker();
     setEditingId(product.id);
     setForm({
       name: product.name,
@@ -56,9 +110,12 @@ export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }
       targetAudience: product.targetAudience,
       keywordsText: product.keywords.join(', '),
       images: product.images,
+      pdfPages: product.pdfPages || [],
+      pdfFileName: product.pdfFileName || null,
       imageUrlInput: '',
       isActive: product.isActive,
     });
+    setPdfNotice(null);
     setError(null);
     setModalOpen(true);
   };
@@ -66,11 +123,19 @@ export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }
   const handleFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
+    const remainingSlots = Math.max(0, 6 - form.images.length);
+    if (remainingSlots === 0) {
+      setError('You already have 6 images. Remove one before uploading another photo.');
+      e.target.value = '';
+      return;
+    }
+
     setUploading(true);
     setError(null);
+    setPdfNotice(null);
     try {
       const uploadedUrls: string[] = [];
-      for (const file of Array.from(files).slice(0, 4)) {
+      for (const file of Array.from(files).slice(0, remainingSlots)) {
         const dataUrl = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
           reader.onload = () => resolve(String(reader.result));
@@ -90,6 +155,151 @@ export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }
       setUploading(false);
       e.target.value = '';
     }
+  };
+
+  const loadPdfThumbnailBatch = async (session: PdfSession, startPage: number) => {
+    setLoadingPdfPages(true);
+    try {
+      const endPage = Math.min(session.numPages, startPage + PDF_BATCH_SIZE - 1);
+      const rendered: PdfThumb[] = [];
+      for (let pageNum = startPage; pageNum <= endPage; pageNum += 1) {
+        const thumbUrl = await renderPdfPageToDataUrl(session.doc, pageNum, 360);
+        rendered.push({ pageNumber: pageNum, dataUrl: thumbUrl });
+      }
+      setPdfThumbs((prev) => [...prev, ...rendered]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to preview PDF pages.');
+    } finally {
+      setLoadingPdfPages(false);
+    }
+  };
+
+  const importPdfPages = async (session: PdfSession, pageNumbers: number[]) => {
+    const remainingSlots = Math.max(0, 6 - form.images.length);
+    if (remainingSlots === 0) {
+      setError('You already have 6 images. Remove one before importing PDF pages.');
+      return;
+    }
+    const pagesToImport = pageNumbers.slice(0, remainingSlots);
+    if (pagesToImport.length === 0) return;
+
+    setUploadingPdf(true);
+    setError(null);
+    setPdfNotice(null);
+    try {
+      const uploadedUrls: string[] = [];
+      for (const pageNum of pagesToImport) {
+        const highResDataUrl = await renderPdfPageToDataUrl(session.doc, pageNum, 2000);
+        const { url } = await api.uploadProductImage(highResDataUrl);
+        uploadedUrls.push(url);
+      }
+      setForm((prev) => ({
+        ...prev,
+        images: [...prev.images, ...uploadedUrls].slice(0, 6),
+      }));
+      setPdfNotice(
+        `Imported ${uploadedUrls.length} ${uploadedUrls.length === 1 ? 'page' : 'pages'} from "${session.fileName}".`
+      );
+      closePdfPicker();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not import PDF pages.');
+    } finally {
+      setUploadingPdf(false);
+    }
+  };
+
+  const importEntirePdfForRandomPool = async (session: PdfSession) => {
+    const totalToImport = Math.min(60, session.numPages);
+    setUploadingPdf(true);
+    setError(null);
+    setPdfNotice(null);
+    setPdfExtractProgress({ done: 0, total: totalToImport });
+
+    try {
+      const allUrls: string[] = [];
+      for (let start = 1; start <= totalToImport; start += 3) {
+        const batchNums: number[] = [];
+        for (let p = start; p < start + 3 && p <= totalToImport; p += 1) {
+          batchNums.push(p);
+        }
+        const renderedUrls = await Promise.all(
+          batchNums.map(async (pageNum) => {
+            const dataUrl = await renderPdfPageToDataUrl(session.doc, pageNum, 1600);
+            const { url } = await api.uploadProductImage(dataUrl);
+            return url;
+          })
+        );
+        allUrls.push(...renderedUrls);
+        setPdfExtractProgress({ done: allUrls.length, total: totalToImport });
+      }
+
+      setForm((prev) => ({
+        ...prev,
+        pdfPages: allUrls,
+        pdfFileName: session.fileName,
+        images: prev.images.length > 0 ? prev.images : allUrls.slice(0, 3),
+      }));
+      setPdfNotice(
+        `Saved ${allUrls.length} random-rotation PDF pages from "${session.fileName}".`
+      );
+      closePdfPicker();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not extract full PDF.');
+    } finally {
+      setUploadingPdf(false);
+      setPdfExtractProgress(null);
+    }
+  };
+
+  const handlePdfUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    closePdfPicker();
+    setError(null);
+    setPdfNotice(null);
+    setUploadingPdf(true);
+    try {
+      const session = await openPdfFile(file);
+      if (session.numPages === 1) {
+        const highResDataUrl = await renderPdfPageToDataUrl(session.doc, 1, 2000);
+        const { url } = await api.uploadProductImage(highResDataUrl);
+        setForm((prev) => ({
+          ...prev,
+          images: prev.images.length < 6 ? [...prev.images, url].slice(0, 6) : prev.images,
+          pdfPages: [url],
+          pdfFileName: session.fileName,
+        }));
+        setPdfNotice(`Imported page 1 from "${session.fileName}".`);
+        void session.close();
+        return;
+      }
+
+      setPdfSession(session);
+      setSelectedPdfPages([1]);
+      setUploadingPdf(false);
+      await loadPdfThumbnailBatch(session, 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'PDF upload failed.');
+    } finally {
+      setUploadingPdf(false);
+    }
+  };
+
+  const togglePdfPageSelection = (pageNumber: number) => {
+    const remainingSlots = Math.max(0, 6 - form.images.length);
+    setSelectedPdfPages((prev) => {
+      if (prev.includes(pageNumber)) {
+        return prev.filter((p) => p !== pageNumber);
+      }
+      if (prev.length >= remainingSlots) {
+        setError(`You can import up to ${remainingSlots} more ${remainingSlots === 1 ? 'page' : 'pages'} (max 6 images total).`);
+        return prev;
+      }
+      setError(null);
+      return [...prev, pageNumber].sort((a, b) => a - b);
+    });
   };
 
   const handleAddImageUrl = () => {
@@ -125,6 +335,8 @@ export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }
         targetAudience: form.targetAudience.trim() || 'Digital printable & planner shoppers',
         keywords,
         images: form.images,
+        pdfPages: form.pdfPages,
+        pdfFileName: form.pdfFileName,
         isActive: form.isActive,
       };
 
@@ -135,7 +347,7 @@ export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }
       }
 
       await onRefresh();
-      setModalOpen(false);
+      closeModal();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save product.');
     } finally {
@@ -192,7 +404,7 @@ export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }
             {products.length === 0 ? 'Your Digital PDF Library is Empty' : 'No matching PDF products'}
           </h3>
           <p className="mt-1.5 mx-auto max-w-md text-sm text-[#6B5860]">
-            Add your digital PDF listings with their product URL, target audience, keywords, and mockup images to power 1000×1500 pin design and fair rotation.
+            Add your digital PDF listings with their product URL, target audience, keywords, and mockup photos or PDF pages to power AI pin generation and fair rotation.
           </p>
           {products.length === 0 && (
             <button
@@ -214,9 +426,9 @@ export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }
             >
               <div>
                 <div className="relative aspect-[4/3] w-full bg-[#F6EFE9] border-b border-[#EFE6DF] overflow-hidden">
-                  {product.images[0] ? (
+                  {product.images[0] || product.pdfPages[0] ? (
                     <img
-                      src={product.images[0]}
+                      src={product.images[0] || product.pdfPages[0]}
                       alt={product.name}
                       referrerPolicy="no-referrer"
                       className="h-full w-full object-cover"
@@ -243,7 +455,10 @@ export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }
                     <span aria-hidden="true">·</span>
                     <span className="font-mono tabular-nums">{product.promotionCount} promotions</span>
                     <span aria-hidden="true">·</span>
-                    <span>{product.images.length} images</span>
+                    <span>
+                      {product.images.length} {product.images.length === 1 ? 'photo' : 'photos'}
+                      {product.pdfPages.length > 0 ? ` · ${product.pdfPages.length} PDF pages` : ''}
+                    </span>
                   </div>
 
                   <p className="text-xs leading-relaxed text-[#57454C] line-clamp-3">{product.description}</p>
@@ -321,7 +536,7 @@ export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }
               </h2>
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
+                onClick={closeModal}
                 aria-label="Close modal"
                 className="rounded-lg p-1.5 text-[#6B5860] hover:bg-[#FAF6F2]"
               >
@@ -397,17 +612,33 @@ export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-[#22181C]">Product Mockup Images (up to 6)</label>
-                <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                <label className="block text-xs font-semibold text-[#22181C]">
+                  Product Photos or PDF Pages (up to 6)
+                </label>
+                <p className="mt-0.5 text-[11px] text-[#6B5860]">
+                  Upload mockup photos directly, or upload your PDF file to pick cover &amp; interior pages at crisp high resolution.
+                </p>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
                   <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[#DFD2C8] bg-[#FAF6F2] px-3.5 py-2 text-xs font-semibold text-[#22181C] hover:bg-[#F2EAE2]">
                     <Upload className="h-3.5 w-3.5 text-[#C83E6B]" />
-                    {uploading ? 'Uploading...' : 'Upload Image Files'}
+                    {uploading ? 'Uploading Photos...' : 'Upload Photos'}
                     <input
                       type="file"
                       accept="image/*"
                       multiple
                       onChange={handleFileUpload}
-                      disabled={uploading}
+                      disabled={uploading || uploadingPdf}
+                      className="sr-only"
+                    />
+                  </label>
+                  <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[#E6C5D1] bg-[#FDF2F6] px-3.5 py-2 text-xs font-semibold text-[#9D174D] hover:bg-[#FCE4ED]">
+                    <FileText className="h-3.5 w-3.5 text-[#C83E6B]" />
+                    {uploadingPdf ? 'Reading PDF...' : 'Upload PDF'}
+                    <input
+                      type="file"
+                      accept=".pdf,application/pdf"
+                      onChange={handlePdfUpload}
+                      disabled={uploading || uploadingPdf}
                       className="sr-only"
                     />
                   </label>
@@ -428,6 +659,141 @@ export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }
                     </button>
                   </div>
                 </div>
+
+                {form.pdfPages.length > 0 && !pdfSession && (
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E6C5D1] bg-[#FDF6F8] px-3 py-2 text-xs text-[#7F1D47]">
+                    <span className="min-w-0 truncate">
+                      <strong>{form.pdfPages.length} PDF pages</strong>
+                      {form.pdfFileName ? ` (${form.pdfFileName})` : ''} active for random daily pin generation
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setForm((prev) => ({ ...prev, pdfPages: [], pdfFileName: null }))}
+                      className="font-semibold text-[#C83E6B] hover:underline shrink-0"
+                    >
+                      Clear PDF Pool
+                    </button>
+                  </div>
+                )}
+
+                {pdfNotice && (
+                  <div className="mt-2.5 rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] px-3 py-2 text-xs font-medium text-[#15803D]">
+                    {pdfNotice}
+                  </div>
+                )}
+
+                {pdfSession && (
+                  <div className="mt-3 rounded-xl border border-[#E6C5D1] bg-[#FCF7F9] p-3.5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[#22181C] truncate">
+                          {pdfSession.fileName} ({pdfSession.numPages} pages)
+                        </div>
+                        <div className="text-[11px] text-[#6B5860]">
+                          Import all pages for random daily pins, or tap up to {Math.max(0, 6 - form.images.length)} specific pages below.
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={closePdfPicker}
+                        disabled={uploadingPdf}
+                        className="rounded-lg p-1 text-[#6B5860] hover:bg-[#EFE6DF]"
+                        aria-label="Close PDF page picker"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[#E6C5D1] bg-white p-2.5">
+                      <button
+                        type="button"
+                        disabled={uploadingPdf}
+                        onClick={() => void importEntirePdfForRandomPool(pdfSession)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#C83E6B] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#B0305B] disabled:opacity-60"
+                      >
+                        {uploadingPdf && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                        {pdfExtractProgress
+                          ? `Extracting ${pdfExtractProgress.done} / ${pdfExtractProgress.total} pages...`
+                          : `Use Entire PDF (${Math.min(60, pdfSession.numPages)} pages) for Random Daily Pins`}
+                      </button>
+                      {Math.max(0, 6 - form.images.length) > 1 && (
+                        <button
+                          type="button"
+                          disabled={uploadingPdf}
+                          onClick={() => {
+                            const count = Math.min(3, pdfSession.numPages, Math.max(0, 6 - form.images.length));
+                            const pages = Array.from({ length: count }, (_, i) => i + 1);
+                            void importPdfPages(pdfSession, pages);
+                          }}
+                          className="rounded-lg border border-[#DFD2C8] bg-[#FAF6F2] px-3 py-2 text-[11px] font-semibold text-[#22181C] hover:bg-[#F2EAE2] disabled:opacity-50"
+                        >
+                          Or Quick-Add First {Math.min(3, pdfSession.numPages, Math.max(0, 6 - form.images.length))} as Photos
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+                      {pdfThumbs.map((thumb) => {
+                        const isSelected = selectedPdfPages.includes(thumb.pageNumber);
+                        return (
+                          <button
+                            key={thumb.pageNumber}
+                            type="button"
+                            disabled={uploadingPdf}
+                            onClick={() => togglePdfPageSelection(thumb.pageNumber)}
+                            className={`relative overflow-hidden rounded-lg border text-left transition-all ${
+                              isSelected
+                                ? 'border-[#C83E6B] ring-2 ring-[#C83E6B]/30'
+                                : 'border-[#EAE0D8] hover:border-[#D9A7B8]'
+                            }`}
+                          >
+                            <div className="aspect-[3/4] w-full bg-white">
+                              <img
+                                src={thumb.dataUrl}
+                                alt={`Page ${thumb.pageNumber}`}
+                                className="h-full w-full object-contain"
+                              />
+                            </div>
+                            <div className="flex items-center justify-between bg-[#FAF6F2] px-2 py-1 text-[10px] font-semibold text-[#22181C]">
+                              <span>Page {thumb.pageNumber}</span>
+                              {isSelected && <Check className="h-3 w-3 text-[#C83E6B]" />}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <div>
+                        {pdfThumbs.length < pdfSession.numPages && (
+                          <button
+                            type="button"
+                            disabled={loadingPdfPages || uploadingPdf}
+                            onClick={() => void loadPdfThumbnailBatch(pdfSession, pdfThumbs.length + 1)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-[#DFD2C8] bg-white px-3 py-1.5 text-[11px] font-semibold text-[#22181C] hover:bg-[#FAF6F2] disabled:opacity-50"
+                          >
+                            {loadingPdfPages && <Loader2 className="h-3 w-3 animate-spin" />}
+                            Load More Pages ({pdfThumbs.length}/{pdfSession.numPages})
+                          </button>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={selectedPdfPages.length === 0 || uploadingPdf}
+                        onClick={() => void importPdfPages(pdfSession, selectedPdfPages)}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#C83E6B] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#B0305B] disabled:opacity-50"
+                      >
+                        {uploadingPdf && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                        {uploadingPdf
+                          ? 'Rendering High-Res Pages...'
+                          : `Import ${selectedPdfPages.length} Selected ${
+                              selectedPdfPages.length === 1 ? 'Page' : 'Pages'
+                            }`}
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 {form.images.length > 0 && (
                   <div className="mt-3 grid grid-cols-3 gap-2.5 sm:grid-cols-6">
@@ -466,7 +832,7 @@ export function ProductLibraryView({ products, onRefresh, onGenerateForProduct }
               <div className="flex items-center justify-end gap-3 border-t border-[#EFE6DF] pt-4">
                 <button
                   type="button"
-                  onClick={() => setModalOpen(false)}
+                  onClick={closeModal}
                   className="rounded-lg border border-[#DFD2C8] px-4 py-2 text-xs font-semibold text-[#47383D] hover:bg-[#FAF6F2]"
                 >
                   Cancel

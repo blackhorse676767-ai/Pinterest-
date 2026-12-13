@@ -87,6 +87,8 @@ export const api = {
     etsyUrl: string;
     description: string;
     images: string[];
+    pdfPages?: string[];
+    pdfFileName?: string | null;
     targetAudience: string;
     keywords: string[];
     isActive: boolean;
@@ -99,6 +101,8 @@ export const api = {
       etsyUrl: string;
       description: string;
       images: string[];
+      pdfPages: string[];
+      pdfFileName: string | null;
       targetAudience: string;
       keywords: string[];
       isActive: boolean;
@@ -115,6 +119,7 @@ export const api = {
     count: 2 | 3;
     imageMode: ImageSourceMode;
     useFairRotation: boolean;
+    selectionMode?: 'fair_rotation' | 'specific' | 'random';
   }) =>
     apiRequest<{
       product: EtsyProduct;

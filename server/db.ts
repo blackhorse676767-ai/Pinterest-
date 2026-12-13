@@ -148,6 +148,30 @@ try {
   // Column already exists
 }
 
+try {
+  db.exec(`ALTER TABLE products ADD COLUMN pdf_pages_json TEXT NOT NULL DEFAULT '[]'`);
+} catch {
+  // Column already exists
+}
+
+try {
+  db.exec(`ALTER TABLE products ADD COLUMN pdf_file_name TEXT`);
+} catch {
+  // Column already exists
+}
+
+try {
+  db.exec(`ALTER TABLE pins ADD COLUMN source_page_label TEXT`);
+} catch {
+  // Column already exists
+}
+
+try {
+  db.exec(`ALTER TABLE pins ADD COLUMN style_name TEXT`);
+} catch {
+  // Column already exists
+}
+
 // Ensure singleton rows exist
 db.prepare(`
   INSERT OR IGNORE INTO automation_settings (id, enabled, pins_per_day, run_time_utc, timezone_label, publishing_mode, auto_publish_confirmed, preferred_image_mode)
@@ -174,12 +198,15 @@ export function normalizeContentHash(productId: number, title: string, conceptNa
 
 export function mapProductRow(row: Record<string, unknown>): EtsyProduct {
   const rawImages = safeJsonParse<string[]>(row.images_json as string, []);
+  const rawPdfPages = safeJsonParse<string[]>(row.pdf_pages_json as string, []);
   return {
     id: Number(row.id),
     name: String(row.name),
     etsyUrl: String(row.etsy_url),
     description: String(row.description),
     images: rawImages.map((img) => (img.startsWith('/media/') ? signMediaUrl(img) : img)),
+    pdfPages: rawPdfPages.map((img) => (img.startsWith('/media/') ? signMediaUrl(img) : img)),
+    pdfFileName: row.pdf_file_name ? String(row.pdf_file_name) : null,
     targetAudience: String(row.target_audience),
     keywords: safeJsonParse<string[]>(row.keywords_json as string, []),
     isActive: Boolean(row.is_active),
@@ -208,6 +235,8 @@ export function mapPinRow(row: Record<string, unknown>): GeneratedPin {
     hashtags: safeJsonParse<string[]>(row.hashtags_json as string, []),
     imagePath: signMediaUrl(String(row.image_path)),
     imageMode: (row.image_mode as ImageSourceMode) || 'editorial_composite',
+    sourcePageLabel: row.source_page_label ? String(row.source_page_label) : null,
+    styleName: row.style_name ? String(row.style_name) : null,
     status: (row.status as PinStatus) || 'pending_approval',
     boardId: row.board_id ? String(row.board_id) : null,
     boardName: row.board_name ? String(row.board_name) : null,
@@ -262,6 +291,14 @@ export function selectNextFairProduct(): EtsyProduct | null {
   return queue.length > 0 ? queue[0] : null;
 }
 
+export function selectRandomActiveProduct(): EtsyProduct | null {
+  const queue = getRotationQueue();
+  if (queue.length === 0) return null;
+  const withMedia = queue.filter((p) => p.pdfPages.length > 0 || p.images.length > 0);
+  const pool = withMedia.length > 0 ? withMedia : queue;
+  return pool[crypto.randomInt(0, pool.length)];
+}
+
 export function markProductPromoted(productId: number): void {
   db.prepare(
     `UPDATE products
@@ -272,14 +309,17 @@ export function markProductPromoted(productId: number): void {
   ).run(productId);
 }
 
-export function getExistingPinsForProduct(productId: number): { seoTitle: string; conceptName: string; contentHash: string }[] {
+export function getExistingPinsForProduct(
+  productId: number
+): { seoTitle: string; conceptName: string; contentHash: string; sourcePageLabel: string | null }[] {
   const rows = db
-    .prepare(`SELECT seo_title, concept_name, content_hash FROM pins WHERE product_id = ? ORDER BY id DESC LIMIT 50`)
+    .prepare(`SELECT seo_title, concept_name, content_hash, source_page_label FROM pins WHERE product_id = ? ORDER BY id DESC LIMIT 80`)
     .all(productId) as Record<string, unknown>[];
   return rows.map((r) => ({
     seoTitle: String(r.seo_title),
     conceptName: String(r.concept_name),
     contentHash: String(r.content_hash),
+    sourcePageLabel: r.source_page_label ? String(r.source_page_label) : null,
   }));
 }
 

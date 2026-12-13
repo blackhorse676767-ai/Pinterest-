@@ -8,6 +8,7 @@ import type { EtsyProduct, ImageSourceMode } from '../src/types.ts';
 import { PINS_DIR, UPLOADS_DIR } from './db.ts';
 import { extractSharpScreenContent, restoreSharpScreenOntoScene, type ExtractedScreen } from './screenRestore.ts';
 import { formatReadableAiError, generateGeminiWithFallback } from './geminiRetry.ts';
+import { CURATED_PIN_STYLES, getStyleByNameOrId, type PinVisualStyle } from './pinStyles.ts';
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -43,10 +44,17 @@ export interface ProductPinAnalysis {
   concepts: GeneratedPinConcept[];
 }
 
+export interface ConceptGenerationPlan {
+  pageLabel: string | null;
+  sourceUrl: string | null;
+  style: PinVisualStyle;
+}
+
 export async function analyzeProductAndCreateConcepts(
   product: EtsyProduct,
   count: number,
-  existingSignatures: { seoTitle: string; conceptName: string }[]
+  existingSignatures: { seoTitle: string; conceptName: string }[],
+  conceptPlans?: ConceptGenerationPlan[]
 ): Promise<ProductPinAnalysis> {
   const ai = getGeminiClient();
 
@@ -58,6 +66,16 @@ export async function analyzeProductAndCreateConcepts(
           .join('\n')
       : 'None yet.';
 
+  const planInstructions =
+    conceptPlans && conceptPlans.length > 0
+      ? conceptPlans
+          .map((plan, idx) => {
+            const pageNote = plan.pageLabel ? `Selected Page: ${plan.pageLabel}` : 'Selected Page: Product overview';
+            return `- Concept ${idx + 1}: ${pageNote} | Visual Style: "${plan.style.name}" (${plan.style.paletteName}) | Palette hexes: accent ${plan.style.accentHex}, bgTint ${plan.style.bgTintHex} | Art direction: ${plan.style.geminiArtDirection}`;
+          })
+          .join('\n')
+      : '';
+
   const prompt = `You are a Pinterest SEO strategist and editorial art director specializing in digital PDF and printable products.
 
 Analyze this digital PDF product and generate ${count} DISTINCT Pinterest pin concepts:
@@ -67,38 +85,67 @@ Analyze this digital PDF product and generate ${count} DISTINCT Pinterest pin co
 - Main Keywords: ${product.keywords.join(', ')}
 - Product Description: ${product.description}
 
-Previously used titles and concepts for this product (DO NOT repeat or closely paraphrase any of these):
+${
+  planInstructions
+    ? `Assigned Page & Style Plan for each concept (FOLLOW CAREFULLY — inspect each attached page image and write that concept's copy specifically about what is visible on THAT page!):\n${planInstructions}\n`
+    : ''
+}Previously used titles and concepts for this product (DO NOT repeat or closely paraphrase any of these):
 ${existingList}
 
 Requirements:
 1. Identify 4 concise, high-converting selling points specific to this digital PDF product.
-2. Create ${count} completely distinct pin concepts — each concept MUST vary the scene, lighting mood, angle, and styling props while keeping the digital planner/tablet large, crisp, and clearly centered in the upper-middle area. Include natural human-hand lifestyle scenes on at least one concept (for example: Concept 1 = person's hands in cozy sweater sleeves gently holding the outer edges of the tablet above a sunlit café table, strictly NO face/head shown; Concept 2 = pale travertine marble desk with matcha latte and dried eucalyptus; Concept 3 = person's hand holding a stylus resting beside the tablet on sunlit linen with coffee mug, strictly NO face/head; Concept 4 = warm sunlit oak desk with ceramic mug, stacked linen books, and green pothos plant).
+2. Create ${count} completely distinct pin concepts — if a specific PDF page image is attached for a concept, tailor the headlineOverlay, subheadlineOverlay, seoTitle, seoDescription, and conceptAngle directly to what is actually shown on that specific page (e.g., habit tracker, weekly spread, budget log, meal planner, notes, cover, etc.) while honoring the assigned Visual Style & color palette.
 3. For each concept:
-   - conceptName: Short 2-4 word internal name for the design direction.
-   - conceptAngle: 1 sentence explaining the marketing angle and audience hook.
-   - visualPrompt: Detailed prompt describing ONLY the physical desk/table surface, natural lighting, optional hands holding the outer edges (strictly no face), and fresh props for this vertical 2:3 lifestyle photograph. Strictly NEVER mention typography, text overlays, headlines, banners, or graphic space.
-   - headlineOverlay: Punchy 4-8 word pin headline for the vertical graphic.
-   - subheadlineOverlay: Clear, descriptive 10-18 word product description for the pin graphic (highlighting what is inside and the main benefit, e.g. "Hyperlinked daily, weekly and monthly PDF pages to plan calm, focused study weeks."). No URLs or hashtags.
+   - conceptName: Short 2-4 word internal name reflecting the specific page & style (e.g., "Sage Weekly Spread" or "Oak Cafe Habit Page").
+   - conceptAngle: 1 sentence explaining the marketing angle and audience hook for this specific page.
+   - visualPrompt: Detailed prompt describing ONLY the physical desk/table surface, natural lighting, optional hands holding the outer edges (strictly no face), and fresh props matching the assigned style & color palette. Strictly NEVER mention typography, text overlays, headlines, banners, or graphic space.
+   - headlineOverlay: Punchy 4-8 word pin headline tailored to this specific page.
+   - subheadlineOverlay: Clear, descriptive 10-18 word product description for the pin graphic explaining what is on this page and its benefit. No URLs or hashtags.
    - seoTitle: High-converting Pinterest SEO title, max 95 characters, natural English.
    - seoDescription: 240-420 character Pinterest SEO description incorporating main keywords naturally, clear call-to-action to shop the product, and mentioning the instant digital PDF download. Do NOT include any URLs, website links, domain names, or hashtags (#) in seoDescription.
    - keywords: 6 high-intent Pinterest search keywords.
    - hashtags: 6 relevant Pinterest topic keywords (used internally only, never inside seoDescription).
-   - accentHex: A refined rose/pink hex color (e.g. "#C84B78" or "#B83B68").
-   - bgTintHex: A soft warm beige or blush hex color (e.g. "#FAF3EE" or "#FCEEF2").`;
+   - accentHex: Use the assigned palette accent hex (or refined harmonizing hex).
+   - bgTintHex: Use the assigned palette bgTint hex (or soft harmonizing pastel hex).`;
 
   const contentsParts: Array<{ text: string } | { inlineData: { data: string; mimeType: string } }> = [];
-  const refPhoto = await resolveProductPreviewBuffer(product, 0);
-  if (refPhoto) {
-    try {
-      const visionThumb = await sharp(refPhoto).resize(512, 512, { fit: 'inside' }).png().toBuffer();
-      contentsParts.push({
-        inlineData: {
-          data: visionThumb.toString('base64'),
-          mimeType: 'image/png',
-        },
-      });
-    } catch {
-      // Ignore invalid image buffer during vision analysis
+  if (conceptPlans && conceptPlans.length > 0) {
+    for (let i = 0; i < conceptPlans.length; i++) {
+      const plan = conceptPlans[i];
+      const buf = plan.sourceUrl
+        ? await resolveImageUrlToBuffer(plan.sourceUrl)
+        : await resolveProductPreviewBuffer(product, i);
+      if (buf) {
+        try {
+          const visionThumb = await sharp(buf).resize(512, 512, { fit: 'inside' }).png().toBuffer();
+          contentsParts.push({
+            text: `Attached image for Concept ${i + 1} (${plan.pageLabel || `Image ${i + 1}`}):`,
+          });
+          contentsParts.push({
+            inlineData: {
+              data: visionThumb.toString('base64'),
+              mimeType: 'image/png',
+            },
+          });
+        } catch {
+          // Ignore invalid image buffer during vision analysis
+        }
+      }
+    }
+  } else {
+    const refPhoto = await resolveProductPreviewBuffer(product, 0);
+    if (refPhoto) {
+      try {
+        const visionThumb = await sharp(refPhoto).resize(512, 512, { fit: 'inside' }).png().toBuffer();
+        contentsParts.push({
+          inlineData: {
+            data: visionThumb.toString('base64'),
+            mimeType: 'image/png',
+          },
+        });
+      } catch {
+        // Ignore invalid image buffer during vision analysis
+      }
     }
   }
   contentsParts.push({ text: prompt });
@@ -305,25 +352,23 @@ function renderVectorText(
   return paths.join('');
 }
 
-async function resolveProductPreviewBuffer(product: EtsyProduct, imageIndex = 0): Promise<Buffer | null> {
-  if (!product.images.length) return null;
-  const firstImg = product.images[imageIndex % product.images.length] || product.images[0];
-  if (!firstImg) return null;
+export async function resolveImageUrlToBuffer(imgUrl: string | null | undefined): Promise<Buffer | null> {
+  if (!imgUrl) return null;
 
   try {
-    if (firstImg.startsWith('/media/uploads/')) {
-      const filename = path.basename(firstImg.split('?')[0]);
+    if (imgUrl.startsWith('/media/uploads/')) {
+      const filename = path.basename(imgUrl.split('?')[0]);
       const resolved = path.resolve(UPLOADS_DIR, filename);
       if (resolved.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(resolved)) {
         return fs.readFileSync(resolved);
       }
-    } else if (firstImg.startsWith('data:image/')) {
-      const base64Part = firstImg.split(',')[1];
+    } else if (imgUrl.startsWith('data:image/')) {
+      const base64Part = imgUrl.split(',')[1];
       if (base64Part) {
         return Buffer.from(base64Part, 'base64');
       }
-    } else if (firstImg.startsWith('https://')) {
-      const url = new URL(firstImg);
+    } else if (imgUrl.startsWith('https://')) {
+      const url = new URL(imgUrl);
       const host = url.hostname.toLowerCase();
       if (
         host === 'localhost' ||
@@ -337,7 +382,7 @@ async function resolveProductPreviewBuffer(product: EtsyProduct, imageIndex = 0)
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 5000);
       try {
-        const res = await fetch(firstImg, { signal: controller.signal });
+        const res = await fetch(imgUrl, { signal: controller.signal });
         if (res.ok) {
           const arrayBuf = await res.arrayBuffer();
           return Buffer.from(arrayBuf);
@@ -352,14 +397,24 @@ async function resolveProductPreviewBuffer(product: EtsyProduct, imageIndex = 0)
   return null;
 }
 
+async function resolveProductPreviewBuffer(product: EtsyProduct, imageIndex = 0): Promise<Buffer | null> {
+  const pool = product.pdfPages.length > 0 ? product.pdfPages : product.images;
+  if (!pool.length) return null;
+  const firstImg = pool[imageIndex % pool.length] || pool[0];
+  return resolveImageUrlToBuffer(firstImg);
+}
+
 export async function generatePinImage1000x1500(params: {
   product: EtsyProduct;
   concept: GeneratedPinConcept;
   sellingPoints: string[];
   mode: ImageSourceMode;
   conceptIndex?: number;
+  sourceImageUrl?: string | null;
+  visualStyle?: PinVisualStyle | null;
 }): Promise<string> {
-  const { product, concept, sellingPoints, mode, conceptIndex = 1 } = params;
+  const { product, concept, sellingPoints, mode, conceptIndex = 1, sourceImageUrl, visualStyle } = params;
+  const style = visualStyle ?? getStyleByNameOrId(concept.conceptName);
   const filename = `pin_${product.id}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.png`;
   const outputPath = path.resolve(PINS_DIR, filename);
 
@@ -367,13 +422,16 @@ export async function generatePinImage1000x1500(params: {
     throw new Error('Invalid pin output path.');
   }
 
+  const resolvedSourceBuf =
+    (sourceImageUrl ? await resolveImageUrlToBuffer(sourceImageUrl) : null) ??
+    (await resolveProductPreviewBuffer(product, Math.max(0, conceptIndex - 1)));
+
   if (mode === 'gemini_ai') {
     const ai = getGeminiClient();
     const parts: Array<{ text: string } | { inlineData: { data: string; mimeType: string } }> = [];
-    const productImgBuf = await resolveProductPreviewBuffer(product, Math.max(0, conceptIndex - 1));
 
-    if (productImgBuf) {
-      const resizedRef = await sharp(productImgBuf).resize(768, 768, { fit: 'inside' }).png().toBuffer();
+    if (resolvedSourceBuf) {
+      const resizedRef = await sharp(resolvedSourceBuf).resize(768, 768, { fit: 'inside' }).png().toBuffer();
       parts.push({
         inlineData: {
           data: resizedRef.toString('base64'),
@@ -382,11 +440,16 @@ export async function generatePinImage1000x1500(params: {
       });
     }
 
+    const handConstraint = style.hasHumanHands
+      ? 'Show ONLY natural human hands/wrists in realistic lifestyle pose (strictly NO face, NO head, NO portrait).'
+      : 'Clean overhead/studio lifestyle photography with realistic natural shadows.';
+
     parts.push({
-      text: `Create an original full-bleed vertical Pinterest pin aesthetic photograph (edge-to-edge portrait 2:3 composition with no white borders) for this digital PDF product: "${product.name}".
-Art direction: ${concept.visualPrompt}
-Color palette: soft blush pink, warm beige, and crisp studio styling.
-Include clean, high-contrast editorial typography space featuring the headline "${concept.headlineOverlay}" and subtitle "${concept.subheadlineOverlay}". No messy watermarks or distorted text.`,
+      text: `Create a photorealistic 50mm DSLR vertical Pinterest pin photograph (full-bleed edge-to-edge portrait 2:3 composition with no white borders) showcasing this digital PDF page from "${product.name}".
+Style & Color Palette: ${style.name} — ${style.paletteName}.
+Art direction: ${style.geminiArtDirection} ${concept.visualPrompt}
+${handConstraint}
+Include clean, high-contrast editorial typography space featuring the headline "${concept.headlineOverlay}" and subtitle "${concept.subheadlineOverlay}". No messy watermarks or distorted gibberish text.`,
     });
 
     let response;
@@ -404,7 +467,7 @@ Include clean, high-contrast editorial typography space featuring the headline "
       const raw = formatReadableAiError(err);
       if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED') || raw.toLowerCase().includes('quota')) {
         throw new Error(
-          'Studio Render image mode requires a billing-enabled GEMINI_API_KEY (Free Tier image quota is 0). Switch to "Lifestyle Scene" or "Editorial" mode.'
+          'Gemini AI Image requires a billing-enabled GEMINI_API_KEY (Free Tier image quota is 0). Switch to "Cloudflare AI" or "Editorial" mode.'
         );
       }
       throw new Error(raw);
@@ -433,9 +496,9 @@ Include clean, high-contrast editorial typography space featuring the headline "
   }
 
   const fonts = getEditorialFonts();
-  const accent = concept.accentHex || '#C84B78';
-  const bgTint = concept.bgTintHex || '#FAF3EE';
-  const productImgBuf = await resolveProductPreviewBuffer(product, Math.max(0, conceptIndex - 1));
+  const accent = style.accentHex || concept.accentHex || '#C84B78';
+  const bgTint = style.bgTintHex || concept.bgTintHex || '#FAF3EE';
+  const productImgBuf = resolvedSourceBuf;
 
   const buildPhotoDescription = (): string => {
     const base = String(concept.subheadlineOverlay || '').trim();
@@ -466,7 +529,7 @@ Include clean, high-contrast editorial typography space featuring the headline "
       .map((line, idx) => renderVectorText(fonts.display, line, 72, startHeadlineY + idx * 64, 54, '#FFFFFF', 'left'))
       .join('\n');
     const descPaths = descLines
-      .map((line, idx) => renderVectorText(fonts.body, line, 72, descStartY + idx * 35, 25, '#F2E8E2', 'left'))
+      .map((line, idx) => renderVectorText(fonts.body, line, 72, descStartY + idx * 35, 25, '#F2ECE7', 'left'))
       .join('\n');
     const kickerPath = renderVectorText(
       fonts.bold,
@@ -474,18 +537,20 @@ Include clean, high-contrast editorial typography space featuring the headline "
       72,
       kickerY,
       20,
-      '#F6B8CC',
+      style.kickerHex || '#F6B8CC',
       'left',
       3.5
     );
+
+    const scrimColor = style.scrimHex || '#191014';
 
     return `
     <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
       <defs>
         <linearGradient id="editorialBottomScrim" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#191014" stop-opacity="0" />
-          <stop offset="34%" stop-color="#191014" stop-opacity="0.72" />
-          <stop offset="100%" stop-color="#191014" stop-opacity="0.96" />
+          <stop offset="0%" stop-color="${scrimColor}" stop-opacity="0" />
+          <stop offset="34%" stop-color="${scrimColor}" stop-opacity="0.74" />
+          <stop offset="100%" stop-color="${scrimColor}" stop-opacity="0.96" />
         </linearGradient>
       </defs>
       <rect x="0" y="${scrimTop}" width="1000" height="${scrimHeight}" fill="url(#editorialBottomScrim)" />
@@ -529,14 +594,6 @@ Include clean, high-contrast editorial typography space featuring the headline "
         ? 'horizontal landscape-oriented sleek dark-bezel tablet'
         : 'vertical portrait-oriented sleek dark-bezel tablet';
 
-    const SCENE_DIRECTIONS = [
-      `First-person editorial overhead photograph showing a person's natural hands and cozy knit sweater sleeves (strictly ONLY hands and wrists visible, NO face, NO head, NO portrait) gently gripping the outer left and right black bezels of a ${tabletOrientationHint} held above a warm sunlit oak café table with an iced coffee and small notebook. Keep fingers strictly on the outer bezel edge so 100% of the screen and all four corners stay uncovered in the upper-middle frame with generous margin from the top edge.`,
-      `Overhead top-down editorial flatlay on a pale travertine marble desk in crisp morning daylight. Center a ${tabletOrientationHint} cleanly in the upper-middle frame with roughly 10% margin from the top edge and all four screen corners visible, surrounded by a matcha latte in a handmade ceramic cup, a cream linen journal, and dried eucalyptus stems. Keep the lower quarter continuous uncluttered marble tabletop.`,
-      `Realistic lifestyle photograph showing a person's hand wearing a soft beige knit sleeve (strictly ONLY one hand and forearm visible, NO face, NO head, NO portrait) resting beside the outer right bezel holding a sleek white digital stylus next to a ${tabletOrientationHint} on a sunlit warm linen tabletop with reading glasses and a ceramic cup. Keep the entire screen surface 100% uncovered with all four corners clearly visible in the upper-middle frame.`,
-      `Slightly angled lifestyle photograph on a warm sunlit oak desk in golden morning window light. Place a ${tabletOrientationHint} upright on a slim brushed-aluminum stand in the upper-middle frame with comfortable margin from the top edge and all four screen corners completely visible, beside stacked linen hardcover books, a green pothos plant, and a ceramic coffee mug. Keep the lower quarter continuous natural oak wood surface.`,
-      `Three-quarter editorial desk perspective on textured warm beige linen and pale walnut wood in golden afternoon light. Center a ${tabletOrientationHint} cleanly inside the upper-middle frame with comfortable top margin and all four screen corners visible alongside an iced coffee in ribbed glass, tortoiseshell glasses, and an amber candle. Keep the lower quarter continuous natural tabletop surface.`,
-    ];
-
     const cleanSceneMood = (concept.visualPrompt || '')
       .replace(
         /\b(typography|text|copy|headline|subheadline|overlay|caption|banner|lettering|words|font|title|quote|watermark|watermarks|dark\s+box(?:es)?|graphic\s+space|space\s+for\s+\w+)\b/gi,
@@ -545,12 +602,12 @@ Include clean, high-contrast editorial typography space featuring the headline "
       .replace(/\s{2,}/g, ' ')
       .trim();
 
-    const buildScenePrompt = (variationIdx: number, extraStrictFraming = false): string => {
-      const sceneVariation = SCENE_DIRECTIONS[variationIdx % SCENE_DIRECTIONS.length];
+    const buildScenePrompt = (targetStyle: PinVisualStyle, extraStrictFraming = false): string => {
+      const sceneVariation = targetStyle.buildSceneDescription(tabletOrientationHint);
       const cleanTableBottom =
         'Extend the continuous, natural sunlit tabletop surface (wood grain, travertine marble, or woven linen) smoothly all the way down to the bottom edge of the photograph as an open empty surface.';
       if (!productImgBuf) {
-        return `Vertical 2:3 sun-drenched editorial studio lifestyle photograph showcasing "${product.name}": ${sceneVariation} ${cleanSceneMood}. Sleek tablet displaying a crisp minimalist digital planner page, shot on 50mm f/1.8 DSLR photography. ${cleanTableBottom}`.slice(
+        return `Vertical 2:3 photorealistic editorial studio lifestyle photograph showcasing "${product.name}": ${sceneVariation} ${cleanSceneMood}. Color palette: ${targetStyle.paletteName}. Sleek tablet displaying a crisp minimalist digital planner page, shot on 50mm f/1.8 DSLR photography. ${cleanTableBottom}`.slice(
           0,
           1900
         );
@@ -558,7 +615,7 @@ Include clean, high-contrast editorial typography space featuring the headline "
       const strictNote = extraStrictFraming
         ? 'CRITICAL FRAMING: Keep the entire tablet and all four corners of the screen cleanly inside the upper-middle frame with at least 10% margin from the top and sides, and keep hands/props strictly off the screen face.'
         : 'Keep the entire tablet inside the upper-middle frame with ~10% margin from the top edge and all four screen corners visible, with zero fingers, leaves, mugs, or styluses covering the screen face.';
-      return `Create a realistic vertical 2:3 editorial studio lifestyle photograph for "${product.name}" featuring a ${tabletOrientationHint} matching the digital planner look of input_image_0. Scene: ${sceneVariation} Mood: ${cleanSceneMood}. ${strictNote} ${cleanTableBottom} Photorealistic 50mm f/1.8 DSLR photography, natural soft shadows, full-bleed edge-to-edge frame.`.slice(
+      return `Create a photorealistic vertical 2:3 editorial lifestyle photograph for "${product.name}" featuring a ${tabletOrientationHint} matching the page style and layout of input_image_0. Scene: ${sceneVariation} Color palette: ${targetStyle.paletteName}. Mood: ${cleanSceneMood}. ${strictNote} ${cleanTableBottom} Shot on 50mm f/1.8 DSLR, natural daylight soft shadows, crisp lifelike textures, full-bleed edge-to-edge frame.`.slice(
         0,
         1900
       );
@@ -682,8 +739,7 @@ Include clean, high-contrast editorial typography space featuring the headline "
       return await runJsonFallbackModel(cfModel, promptText);
     };
 
-    const baseVariationIdx = Math.max(1, conceptIndex) - 1;
-    let rawSceneBuf = await generateCfScene(buildScenePrompt(baseVariationIdx, false));
+    let rawSceneBuf = await generateCfScene(buildScenePrompt(style, false));
     let fullBleedBg: Buffer = await sharp(rawSceneBuf)
       .resize(1000, 1500, { fit: 'cover', position: 'centre', kernel: sharp.kernel.lanczos3 })
       .sharpen({ sigma: 0.65 })
@@ -693,8 +749,10 @@ Include clean, high-contrast editorial typography space featuring the headline "
     if (geminiAi && extractedScreen) {
       let restoreResult = await restoreSharpScreenOntoScene(geminiAi, fullBleedBg, extractedScreen);
       if (!restoreResult.restored) {
-        // Retry once with strict flatlay framing so all 4 tablet screen corners are cleanly available
-        rawSceneBuf = await generateCfScene(buildScenePrompt(baseVariationIdx + 2, true));
+        // Retry once with a clean overhead non-hand desk style so all 4 screen corners are unobstructed
+        const retryStyle =
+          CURATED_PIN_STYLES.find((s) => !s.hasHumanHands && s.id !== style.id) ?? style;
+        rawSceneBuf = await generateCfScene(buildScenePrompt(retryStyle, true));
         fullBleedBg = await sharp(rawSceneBuf)
           .resize(1000, 1500, { fit: 'cover', position: 'centre', kernel: sharp.kernel.lanczos3 })
           .sharpen({ sigma: 0.65 })
@@ -795,14 +853,14 @@ Include clean, high-contrast editorial typography space featuring the headline "
         return `/media/pins/${filename}`;
       }
 
-      // Landscape Variant B: Warm Editorial Cream canvas + full-width sharp uncropped photo
+      // Landscape Variant B: Style-matched pastel tinted studio canvas + full-width sharp uncropped photo
       const kickerPath = renderVectorText(fonts.bold, 'DIGITAL PDF DOWNLOAD', 500, 114, 19, accent, 'center', 3.5);
       const headlinePaths = headlineLines
-        .map((line, idx) => renderVectorText(fonts.display, line, 500, 182 + idx * 62, 50, '#22181C', 'center'))
+        .map((line, idx) => renderVectorText(fonts.display, line, 500, 182 + idx * 62, 50, style.textHex, 'center'))
         .join('\n');
       const descPaths = descLines
         .map((line, idx) =>
-          renderVectorText(fonts.body, line, 500, bottomContentY + idx * 38, 26, '#3D2E34', 'center')
+          renderVectorText(fonts.body, line, 500, bottomContentY + idx * 38, 26, style.mutedTextHex, 'center')
         )
         .join('\n');
       const bulletsStartY = bottomContentY + descLines.length * 38 + 42;
@@ -822,15 +880,15 @@ Include clean, high-contrast editorial typography space featuring the headline "
           <linearGradient id="creamStudioGrad" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stop-color="${bgTint}" />
             <stop offset="50%" stop-color="#FFFFFF" />
-            <stop offset="100%" stop-color="#F5ECE4" />
+            <stop offset="100%" stop-color="${style.surfaceHex}" />
           </linearGradient>
         </defs>
         <rect width="1000" height="1500" fill="url(#creamStudioGrad)" />
-        <line x1="420" y1="132" x2="580" y2="132" stroke="${accent}" stroke-width="2" opacity="0.5" />
+        <line x1="420" y1="132" x2="580" y2="132" stroke="${accent}" stroke-width="2" opacity="0.55" />
         ${kickerPath}
         ${headlinePaths}
-        <rect x="0" y="${heroTop - 2}" width="1000" height="2" fill="#E3D4CA" />
-        <rect x="0" y="${heroTop + heroH}" width="1000" height="2" fill="#E3D4CA" />
+        <rect x="0" y="${heroTop - 2}" width="1000" height="2" fill="${accent}" fill-opacity="0.22" />
+        <rect x="0" y="${heroTop + heroH}" width="1000" height="2" fill="${accent}" fill-opacity="0.22" />
         ${descPaths}
         ${bulletsSvg}
       </svg>`;
@@ -846,14 +904,14 @@ Include clean, high-contrast editorial typography space featuring the headline "
     const cropPositions: Array<'attention' | 'centre' | 'entropy'> = ['attention', 'centre', 'entropy'];
     const cropPosition = cropPositions[(Math.max(1, conceptIndex) - 1) % cropPositions.length];
 
-    const fullBleedPhoto = await sharp(productImgBuf)
-      .resize(1000, 1500, { fit: 'cover', position: cropPosition })
-      .sharpen({ sigma: 0.45 })
-      .png()
-      .toBuffer();
-
     if (!isBannerStyle) {
-      // Variant A: Full-bleed edge-to-edge photo + sleek bottom dark editorial scrim
+      // Portrait Variant A: Full-bleed edge-to-edge photo + style-matched colored editorial scrim
+      const fullBleedPhoto = await sharp(productImgBuf)
+        .resize(1000, 1500, { fit: 'cover', position: cropPosition })
+        .sharpen({ sigma: 0.45 })
+        .png()
+        .toBuffer();
+
       const overlaySvg = renderBottomEditorialScrimSvg(buildPhotoDescription());
 
       await sharp(fullBleedPhoto)
@@ -864,40 +922,59 @@ Include clean, high-contrast editorial typography space featuring the headline "
       return `/media/pins/${filename}`;
     }
 
-    // Variant B: Full-bleed edge-to-edge photo + floating warm-cream editorial bottom band
-    const headlineLines = wrapLinesForFont(fonts.display, concept.headlineOverlay, 48, 810, 2);
-    const subLines = wrapLinesForFont(fonts.body, buildPhotoDescription(), 24, 800, 3);
-    const startHeadlineY = headlineLines.length === 1 ? 1244 : 1204;
+    // Portrait / PDF Page Variant B: Style-matched colored editorial studio card framing the uncropped crisp page
+    const framedPageBuf = await sharp(productImgBuf)
+      .resize(780, 770, { fit: 'inside', withoutEnlargement: false })
+      .sharpen({ sigma: 0.55 })
+      .png()
+      .toBuffer();
+    const pageMeta = await sharp(framedPageBuf).metadata();
+    const pageW = pageMeta.width || 620;
+    const pageH = pageMeta.height || 770;
+    const pageLeft = Math.round((1000 - pageW) / 2);
+    const pageTop = Math.round(284 + (770 - pageH) / 2);
+    const bottomCopyTop = pageTop + pageH + 54;
 
-    const kickerPath = renderVectorText(
-      fonts.bold,
-      'DIGITAL PDF DOWNLOAD',
-      500,
-      1130,
-      19,
-      accent,
-      'center',
-      3.5
-    );
+    const headlineLines = wrapLinesForFont(fonts.display, concept.headlineOverlay, 48, 840, 2);
+    const descLines = wrapLinesForFont(fonts.body, buildPhotoDescription(), 24, 820, 3);
+    const bulletLine = sellingPoints[0] ? wrapLinesForFont(fonts.bold, `· ${sellingPoints[0]}`, 21, 780, 1)[0] || '' : '';
+
+    const kickerPath = renderVectorText(fonts.bold, 'INSTANT DIGITAL PDF', 500, 102, 19, accent, 'center', 3.5);
     const headlinePaths = headlineLines
-      .map((line, idx) => renderVectorText(fonts.display, line, 500, startHeadlineY + idx * 58, 48, '#22181C', 'center'))
+      .map((line, idx) => renderVectorText(fonts.display, line, 500, 166 + idx * 58, 48, style.textHex, 'center'))
       .join('\n');
-    const subStartY = startHeadlineY + headlineLines.length * 58 + 8;
-    const subPaths = subLines
-      .map((line, idx) => renderVectorText(fonts.body, line, 500, subStartY + idx * 32, 24, '#5E4B52', 'center'))
+    const descPaths = descLines
+      .map((line, idx) =>
+        renderVectorText(fonts.body, line, 500, bottomCopyTop + idx * 34, 24, style.mutedTextHex, 'center')
+      )
       .join('\n');
+    const bulletY = bottomCopyTop + descLines.length * 34 + 34;
+    const bulletSvg =
+      bulletLine && bulletY < 1455
+        ? renderVectorText(fonts.bold, bulletLine, 500, bulletY, 21, accent, 'center')
+        : '';
 
-    const overlaySvg = `
+    const framedStudioSvg = `
     <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
-      <rect x="44" y="1076" width="912" height="380" rx="22" fill="#FCF8F4" fill-opacity="0.97" stroke="#E8DCD4" stroke-width="2" />
-      <line x1="420" y1="1148" x2="580" y2="1148" stroke="${accent}" stroke-width="2.5" opacity="0.55" />
+      <defs>
+        <linearGradient id="styledStudioCanvas" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="${bgTint}" />
+          <stop offset="55%" stop-color="#FFFFFF" />
+          <stop offset="100%" stop-color="${style.surfaceHex}" />
+        </linearGradient>
+      </defs>
+      <rect width="1000" height="1500" fill="url(#styledStudioCanvas)" />
+      <line x1="420" y1="120" x2="580" y2="120" stroke="${accent}" stroke-width="2.5" opacity="0.55" />
       ${kickerPath}
       ${headlinePaths}
-      ${subPaths}
+      <rect x="${pageLeft + 10}" y="${pageTop + 14}" width="${pageW}" height="${pageH}" rx="12" fill="${style.scrimHex}" fill-opacity="0.14" />
+      <rect x="${pageLeft - 2}" y="${pageTop - 2}" width="${pageW + 4}" height="${pageH + 4}" rx="10" fill="#FFFFFF" stroke="${accent}" stroke-opacity="0.25" stroke-width="2" />
+      ${descPaths}
+      ${bulletSvg}
     </svg>`;
 
-    await sharp(fullBleedPhoto)
-      .composite([{ input: Buffer.from(overlaySvg), top: 0, left: 0 }])
+    await sharp(Buffer.from(framedStudioSvg))
+      .composite([{ input: framedPageBuf, top: pageTop, left: pageLeft }])
       .png({ quality: 92 })
       .toFile(outputPath);
 

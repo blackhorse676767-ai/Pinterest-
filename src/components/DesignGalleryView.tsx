@@ -131,9 +131,9 @@ export function DesignGalleryView({
         type: 'success',
         message: `Regenerated 1000×1500 image using ${
           mode === 'gemini_ai'
-            ? 'Studio Render'
+            ? 'Gemini AI'
             : mode === 'cloudflare_ai'
-            ? 'Lifestyle Scene'
+            ? 'Cloudflare AI'
             : 'Editorial Composite'
         }.`,
       });
@@ -226,7 +226,7 @@ export function DesignGalleryView({
         <div className="rounded-xl border border-[#EAE0D8] bg-white px-6 py-14 text-center">
           <p className="font-display text-lg font-semibold text-[#22181C]">No pins match this filter</p>
           <p className="mt-1 text-sm text-[#6B5860]">
-            Create new 1000×1500 Pinterest concepts in the Pin Studio to review and publish them here.
+            Generate new 1000×1500 Pinterest concepts in the AI Pin Generator to review and publish them here.
           </p>
         </div>
       ) : (
@@ -258,8 +258,11 @@ export function DesignGalleryView({
                       {pin.seoTitle}
                     </h3>
                     <div className="text-xs text-[#6B5860] truncate">
-                      {pin.productName} · {pin.conceptName}
+                      {pin.productName} · {pin.sourcePageLabel || pin.conceptName}
                     </div>
+                    {pin.styleName && (
+                      <div className="text-[11px] text-[#8C7A80] truncate">{pin.styleName}</div>
+                    )}
                     {pin.publishError && (
                       <p className="text-xs text-[#B91C1C] line-clamp-2">{pin.publishError}</p>
                     )}
@@ -347,7 +350,9 @@ export function DesignGalleryView({
               <div>
                 <h2 className="font-display text-xl font-semibold text-[#22181C]">Pin Preview & Editor</h2>
                 <p className="text-xs text-[#6B5860]">
-                  {selectedPin.productName} · Concept {selectedPin.conceptIndex}: {selectedPin.conceptName} · 1000×1500 PNG
+                  {selectedPin.productName} · Concept {selectedPin.conceptIndex}: {selectedPin.conceptName}
+                  {selectedPin.sourcePageLabel ? ` · ${selectedPin.sourcePageLabel}` : ''}
+                  {selectedPin.styleName ? ` · ${selectedPin.styleName}` : ''} · 1000×1500 PNG
                 </p>
               </div>
               <button
@@ -399,7 +404,7 @@ export function DesignGalleryView({
                     className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#DFD2C8] bg-[#F5F7FA] px-2.5 py-2 text-[11px] font-semibold text-[#22181C] hover:bg-[#EAEFF5] disabled:opacity-50"
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${regenerating ? 'animate-spin' : ''}`} />
-                    Lifestyle Scene
+                    Cloudflare AI
                   </button>
                   <button
                     type="button"
@@ -408,7 +413,7 @@ export function DesignGalleryView({
                     className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#DFD2C8] bg-[#FDF2F6] px-2.5 py-2 text-[11px] font-semibold text-[#9D174D] hover:bg-[#FCE4ED] disabled:opacity-50"
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${regenerating ? 'animate-spin' : ''}`} />
-                    Studio Render
+                    Gemini AI
                   </button>
                 </div>
               </div>

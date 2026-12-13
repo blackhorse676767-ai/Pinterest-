@@ -21,6 +21,7 @@ import {
   UPLOADS_DIR,
 } from './server/db.ts';
 import { generatePinImage1000x1500 } from './server/gemini.ts';
+import { pickRandomPagesForProduct, pickVariedStyles } from './server/pinStyles.ts';
 import { formatReadableAiError } from './server/geminiRetry.ts';
 import {
   createPinterestAuthUrl,
@@ -181,15 +182,18 @@ async function startServer() {
   });
 
   app.post('/api/products', requireOwnerAuth, (req, res) => {
-    const { name, etsyUrl, description, images, targetAudience, keywords, isActive } = req.body as {
-      name?: string;
-      etsyUrl?: string;
-      description?: string;
-      images?: string[];
-      targetAudience?: string;
-      keywords?: string[];
-      isActive?: boolean;
-    };
+    const { name, etsyUrl, description, images, pdfPages, pdfFileName, targetAudience, keywords, isActive } =
+      req.body as {
+        name?: string;
+        etsyUrl?: string;
+        description?: string;
+        images?: string[];
+        pdfPages?: string[];
+        pdfFileName?: string | null;
+        targetAudience?: string;
+        keywords?: string[];
+        isActive?: boolean;
+      };
 
     if (!name?.trim() || !etsyUrl?.trim() || !description?.trim()) {
       res.status(400).json({ error: 'Product name, destination URL, and description are required.' });
@@ -207,20 +211,29 @@ async function startServer() {
           .map((img) => (img.startsWith('/media/uploads/') ? img.split('?')[0] : img))
           .slice(0, 6)
       : [];
+    const cleanPdfPages = Array.isArray(pdfPages)
+      ? pdfPages
+          .filter((img) => typeof img === 'string' && (img.startsWith('/media/uploads/') || isValidHttpUrl(img)))
+          .map((img) => (img.startsWith('/media/uploads/') ? img.split('?')[0] : img))
+          .slice(0, 60)
+      : [];
+    const cleanPdfFileName = typeof pdfFileName === 'string' && pdfFileName.trim() ? pdfFileName.trim().slice(0, 140) : null;
     const cleanKeywords = Array.isArray(keywords)
       ? keywords.map((k) => String(k).trim()).filter(Boolean).slice(0, 20)
       : [];
 
     const info = db
       .prepare(
-        `INSERT INTO products (name, etsy_url, description, images_json, target_audience, keywords_json, is_active)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO products (name, etsy_url, description, images_json, pdf_pages_json, pdf_file_name, target_audience, keywords_json, is_active)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         name.trim(),
         etsyUrl.trim(),
         description.trim(),
         JSON.stringify(cleanImages),
+        JSON.stringify(cleanPdfPages),
+        cleanPdfFileName,
         (targetAudience || 'Digital planners & printable buyers').trim(),
         JSON.stringify(cleanKeywords),
         isActive === false ? 0 : 1
@@ -238,15 +251,18 @@ async function startServer() {
       return;
     }
 
-    const { name, etsyUrl, description, images, targetAudience, keywords, isActive } = req.body as {
-      name?: string;
-      etsyUrl?: string;
-      description?: string;
-      images?: string[];
-      targetAudience?: string;
-      keywords?: string[];
-      isActive?: boolean;
-    };
+    const { name, etsyUrl, description, images, pdfPages, pdfFileName, targetAudience, keywords, isActive } =
+      req.body as {
+        name?: string;
+        etsyUrl?: string;
+        description?: string;
+        images?: string[];
+        pdfPages?: string[];
+        pdfFileName?: string | null;
+        targetAudience?: string;
+        keywords?: string[];
+        isActive?: boolean;
+      };
 
     const nextUrl = etsyUrl !== undefined ? etsyUrl.trim() : existing.etsyUrl;
     if (!isValidHttpUrl(nextUrl)) {
@@ -261,6 +277,19 @@ async function startServer() {
             .map((img) => (img.startsWith('/media/uploads/') ? img.split('?')[0] : img))
             .slice(0, 6)
         : existing.images.map((img) => (img.startsWith('/media/uploads/') ? img.split('?')[0] : img));
+    const cleanPdfPages =
+      pdfPages !== undefined
+        ? pdfPages
+            .filter((img) => typeof img === 'string' && (img.startsWith('/media/uploads/') || isValidHttpUrl(img)))
+            .map((img) => (img.startsWith('/media/uploads/') ? img.split('?')[0] : img))
+            .slice(0, 60)
+        : existing.pdfPages.map((img) => (img.startsWith('/media/uploads/') ? img.split('?')[0] : img));
+    const cleanPdfFileName =
+      pdfFileName !== undefined
+        ? typeof pdfFileName === 'string' && pdfFileName.trim()
+          ? pdfFileName.trim().slice(0, 140)
+          : null
+        : existing.pdfFileName;
     const cleanKeywords =
       keywords !== undefined ? keywords.map((k) => String(k).trim()).filter(Boolean).slice(0, 20) : existing.keywords;
 
@@ -270,6 +299,8 @@ async function startServer() {
            etsy_url = ?,
            description = ?,
            images_json = ?,
+           pdf_pages_json = ?,
+           pdf_file_name = ?,
            target_audience = ?,
            keywords_json = ?,
            is_active = ?,
@@ -280,6 +311,8 @@ async function startServer() {
       nextUrl,
       (description ?? existing.description).trim(),
       JSON.stringify(cleanImages),
+      JSON.stringify(cleanPdfPages),
+      cleanPdfFileName,
       (targetAudience ?? existing.targetAudience).trim(),
       JSON.stringify(cleanKeywords),
       isActive === undefined ? (existing.isActive ? 1 : 0) : isActive ? 1 : 0,
@@ -303,11 +336,12 @@ async function startServer() {
   // AI Pin Generator
   app.post('/api/pins/generate', requireOwnerAuth, async (req, res) => {
     try {
-      const { productId, count, imageMode, useFairRotation } = req.body as {
+      const { productId, count, imageMode, useFairRotation, selectionMode } = req.body as {
         productId?: number;
         count?: 2 | 3;
         imageMode?: ImageSourceMode;
         useFairRotation?: boolean;
+        selectionMode?: 'fair_rotation' | 'specific' | 'random';
       };
 
       const resolvedMode: ImageSourceMode =
@@ -317,9 +351,21 @@ async function startServer() {
           ? 'cloudflare_ai'
           : 'gemini_ai';
 
-      const targetProductId = useFairRotation ? null : productId ?? null;
+      const resolvedSelectionMode: 'fair_rotation' | 'specific' | 'random' =
+        selectionMode === 'random'
+          ? 'random'
+          : selectionMode === 'specific'
+          ? 'specific'
+          : useFairRotation
+          ? 'fair_rotation'
+          : productId
+          ? 'specific'
+          : 'fair_rotation';
+
+      const targetProductId = resolvedSelectionMode === 'specific' ? productId ?? null : null;
       const result = await runPinGenerationForProduct({
         productId: targetProductId,
+        selectionMode: resolvedSelectionMode,
         count: count === 3 ? 3 : 2,
         imageMode: resolvedMode,
         autoPublishIfEnabled: false,
@@ -428,6 +474,8 @@ async function startServer() {
           ? 'cloudflare_ai'
           : 'gemini_ai';
 
+      const freshStyle = pickVariedStyles(1)[0];
+      const randomPagePick = pickRandomPagesForProduct(product, 1, [pin.sourcePageLabel])[0];
       const newImagePath = await generatePinImage1000x1500({
         product,
         concept: {
@@ -440,15 +488,23 @@ async function startServer() {
           seoDescription: pin.seoDescription,
           keywords: pin.keywords,
           hashtags: pin.hashtags,
-          accentHex: '#C84B78',
-          bgTintHex: '#FAF3EE',
+          accentHex: freshStyle.accentHex,
+          bgTintHex: freshStyle.bgTintHex,
         },
         sellingPoints: pin.sellingPoints,
         mode,
         conceptIndex: pin.conceptIndex,
+        sourceImageUrl: randomPagePick?.sourceUrl ?? null,
+        visualStyle: freshStyle,
       });
 
-      db.prepare(`UPDATE pins SET image_path = ?, image_mode = ? WHERE id = ?`).run(newImagePath, mode, id);
+      db.prepare(`UPDATE pins SET image_path = ?, image_mode = ?, source_page_label = ?, style_name = ? WHERE id = ?`).run(
+        newImagePath,
+        mode,
+        randomPagePick?.pageLabel ?? pin.sourcePageLabel,
+        freshStyle.name,
+        id
+      );
       res.json({ pin: getPinById(id) });
     } catch (err) {
       res.status(500).json({ error: formatReadableAiError(err, 'Image regeneration failed.') });

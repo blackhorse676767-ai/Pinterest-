@@ -4,6 +4,8 @@ export interface EtsyProduct {
   etsyUrl: string;
   description: string;
   images: string[];
+  pdfPages: string[];
+  pdfFileName: string | null;
   targetAudience: string;
   keywords: string[];
   isActive: boolean;
@@ -33,6 +35,8 @@ export interface GeneratedPin {
   hashtags: string[];
   imagePath: string;
   imageMode: ImageSourceMode;
+  sourcePageLabel: string | null;
+  styleName: string | null;
   status: PinStatus;
   boardId: string | null;
   boardName: string | null;

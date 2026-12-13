@@ -125,7 +125,7 @@ export function AutomationSettingsView({
             <div>
               <div className="text-sm font-semibold text-[#22181C]">Server-Side Daily Scheduler</div>
               <p className="text-xs text-[#6B5860]">
-                Selects the next fair-rotation product once per day at your scheduled UTC time.
+                Selects the next product daily, picks fresh random pages from uploaded PDFs, and renders varied realistic styles, colors, and occasional human-hand mockups.
               </p>
             </div>
             <button
@@ -196,7 +196,7 @@ export function AutomationSettingsView({
                 }`}
               >
                 <div className="font-semibold text-[#22181C]">Editorial 1000×1500</div>
-                <div className="mt-0.5 text-[#6B5860]">Your product image + studio copy</div>
+                <div className="mt-0.5 text-[#6B5860]">Your product image + AI copy</div>
               </button>
               <button
                 type="button"
@@ -207,8 +207,8 @@ export function AutomationSettingsView({
                     : 'border-[#EAE0D8] bg-[#FCF9F6]'
                 }`}
               >
-                <div className="font-semibold text-[#22181C]">Lifestyle Scene</div>
-                <div className="mt-0.5 text-[#6B5860]">Studio desk scene + your product</div>
+                <div className="font-semibold text-[#22181C]">Cloudflare AI</div>
+                <div className="mt-0.5 text-[#6B5860]">Free AI scene + your product</div>
               </button>
               <button
                 type="button"
@@ -219,8 +219,8 @@ export function AutomationSettingsView({
                     : 'border-[#EAE0D8] bg-[#FCF9F6]'
                 }`}
               >
-                <div className="font-semibold text-[#22181C]">Studio Render</div>
-                <div className="mt-0.5 text-[#6B5860]">Custom 1000×1500 studio artwork</div>
+                <div className="font-semibold text-[#22181C]">Gemini AI</div>
+                <div className="mt-0.5 text-[#6B5860]">Requires billed Gemini image key</div>
               </button>
             </div>
           </div>
