@@ -125,6 +125,8 @@ export const api = {
     useFairRotation: boolean;
     selectionMode?: 'fair_rotation' | 'specific' | 'random';
     referenceImageUrl?: string | null;
+    cloudflareModel?: string;
+    pollinationsModel?: string;
   }) =>
     apiRequest<{
       product: EtsyProduct;
@@ -154,10 +156,14 @@ export const api = {
     }>
   ) => apiRequest<{ pin: GeneratedPin }>(`/api/pins/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
 
-  regeneratePinImage: (id: number, imageMode: ImageSourceMode) =>
+  regeneratePinImage: (
+    id: number,
+    imageMode: ImageSourceMode,
+    options?: { cloudflareModel?: string; pollinationsModel?: string }
+  ) =>
     apiRequest<{ pin: GeneratedPin }>(`/api/pins/${id}/regenerate-image`, {
       method: 'POST',
-      body: JSON.stringify({ imageMode }),
+      body: JSON.stringify({ imageMode, ...options }),
     }),
 
   publishPin: (id: number, boardId?: string | null, boardName?: string | null) =>

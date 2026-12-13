@@ -191,6 +191,18 @@ try {
   // Column already exists
 }
 
+try {
+  db.exec(`ALTER TABLE automation_settings ADD COLUMN cloudflare_model TEXT NOT NULL DEFAULT ''`);
+} catch {
+  // Column already exists
+}
+
+try {
+  db.exec(`ALTER TABLE automation_settings ADD COLUMN pollinations_model TEXT NOT NULL DEFAULT ''`);
+} catch {
+  // Column already exists
+}
+
 // Ensure singleton rows exist
 db.prepare(`
   INSERT OR IGNORE INTO automation_settings (id, enabled, pins_per_day, run_time_utc, timezone_label, publishing_mode, auto_publish_confirmed, preferred_image_mode)
@@ -429,6 +441,8 @@ export function getAutomationSettings(): AutomationSettings {
   const preferredImageMode: ImageSourceMode =
     rawPreferred === 'cloudflare_ai'
       ? 'cloudflare_ai'
+      : rawPreferred === 'pollinations_ai'
+      ? 'pollinations_ai'
       : rawPreferred === 'gemini_ai'
       ? 'gemini_ai'
       : 'editorial_composite';
@@ -458,6 +472,9 @@ export function getAutomationSettings(): AutomationSettings {
     cloudflareConfigured: Boolean(
       process.env.CLOUDFLARE_ACCOUNT_ID?.trim() && process.env.CLOUDFLARE_API_TOKEN?.trim()
     ),
+    pollinationsConfigured: Boolean(process.env.POLLINATIONS_API_KEY?.trim()),
+    cloudflareModel: row.cloudflare_model ? String(row.cloudflare_model) : '',
+    pollinationsModel: row.pollinations_model ? String(row.pollinations_model) : '',
   };
 }
 
@@ -470,6 +487,8 @@ export function updateAutomationSettings(patch: Partial<{
   autoPublishConfirmed: boolean;
   preferredImageMode: ImageSourceMode;
   boardSelectionMode: BoardSelectionMode;
+  cloudflareModel: string;
+  pollinationsModel: string;
 }>): AutomationSettings {
   const current = getAutomationSettings();
   const nextEnabled = patch.enabled !== undefined ? patch.enabled : current.enabled;
@@ -490,6 +509,8 @@ export function updateAutomationSettings(patch: Partial<{
       ? 'editorial_composite'
       : patch.preferredImageMode === 'cloudflare_ai'
       ? 'cloudflare_ai'
+      : patch.preferredImageMode === 'pollinations_ai'
+      ? 'pollinations_ai'
       : patch.preferredImageMode === 'gemini_ai'
       ? 'gemini_ai'
       : current.preferredImageMode;
@@ -501,6 +522,14 @@ export function updateAutomationSettings(patch: Partial<{
       : patch.boardSelectionMode === 'smart'
       ? 'smart'
       : current.boardSelectionMode;
+  const nextCloudflareModel =
+    typeof patch.cloudflareModel === 'string'
+      ? patch.cloudflareModel.trim().slice(0, 120)
+      : current.cloudflareModel ?? '';
+  const nextPollinationsModel =
+    typeof patch.pollinationsModel === 'string'
+      ? patch.pollinationsModel.trim().slice(0, 120)
+      : current.pollinationsModel ?? '';
 
   const nextScheduledAt = computeNextScheduledAt(nextRunTime, current.lastRunDate, nextEnabled);
 
@@ -514,6 +543,8 @@ export function updateAutomationSettings(patch: Partial<{
          auto_publish_confirmed = ?,
          preferred_image_mode = ?,
          board_selection_mode = ?,
+         cloudflare_model = ?,
+         pollinations_model = ?,
          next_scheduled_at = ?
      WHERE id = 1`
   ).run(
@@ -525,6 +556,8 @@ export function updateAutomationSettings(patch: Partial<{
     nextConfirmed ? 1 : 0,
     nextImageMode,
     nextBoardMode,
+    nextCloudflareModel,
+    nextPollinationsModel,
     nextScheduledAt
   );
 

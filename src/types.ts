@@ -18,7 +18,7 @@ export interface EtsyProduct {
 }
 
 export type PinStatus = 'pending_approval' | 'approved' | 'published' | 'rejected' | 'failed';
-export type ImageSourceMode = 'gemini_ai' | 'cloudflare_ai' | 'editorial_composite';
+export type ImageSourceMode = 'gemini_ai' | 'cloudflare_ai' | 'pollinations_ai' | 'editorial_composite';
 
 export interface GeneratedPin {
   id: number;
@@ -100,6 +100,9 @@ export interface AutomationSettings {
   nextScheduledAt: string | null;
   cronKey?: string;
   cloudflareConfigured?: boolean;
+  pollinationsConfigured?: boolean;
+  cloudflareModel?: string;
+  pollinationsModel?: string;
 }
 
 export interface HistoryEntry {

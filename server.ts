@@ -362,13 +362,15 @@ async function startServer() {
   // AI Pin Generator
   app.post('/api/pins/generate', requireOwnerAuth, async (req, res) => {
     try {
-      const { productId, count, imageMode, useFairRotation, selectionMode, referenceImageUrl } = req.body as {
+      const { productId, count, imageMode, useFairRotation, selectionMode, referenceImageUrl, cloudflareModel, pollinationsModel } = req.body as {
         productId?: number;
         count?: 2 | 3;
         imageMode?: ImageSourceMode;
         useFairRotation?: boolean;
         selectionMode?: 'fair_rotation' | 'specific' | 'random';
         referenceImageUrl?: string | null;
+        cloudflareModel?: string;
+        pollinationsModel?: string;
       };
 
       const resolvedMode: ImageSourceMode =
@@ -376,6 +378,8 @@ async function startServer() {
           ? 'editorial_composite'
           : imageMode === 'cloudflare_ai'
           ? 'cloudflare_ai'
+          : imageMode === 'pollinations_ai'
+          ? 'pollinations_ai'
           : 'gemini_ai';
 
       const resolvedSelectionMode: 'fair_rotation' | 'specific' | 'random' =
@@ -404,6 +408,8 @@ async function startServer() {
         count: count === 3 ? 3 : 2,
         imageMode: resolvedMode,
         referenceImageUrl: cleanReferenceUrl,
+        cloudflareModel: typeof cloudflareModel === 'string' ? cloudflareModel.trim().slice(0, 120) : undefined,
+        pollinationsModel: typeof pollinationsModel === 'string' ? pollinationsModel.trim().slice(0, 120) : undefined,
         autoPublishIfEnabled: false,
         triggerSource: 'manual',
       });
@@ -502,14 +508,21 @@ async function startServer() {
         return;
       }
 
-      const { imageMode } = req.body as { imageMode?: ImageSourceMode };
+      const { imageMode, cloudflareModel, pollinationsModel } = req.body as {
+        imageMode?: ImageSourceMode;
+        cloudflareModel?: string;
+        pollinationsModel?: string;
+      };
       const mode: ImageSourceMode =
         imageMode === 'editorial_composite'
           ? 'editorial_composite'
           : imageMode === 'cloudflare_ai'
           ? 'cloudflare_ai'
+          : imageMode === 'pollinations_ai'
+          ? 'pollinations_ai'
           : 'gemini_ai';
 
+      const settings = getAutomationSettings();
       const freshStyle = pickVariedStyles(1)[0];
       const randomPagePick = pickRandomPagesForProduct(product, 1, [pin.sourcePageLabel])[0];
       const newImagePath = await generatePinImage1000x1500({
@@ -532,6 +545,8 @@ async function startServer() {
         conceptIndex: pin.conceptIndex,
         sourceImageUrl: randomPagePick?.sourceUrl ?? null,
         visualStyle: freshStyle,
+        cloudflareModel: typeof cloudflareModel === 'string' ? cloudflareModel.trim().slice(0, 120) : settings.cloudflareModel,
+        pollinationsModel: typeof pollinationsModel === 'string' ? pollinationsModel.trim().slice(0, 120) : settings.pollinationsModel,
       });
 
       db.prepare(`UPDATE pins SET image_path = ?, image_mode = ?, source_page_label = ?, style_name = ? WHERE id = ?`).run(
@@ -709,6 +724,8 @@ async function startServer() {
       autoPublishConfirmed: boolean;
       preferredImageMode: ImageSourceMode;
       boardSelectionMode: BoardSelectionMode;
+      cloudflareModel: string;
+      pollinationsModel: string;
     }>;
 
     if (body.publishingMode === 'auto' && !body.autoPublishConfirmed && !getAutomationSettings().autoPublishConfirmed) {

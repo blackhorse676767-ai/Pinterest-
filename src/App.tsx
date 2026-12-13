@@ -578,7 +578,10 @@ export default function App() {
               rotationQueue={rotationQueue}
               preselectedProductId={preselectedProductId}
               cloudflareConfigured={Boolean(automation?.cloudflareConfigured)}
+              pollinationsConfigured={Boolean(automation?.pollinationsConfigured)}
               preferredImageMode={automation?.preferredImageMode}
+              preferredCloudflareModel={automation?.cloudflareModel ?? ''}
+              preferredPollinationsModel={automation?.pollinationsModel ?? ''}
               onClearPreselect={() => setPreselectedProductId(null)}
               onGenerated={() => refreshAll(false)}
               onOpenGallery={() => handleNavigate('gallery')}
@@ -593,6 +596,8 @@ export default function App() {
               pinterestConnected={Boolean(pinterest?.connected)}
               defaultBoardId={pinterest?.selectedBoardId ?? null}
               defaultBoardName={pinterest?.selectedBoardName ?? null}
+              defaultCloudflareModel={automation?.cloudflareModel ?? ''}
+              defaultPollinationsModel={automation?.pollinationsModel ?? ''}
               onRefresh={() => refreshAll(false)}
               onGoToPinterest={() => handleNavigate('pinterest')}
             />

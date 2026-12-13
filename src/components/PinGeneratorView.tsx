@@ -1,6 +1,7 @@
 import { useState, useEffect, type ChangeEvent } from 'react';
 import { AlertCircle, CheckCircle2, Dices, ExternalLink, ImagePlus, Layers, RefreshCw, Sparkles, X } from 'lucide-react';
 import { api } from '../api';
+import { CLOUDFLARE_MODEL_OPTIONS, POLLINATIONS_MODEL_OPTIONS } from '../modelCatalog';
 import type { EtsyProduct, GeneratedPin, ImageSourceMode } from '../types';
 
 interface PinGeneratorViewProps {
@@ -8,22 +9,36 @@ interface PinGeneratorViewProps {
   rotationQueue: EtsyProduct[];
   preselectedProductId: number | null;
   cloudflareConfigured?: boolean;
+  pollinationsConfigured?: boolean;
   preferredImageMode?: ImageSourceMode;
+  preferredCloudflareModel?: string;
+  preferredPollinationsModel?: string;
   onClearPreselect: () => void;
   onGenerated: () => Promise<void>;
   onOpenGallery: () => void;
 }
 
 const IMAGE_MODE_STORAGE_KEY = 'bloomcraft_pin_image_mode';
+const CF_MODEL_STORAGE_KEY = 'bloomcraft_cf_image_model';
+const POLLINATIONS_MODEL_STORAGE_KEY = 'bloomcraft_pollinations_image_model';
+
+function readStoredString(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
 
 function readStoredImageMode(): ImageSourceMode | null {
-  try {
-    const val = window.localStorage.getItem(IMAGE_MODE_STORAGE_KEY);
-    if (val === 'cloudflare_ai' || val === 'editorial_composite' || val === 'gemini_ai') {
-      return val;
-    }
-  } catch {
-    // Ignore storage access errors
+  const val = readStoredString(IMAGE_MODE_STORAGE_KEY);
+  if (
+    val === 'cloudflare_ai' ||
+    val === 'pollinations_ai' ||
+    val === 'editorial_composite' ||
+    val === 'gemini_ai'
+  ) {
+    return val;
   }
   return null;
 }
@@ -33,7 +48,10 @@ export function PinGeneratorView({
   rotationQueue,
   preselectedProductId,
   cloudflareConfigured,
+  pollinationsConfigured,
   preferredImageMode,
+  preferredCloudflareModel = '',
+  preferredPollinationsModel = '',
   onClearPreselect,
   onGenerated,
   onOpenGallery,
@@ -48,9 +66,16 @@ export function PinGeneratorView({
   const [imageMode, setImageMode] = useState<ImageSourceMode>(() => {
     const stored = readStoredImageMode();
     if (stored) return stored;
+    if (pollinationsConfigured) return 'pollinations_ai';
     if (cloudflareConfigured) return 'cloudflare_ai';
     return preferredImageMode ?? 'editorial_composite';
   });
+  const [cloudflareModel, setCloudflareModel] = useState<string>(
+    () => readStoredString(CF_MODEL_STORAGE_KEY) ?? preferredCloudflareModel
+  );
+  const [pollinationsModel, setPollinationsModel] = useState<string>(
+    () => readStoredString(POLLINATIONS_MODEL_STORAGE_KEY) ?? preferredPollinationsModel
+  );
 
   const handleSelectImageMode = (mode: ImageSourceMode) => {
     setImageMode(mode);
@@ -61,11 +86,45 @@ export function PinGeneratorView({
     }
   };
 
-  useEffect(() => {
-    if (cloudflareConfigured && !readStoredImageMode()) {
-      setImageMode('cloudflare_ai');
+  const handleSelectCloudflareModel = (model: string) => {
+    setCloudflareModel(model);
+    try {
+      window.localStorage.setItem(CF_MODEL_STORAGE_KEY, model);
+    } catch {
+      // Ignore storage access errors
     }
-  }, [cloudflareConfigured]);
+  };
+
+  const handleSelectPollinationsModel = (model: string) => {
+    setPollinationsModel(model);
+    try {
+      window.localStorage.setItem(POLLINATIONS_MODEL_STORAGE_KEY, model);
+    } catch {
+      // Ignore storage access errors
+    }
+  };
+
+  useEffect(() => {
+    if (!readStoredImageMode()) {
+      if (pollinationsConfigured) {
+        setImageMode('pollinations_ai');
+      } else if (cloudflareConfigured) {
+        setImageMode('cloudflare_ai');
+      }
+    }
+  }, [cloudflareConfigured, pollinationsConfigured]);
+
+  useEffect(() => {
+    if (readStoredString(CF_MODEL_STORAGE_KEY) === null && preferredCloudflareModel) {
+      setCloudflareModel(preferredCloudflareModel);
+    }
+  }, [preferredCloudflareModel]);
+
+  useEffect(() => {
+    if (readStoredString(POLLINATIONS_MODEL_STORAGE_KEY) === null && preferredPollinationsModel) {
+      setPollinationsModel(preferredPollinationsModel);
+    }
+  }, [preferredPollinationsModel]);
   const [generating, setGenerating] = useState(false);
   const [uploadingRef, setUploadingRef] = useState(false);
   const [referenceImageUrl, setReferenceImageUrl] = useState<string | null>(null);
@@ -131,6 +190,8 @@ export function PinGeneratorView({
         useFairRotation: selectionMode === 'fair_rotation',
         selectionMode,
         referenceImageUrl,
+        cloudflareModel: imageMode === 'cloudflare_ai' ? cloudflareModel : undefined,
+        pollinationsModel: imageMode === 'pollinations_ai' ? pollinationsModel : undefined,
       });
       setResult(data);
       onClearPreselect();
@@ -278,7 +339,7 @@ export function PinGeneratorView({
 
                 <div>
                   <label className="block text-xs font-semibold text-[#22181C]">1000×1500 Image Engine</label>
-                  <div className="mt-2 grid grid-cols-3 gap-1.5 rounded-lg bg-[#F5EDE6] p-1">
+                  <div className="mt-2 grid grid-cols-2 gap-1.5 rounded-lg bg-[#F5EDE6] p-1 sm:grid-cols-4">
                     <button
                       type="button"
                       onClick={() => handleSelectImageMode('editorial_composite')}
@@ -289,6 +350,17 @@ export function PinGeneratorView({
                       }`}
                     >
                       Editorial
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectImageMode('pollinations_ai')}
+                      className={`rounded-md px-2 py-1.5 text-[11px] font-semibold transition-colors ${
+                        imageMode === 'pollinations_ai'
+                          ? 'bg-white text-[#22181C] shadow-xs'
+                          : 'text-[#6B5860] hover:text-[#22181C]'
+                      }`}
+                    >
+                      Pollinations AI
                     </button>
                     <button
                       type="button"
@@ -316,9 +388,51 @@ export function PinGeneratorView({
                 </div>
               </div>
 
+              {imageMode === 'cloudflare_ai' && (
+                <div className="rounded-xl border border-[#EAE0D8] bg-[#FCF9F6] p-3.5 space-y-1.5">
+                  <label className="block text-xs font-semibold text-[#22181C]">Cloudflare AI Model</label>
+                  <select
+                    value={cloudflareModel}
+                    onChange={(e) => handleSelectCloudflareModel(e.target.value)}
+                    className="w-full rounded-lg border border-[#DFD2C8] bg-white px-3 py-2 text-xs text-[#22181C] focus:border-[#C83E6B] focus:outline-none"
+                  >
+                    {CLOUDFLARE_MODEL_OPTIONS.map((opt) => (
+                      <option key={opt.id || 'auto'} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[11px] text-[#6B5860]">
+                    Free tier (10,000 Neurons/day): pick FLUX.1 Schnell, Leonardo Phoenix 1.0, or Lucid Origin. Workers Paid plan unlocks FLUX.2 native reference input.
+                  </p>
+                </div>
+              )}
+
+              {imageMode === 'pollinations_ai' && (
+                <div className="rounded-xl border border-[#EAE0D8] bg-[#FCF9F6] p-3.5 space-y-1.5">
+                  <label className="block text-xs font-semibold text-[#22181C]">Pollinations AI Model</label>
+                  <select
+                    value={pollinationsModel}
+                    onChange={(e) => handleSelectPollinationsModel(e.target.value)}
+                    className="w-full rounded-lg border border-[#DFD2C8] bg-white px-3 py-2 text-xs text-[#22181C] focus:border-[#C83E6B] focus:outline-none"
+                  >
+                    {POLLINATIONS_MODEL_OPTIONS.map((opt) => (
+                      <option key={opt.id || 'auto'} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[11px] text-[#6B5860]">
+                    All listed models work on free Pollinations accounts (enter.pollinations.ai). Klein, Kontext, MAI Image 2.7 Flash, and FLUX.2 Flex also accept reference images directly.
+                  </p>
+                </div>
+              )}
+
               <p className="text-xs leading-relaxed text-[#6B5860]">
                 {imageMode === 'gemini_ai'
                   ? 'Gemini AI generates a brand-new custom 1000×1500 studio image from your product listing.'
+                  : imageMode === 'pollinations_ai'
+                  ? 'Pollinations AI creates brand-new 1000×1500 studio desk scenes (using reference-image input on public URLs plus Vision-guided screen restoration and editorial typography).'
                   : imageMode === 'cloudflare_ai'
                   ? 'Free Cloudflare AI creates brand-new 1000×1500 studio desk scenes (different angles, lighting, and props) while restoring your exact crisp planner screen and adding headline and description typography.'
                   : 'Editorial 1000×1500 renders a full-bleed studio PNG using your uploaded product image, key selling points, and crisp typography.'}
@@ -403,13 +517,22 @@ export function PinGeneratorView({
                   <p>
                     <strong>Note:</strong> "{activeProduct.name}" has no uploaded photo or PDF pages yet, so Editorial mode creates a styled card.
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => handleSelectImageMode('cloudflare_ai')}
-                    className="font-semibold text-[#C83E6B] underline"
-                  >
-                    Switch to Cloudflare AI for free AI mockups
-                  </button>
+                  <div className="flex flex-wrap gap-3">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectImageMode('pollinations_ai')}
+                      className="font-semibold text-[#C83E6B] underline"
+                    >
+                      Switch to Pollinations AI
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectImageMode('cloudflare_ai')}
+                      className="font-semibold text-[#C83E6B] underline"
+                    >
+                      Switch to Cloudflare AI
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -486,18 +609,54 @@ export function PinGeneratorView({
               <p className="font-semibold">Generation Error</p>
               <p className="break-words">{error}</p>
               {imageMode === 'gemini_ai' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleSelectImageMode('cloudflare_ai');
-                    setError(null);
-                  }}
-                  className="mt-1 inline-block font-semibold underline"
-                >
-                  Switch to Cloudflare AI mode
-                </button>
+                <div className="mt-1 flex flex-wrap gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleSelectImageMode('pollinations_ai');
+                      setError(null);
+                    }}
+                    className="font-semibold underline"
+                  >
+                    Switch to Pollinations AI
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleSelectImageMode('cloudflare_ai');
+                      setError(null);
+                    }}
+                    className="font-semibold underline"
+                  >
+                    Switch to Cloudflare AI
+                  </button>
+                </div>
               )}
-              {imageMode === 'cloudflare_ai' && error.toLowerCase().includes('neuron') && (
+              {imageMode === 'cloudflare_ai' && (
+                <div className="mt-1 flex flex-wrap gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleSelectImageMode('pollinations_ai');
+                      setError(null);
+                    }}
+                    className="font-semibold underline"
+                  >
+                    Switch to Pollinations AI
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleSelectImageMode('editorial_composite');
+                      setError(null);
+                    }}
+                    className="font-semibold underline"
+                  >
+                    Switch to Editorial mode (unlimited free)
+                  </button>
+                </div>
+              )}
+              {imageMode === 'pollinations_ai' && (
                 <button
                   type="button"
                   onClick={() => {
@@ -557,6 +716,8 @@ export function PinGeneratorView({
                       {pin.styleName ? ` · ${pin.styleName}` : ''} ·{' '}
                       {pin.imageMode === 'cloudflare_ai'
                         ? 'Cloudflare AI'
+                        : pin.imageMode === 'pollinations_ai'
+                        ? 'Pollinations AI'
                         : pin.imageMode === 'gemini_ai'
                         ? 'Gemini AI'
                         : 'Editorial'}

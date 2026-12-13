@@ -38,12 +38,16 @@ export async function runPinGenerationForProduct(options: {
   count?: 2 | 3;
   imageMode?: ImageSourceMode;
   referenceImageUrl?: string | null;
+  cloudflareModel?: string;
+  pollinationsModel?: string;
   autoPublishIfEnabled?: boolean;
   triggerSource: 'manual' | 'scheduler';
 }): Promise<GenerationBatchResult> {
   const settings = getAutomationSettings();
   const count = options.count ?? settings.pinsPerDay;
   const imageMode = options.imageMode ?? settings.preferredImageMode;
+  const resolvedCloudflareModel = options.cloudflareModel ?? settings.cloudflareModel ?? '';
+  const resolvedPollinationsModel = options.pollinationsModel ?? settings.pollinationsModel ?? '';
 
   const product =
     options.selectionMode === 'random'
@@ -115,6 +119,8 @@ export async function runPinGenerationForProduct(options: {
       conceptIndex: i + 1,
       sourceImageUrl: plan?.sourceUrl ?? null,
       visualStyle: plan?.style ?? null,
+      cloudflareModel: resolvedCloudflareModel,
+      pollinationsModel: resolvedPollinationsModel,
     });
 
     const insertResult = db
@@ -160,6 +166,8 @@ export async function runPinGenerationForProduct(options: {
           ? 'Gemini AI'
           : imageMode === 'cloudflare_ai'
           ? 'Cloudflare AI + Product'
+          : imageMode === 'pollinations_ai'
+          ? 'Pollinations AI + Product'
           : 'Editorial Composite';
       const metaParts = [modeLabel, plan?.pageLabel, plan?.style.name, resolvedBoard.boardName ? `Board: ${resolvedBoard.boardName}` : null]
         .filter(Boolean)
@@ -242,6 +250,8 @@ export async function runDailyAutomationCycle(triggerSource: 'manual' | 'schedul
       productId: null, // Strictly fair rotation
       count: settings.pinsPerDay,
       imageMode: settings.preferredImageMode,
+      cloudflareModel: settings.cloudflareModel,
+      pollinationsModel: settings.pollinationsModel,
       autoPublishIfEnabled: true,
       triggerSource,
     });

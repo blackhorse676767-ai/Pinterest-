@@ -9,6 +9,8 @@ import { PINS_DIR, UPLOADS_DIR } from './db.ts';
 import { extractSharpScreenContent, restoreSharpScreenOntoScene, type ExtractedScreen } from './screenRestore.ts';
 import { formatReadableAiError, generateGeminiWithFallback } from './geminiRetry.ts';
 import { CURATED_PIN_STYLES, getStyleByNameOrId, type PinVisualStyle } from './pinStyles.ts';
+import { signMediaUrl } from './auth.ts';
+import { getAppBaseUrl } from './pinterest.ts';
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -412,8 +414,20 @@ export async function generatePinImage1000x1500(params: {
   conceptIndex?: number;
   sourceImageUrl?: string | null;
   visualStyle?: PinVisualStyle | null;
+  cloudflareModel?: string | null;
+  pollinationsModel?: string | null;
 }): Promise<string> {
-  const { product, concept, sellingPoints, mode, conceptIndex = 1, sourceImageUrl, visualStyle } = params;
+  const {
+    product,
+    concept,
+    sellingPoints,
+    mode,
+    conceptIndex = 1,
+    sourceImageUrl,
+    visualStyle,
+    cloudflareModel,
+    pollinationsModel,
+  } = params;
   const style = visualStyle ?? getStyleByNameOrId(concept.conceptName);
   const filename = `pin_${product.id}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.png`;
   const outputPath = path.resolve(PINS_DIR, filename);
@@ -422,6 +436,12 @@ export async function generatePinImage1000x1500(params: {
     throw new Error('Invalid pin output path.');
   }
 
+  const productPool = product.pdfPages.length > 0 ? product.pdfPages : product.images;
+  const fallbackSourceUrl =
+    productPool.length > 0
+      ? productPool[Math.max(0, conceptIndex - 1) % productPool.length] || productPool[0]
+      : null;
+  const effectiveSourceUrl = sourceImageUrl || fallbackSourceUrl;
   const resolvedSourceBuf =
     (sourceImageUrl ? await resolveImageUrlToBuffer(sourceImageUrl) : null) ??
     (await resolveProductPreviewBuffer(product, Math.max(0, conceptIndex - 1)));
@@ -561,21 +581,7 @@ Include clean, high-contrast editorial typography space featuring the headline "
     </svg>`;
   };
 
-  if (mode === 'cloudflare_ai') {
-    const cfAccountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim().replace(/^["']|["']$/g, '').trim();
-    const cfToken = process.env.CLOUDFLARE_API_TOKEN?.trim()
-      .replace(/^["']|["']$/g, '')
-      .replace(/^Bearer\s+/i, '')
-      .trim();
-    const envModel = process.env.CLOUDFLARE_IMAGE_MODEL?.trim().replace(/^["']|["']$/g, '') || '';
-    const cfModel = envModel || '@cf/black-forest-labs/flux-2-klein-4b';
-
-    if (!cfAccountId || !cfToken) {
-      throw new Error(
-        'CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN must be set in Railway Variables (or AI Studio Secrets) to use Free Cloudflare AI.'
-      );
-    }
-
+  if (mode === 'cloudflare_ai' || mode === 'pollinations_ai') {
     const geminiAi =
       process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
         ? getGeminiClient()
@@ -620,7 +626,8 @@ Include clean, high-contrast editorial typography space featuring the headline "
     const buildScenePrompt = (
       targetStyle: PinVisualStyle,
       extraStrictFraming = false,
-      withReferenceImage = true
+      withReferenceImage = true,
+      refTokenName = 'input_image_0'
     ): string => {
       const sceneVariation = targetStyle.buildSceneDescription(tabletOrientationHint);
       const cleanTableBottom =
@@ -637,176 +644,377 @@ Include clean, high-contrast editorial typography space featuring the headline "
       const strictNote = extraStrictFraming
         ? 'CRITICAL FRAMING: Keep the entire tablet and all four corners of the screen cleanly inside the upper-middle frame with at least 10% margin from the top and sides, and keep hands/props strictly off the screen face.'
         : 'Keep the entire tablet inside the upper-middle frame with ~10% margin from the top edge and all four screen corners visible, with zero fingers, leaves, mugs, or styluses covering the screen face.';
-      return `Create a photorealistic vertical 2:3 editorial lifestyle photograph for "${product.name}" featuring a ${tabletOrientationHint} matching the page style and layout of input_image_0. Scene: ${sceneVariation} Color palette: ${targetStyle.paletteName}. Mood: ${cleanSceneMood}. ${strictNote} ${cleanTableBottom} Shot on 50mm f/1.8 DSLR, natural daylight soft shadows, crisp lifelike textures, full-bleed edge-to-edge frame.`.slice(
+      return `Create a photorealistic vertical 2:3 editorial lifestyle photograph for "${product.name}" featuring a ${tabletOrientationHint} matching the page style and layout of ${refTokenName}. Scene: ${sceneVariation} Color palette: ${targetStyle.paletteName}. Mood: ${cleanSceneMood}. ${strictNote} ${cleanTableBottom} Shot on 50mm f/1.8 DSLR, natural daylight soft shadows, crisp lifelike textures, full-bleed edge-to-edge frame.`.slice(
         0,
         1900
       );
     };
 
-    const parseCloudflareResponse = async (cfRes: Response): Promise<Buffer> => {
-      const contentType = cfRes.headers.get('content-type') || '';
-      if (!cfRes.ok) {
-        const errBody = (await cfRes.json().catch(() => ({}))) as {
-          errors?: Array<{ message?: string; code?: number }>;
-          error?: string;
-        };
-        const firstErr = errBody.errors?.[0];
-        const codeTag = firstErr?.code ? ` [code ${firstErr.code}]` : '';
-        const cfMsg = firstErr?.message || errBody.error || `HTTP ${cfRes.status}`;
-        throw new Error(`Cloudflare AI image error (HTTP ${cfRes.status}${codeTag}): ${cfMsg}`);
-      }
-      if (contentType.includes('application/json')) {
-        const json = (await cfRes.json()) as {
-          success?: boolean;
-          result?: { image?: string };
-          errors?: Array<{ message?: string; code?: number }>;
-        };
-        if (json.success === false || !json.result?.image) {
-          const firstErr = json.errors?.[0];
-          const codeTag = firstErr?.code ? ` [code ${firstErr.code}]` : '';
-          const cfMsg = firstErr?.message || 'Cloudflare AI did not return an image.';
-          throw new Error(`Cloudflare AI image error${codeTag}: ${cfMsg}`);
+    const generatePollinationsScene = async (
+      targetStyle: PinVisualStyle,
+      extraStrictFraming = false
+    ): Promise<Buffer> => {
+      const pollinationsKey =
+        process.env.POLLINATIONS_API_KEY?.trim()
+          .replace(/^["']|["']$/g, '')
+          .replace(/^Bearer\s+/i, '')
+          .trim() || '';
+      const envPollinationsModel =
+        (pollinationsModel?.trim() || process.env.POLLINATIONS_IMAGE_MODEL?.trim() || '')
+          .replace(/^["']|["']$/g, '')
+          .trim();
+
+      const resolvePublicReferenceUrl = (): string | null => {
+        if (!effectiveSourceUrl) return null;
+        if (effectiveSourceUrl.startsWith('https://')) {
+          try {
+            const parsed = new URL(effectiveSourceUrl);
+            const h = parsed.hostname.toLowerCase();
+            if (h === 'localhost' || h === '127.0.0.1' || h.startsWith('10.') || h.startsWith('192.168.')) {
+              return null;
+            }
+            return effectiveSourceUrl;
+          } catch {
+            return null;
+          }
         }
-        return Buffer.from(json.result.image, 'base64');
-      }
-      return Buffer.from(await cfRes.arrayBuffer());
-    };
-
-    const isCfAuthError = (msg: string): boolean => {
-      const lower = msg.toLowerCase();
-      return (
-        msg.includes('HTTP 401') ||
-        (msg.includes('HTTP 403') && !lower.includes('workers paid') && !lower.includes('paid plan')) ||
-        lower.includes('authentication error') ||
-        lower.includes('unable to authenticate') ||
-        lower.includes('unauthorized') ||
-        lower.includes('invalid access token')
-      );
-    };
-
-    const isCfDailyQuotaExhausted = (msg: string): boolean => {
-      const lower = msg.toLowerCase();
-      const isPaidPlanGateOnly =
-        (lower.includes('workers paid plan') || lower.includes('paid plan')) &&
-        !lower.includes('10,000 neurons') &&
-        !lower.includes('10000 neurons') &&
-        !lower.includes('daily free allocation');
-      if (isPaidPlanGateOnly) return false;
-      return (
-        lower.includes('10,000 neurons') ||
-        lower.includes('10000 neurons') ||
-        lower.includes('daily free allocation') ||
-        lower.includes('free allocation limit') ||
-        lower.includes('[code 4006]')
-      );
-    };
-
-    const isCfRateLimit = (msg: string): boolean => {
-      const lower = msg.toLowerCase();
-      return (msg.includes('HTTP 429') || lower.includes('rate limit') || lower.includes('too many requests')) && !isCfDailyQuotaExhausted(msg);
-    };
-
-    const formatCfFailure = (errMsg: string): Error => {
-      if (isCfAuthError(errMsg)) {
-        return new Error(
-          `Cloudflare rejected your API Token or Account ID (${errMsg}). Check CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN (Workers AI permission, no extra spaces).`
-        );
-      }
-      if (isCfDailyQuotaExhausted(errMsg)) {
-        return new Error(
-          `Your Cloudflare free daily limit (10,000 Neurons) was reached for today (resets at 00:00 UTC). Switch to Editorial mode for unlimited free 1000×1500 pins right now. (${errMsg})`
-        );
-      }
-      if (isCfRateLimit(errMsg)) {
-        return new Error(
-          `Cloudflare rate-limited rapid requests (${errMsg}). Wait a few seconds and try again, or switch to Editorial mode.`
-        );
-      }
-      return new Error(errMsg);
-    };
-
-    const runFlux2Multipart = async (modelId: string, promptText: string): Promise<Buffer> => {
-      const isDev = modelId.includes('flux-2-dev');
-      const form = new FormData();
-      form.append('prompt', promptText);
-      form.append('width', '1024');
-      form.append('height', '1536');
-      if (isDev) {
-        form.append('steps', '25');
-      }
-
-      if (productImgBuf) {
-        const refPng = await sharp(productImgBuf)
-          .resize(512, 512, { fit: 'inside', withoutEnlargement: true })
-          .png()
-          .toBuffer();
-        form.append('input_image_0', new Blob([new Uint8Array(refPng)], { type: 'image/png' }), 'product.png');
-      }
-
-      const res = await fetch(
-        `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfAccountId)}/ai/run/${modelId}`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${cfToken}`,
-          },
-          body: form,
-          signal: AbortSignal.timeout(70000),
+        if (effectiveSourceUrl.startsWith('/media/uploads/')) {
+          const base = getAppBaseUrl();
+          if (base.startsWith('https://') && !base.includes('localhost') && !base.includes('127.0.0.1')) {
+            return `${base}${signMediaUrl(effectiveSourceUrl)}`;
+          }
         }
-      );
-      return parseCloudflareResponse(res);
-    };
+        return null;
+      };
 
-    const runJsonFallbackModel = async (modelId: string, promptText: string): Promise<Buffer> => {
-      const endpoint = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfAccountId)}/ai/run/${modelId}`;
-      const callJson = (payload: Record<string, unknown>) =>
-        fetch(endpoint, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${cfToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(payload),
-          signal: AbortSignal.timeout(70000),
+      const publicRefUrl = productImgBuf ? resolvePublicReferenceUrl() : null;
+      const refPrompt = buildScenePrompt(targetStyle, extraStrictFraming, true, 'the reference image').slice(0, 950);
+      const textPrompt = buildScenePrompt(targetStyle, extraStrictFraming, false).slice(0, 950);
+
+      const callPollinations = async (
+        modelId: string,
+        promptText: string,
+        refUrl?: string | null
+      ): Promise<Buffer> => {
+        const seed = Math.floor(Math.random() * 1_000_000_000);
+        const query = new URLSearchParams({
+          model: modelId,
+          width: '768',
+          height: '1152',
+          seed: String(seed),
+          nologo: 'true',
+          private: 'true',
         });
-
-      let res = await callJson(
-        modelId.includes('flux-1-schnell') ? { prompt: promptText, steps: 4 } : { prompt: promptText }
-      );
-      if (!res.ok && res.status === 400) {
-        const errPreview = await res.clone().text().catch(() => '');
-        if (errPreview.includes('Additional or unevaluated properties') || errPreview.includes('Bad input')) {
-          res = await callJson({ prompt: promptText });
+        if (refUrl) {
+          query.set('image', refUrl);
         }
-      }
-      return parseCloudflareResponse(res);
-    };
+        const endpoint = `https://gen.pollinations.ai/image/${encodeURIComponent(promptText)}?${query.toString()}`;
+        const headers: Record<string, string> = {
+          Accept: 'image/*',
+        };
+        if (pollinationsKey) {
+          headers.Authorization = `Bearer ${pollinationsKey}`;
+        }
 
-    const runFreeTextToImageFallback = async (textPrompt: string): Promise<Buffer> => {
-      const freeModels = ['@cf/black-forest-labs/flux-1-schnell'];
+        const res = await fetch(endpoint, {
+          method: 'GET',
+          headers,
+          signal: AbortSignal.timeout(65000),
+        });
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+
+        if (!res.ok || !contentType.startsWith('image/')) {
+          const rawBody = await res.text().catch(() => '');
+          let parsedMsg = rawBody.slice(0, 220);
+          try {
+            const j = JSON.parse(rawBody) as { error?: string | { message?: string }; message?: string };
+            if (typeof j.error === 'string') parsedMsg = j.error;
+            else if (j.error?.message) parsedMsg = j.error.message;
+            else if (j.message) parsedMsg = j.message;
+          } catch {
+            // Keep raw text snippet
+          }
+          throw new Error(`Pollinations AI error (HTTP ${res.status}): ${parsedMsg || res.statusText || 'Invalid image response'}`);
+        }
+
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (buf.byteLength < 1024) {
+          throw new Error('Pollinations AI returned an empty or invalid image.');
+        }
+        return buf;
+      };
+
+      const isPollinationsAuthError = (msg: string): boolean => {
+        const lower = msg.toLowerCase();
+        return (
+          msg.includes('HTTP 401') ||
+          msg.includes('HTTP 403') ||
+          lower.includes('unauthorized') ||
+          lower.includes('invalid api key') ||
+          lower.includes('api key required')
+        );
+      };
+
+      const isPollinationsQuotaOrRate = (msg: string): boolean => {
+        const lower = msg.toLowerCase();
+        return (
+          msg.includes('HTTP 429') ||
+          msg.includes('HTTP 402') ||
+          lower.includes('rate limit') ||
+          lower.includes('too many requests') ||
+          lower.includes('pollen') ||
+          lower.includes('insufficient')
+        );
+      };
+
+      const candidates: Array<{ model: string; prompt: string; refUrl: string | null }> = [];
+      const refCapableHint = (m: string) =>
+        ['klein', 'kontext', 'seedream', 'nanobanana', 'mai-image', 'flux-2-flex', 'flux.2-flex', 'lightning-image', 'gpt-image'].some(
+          (k) => m.toLowerCase().includes(k)
+        );
+
+      if (envPollinationsModel) {
+        candidates.push({
+          model: envPollinationsModel,
+          prompt: publicRefUrl && refCapableHint(envPollinationsModel) ? refPrompt : textPrompt,
+          refUrl: publicRefUrl && refCapableHint(envPollinationsModel) ? publicRefUrl : null,
+        });
+      } else if (pollinationsKey && publicRefUrl) {
+        candidates.push({ model: 'klein', prompt: refPrompt, refUrl: publicRefUrl });
+      }
+      if (envPollinationsModel !== 'flux') {
+        candidates.push({ model: 'flux', prompt: textPrompt, refUrl: null });
+      }
+      if (envPollinationsModel !== 'zimage') {
+        candidates.push({ model: 'zimage', prompt: textPrompt, refUrl: null });
+      }
+
       let lastErr: unknown = null;
-      for (const fallbackModel of freeModels) {
+      for (const candidate of candidates) {
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
-            return await runJsonFallbackModel(fallbackModel, textPrompt);
+            return await callPollinations(candidate.model, candidate.prompt, candidate.refUrl);
           } catch (err) {
             lastErr = err;
             const errMsg = err instanceof Error ? err.message : String(err);
-            if (isCfAuthError(errMsg) || isCfDailyQuotaExhausted(errMsg)) {
-              throw formatCfFailure(errMsg);
+            if (isPollinationsAuthError(errMsg)) {
+              if (!pollinationsKey) {
+                throw new Error(
+                  `Pollinations AI requires a free POLLINATIONS_API_KEY from enter.pollinations.ai. Add POLLINATIONS_API_KEY in Railway Variables (or AI Studio Secrets), or switch to Editorial mode. (${errMsg})`
+                );
+              }
+              throw new Error(
+                `Pollinations rejected POLLINATIONS_API_KEY (${errMsg}). Verify your sk_ key from enter.pollinations.ai in Railway Variables.`
+              );
             }
-            if (attempt === 0 && isCfRateLimit(errMsg)) {
+            if (attempt === 0 && (errMsg.includes('HTTP 429') || errMsg.toLowerCase().includes('rate limit'))) {
               await new Promise((r) => setTimeout(r, 2500));
               continue;
             }
-            throw formatCfFailure(errMsg);
+            // If reference-image model failed due to balance/model/ref error, try next fallback model (flux/zimage)
+            if (candidate.refUrl) {
+              break;
+            }
+            if (isPollinationsQuotaOrRate(errMsg) && candidate === candidates[candidates.length - 1]) {
+              throw new Error(
+                `Pollinations AI credit or rate limit reached (${errMsg}). Wait for your free Pollen refresh or switch to Editorial mode.`
+              );
+            }
+            break;
           }
         }
       }
-      throw lastErr instanceof Error ? lastErr : new Error('Cloudflare AI image generation failed.');
+
+      throw lastErr instanceof Error ? lastErr : new Error('Pollinations AI image generation failed.');
     };
 
-    const generateCfScene = async (targetStyle: PinVisualStyle, extraStrictFraming = false): Promise<Buffer> => {
+    const generateCloudflareScene = async (
+      targetStyle: PinVisualStyle,
+      extraStrictFraming = false
+    ): Promise<Buffer> => {
+      const cfAccountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim().replace(/^["']|["']$/g, '').trim();
+      const cfToken = process.env.CLOUDFLARE_API_TOKEN?.trim()
+        .replace(/^["']|["']$/g, '')
+        .replace(/^Bearer\s+/i, '')
+        .trim();
+      const envModel =
+        (cloudflareModel?.trim() || process.env.CLOUDFLARE_IMAGE_MODEL?.trim() || '')
+          .replace(/^["']|["']$/g, '')
+          .trim();
+      const cfModel = envModel || '@cf/black-forest-labs/flux-2-klein-4b';
+
+      if (!cfAccountId || !cfToken) {
+        throw new Error(
+          'CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN must be set in Railway Variables (or AI Studio Secrets) to use Free Cloudflare AI.'
+        );
+      }
+
+      const parseCloudflareResponse = async (cfRes: Response): Promise<Buffer> => {
+        const contentType = cfRes.headers.get('content-type') || '';
+        if (!cfRes.ok) {
+          const errBody = (await cfRes.json().catch(() => ({}))) as {
+            errors?: Array<{ message?: string; code?: number }>;
+            error?: string;
+          };
+          const firstErr = errBody.errors?.[0];
+          const codeTag = firstErr?.code ? ` [code ${firstErr.code}]` : '';
+          const cfMsg = firstErr?.message || errBody.error || `HTTP ${cfRes.status}`;
+          throw new Error(`Cloudflare AI image error (HTTP ${cfRes.status}${codeTag}): ${cfMsg}`);
+        }
+        if (contentType.includes('application/json')) {
+          const json = (await cfRes.json()) as {
+            success?: boolean;
+            result?: { image?: string };
+            errors?: Array<{ message?: string; code?: number }>;
+          };
+          if (json.success === false || !json.result?.image) {
+            const firstErr = json.errors?.[0];
+            const codeTag = firstErr?.code ? ` [code ${firstErr.code}]` : '';
+            const cfMsg = firstErr?.message || 'Cloudflare AI did not return an image.';
+            throw new Error(`Cloudflare AI image error${codeTag}: ${cfMsg}`);
+          }
+          return Buffer.from(json.result.image, 'base64');
+        }
+        return Buffer.from(await cfRes.arrayBuffer());
+      };
+
+      const isCfAuthError = (msg: string): boolean => {
+        const lower = msg.toLowerCase();
+        return (
+          msg.includes('HTTP 401') ||
+          (msg.includes('HTTP 403') && !lower.includes('workers paid') && !lower.includes('paid plan')) ||
+          lower.includes('authentication error') ||
+          lower.includes('unable to authenticate') ||
+          lower.includes('unauthorized') ||
+          lower.includes('invalid access token')
+        );
+      };
+
+      const isCfDailyQuotaExhausted = (msg: string): boolean => {
+        const lower = msg.toLowerCase();
+        const isPaidPlanGateOnly =
+          (lower.includes('workers paid plan') || lower.includes('paid plan')) &&
+          !lower.includes('10,000 neurons') &&
+          !lower.includes('10000 neurons') &&
+          !lower.includes('daily free allocation');
+        if (isPaidPlanGateOnly) return false;
+        return (
+          lower.includes('10,000 neurons') ||
+          lower.includes('10000 neurons') ||
+          lower.includes('daily free allocation') ||
+          lower.includes('free allocation limit') ||
+          lower.includes('[code 4006]')
+        );
+      };
+
+      const isCfRateLimit = (msg: string): boolean => {
+        const lower = msg.toLowerCase();
+        return (msg.includes('HTTP 429') || lower.includes('rate limit') || lower.includes('too many requests')) && !isCfDailyQuotaExhausted(msg);
+      };
+
+      const formatCfFailure = (errMsg: string): Error => {
+        if (isCfAuthError(errMsg)) {
+          return new Error(
+            `Cloudflare rejected your API Token or Account ID (${errMsg}). Check CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN (Workers AI permission, no extra spaces).`
+          );
+        }
+        if (isCfDailyQuotaExhausted(errMsg)) {
+          return new Error(
+            `Your Cloudflare free daily limit (10,000 Neurons) was reached for today (resets at 00:00 UTC). Switch to Editorial or Pollinations AI mode. (${errMsg})`
+          );
+        }
+        if (isCfRateLimit(errMsg)) {
+          return new Error(
+            `Cloudflare rate-limited rapid requests (${errMsg}). Wait a few seconds and try again, or switch to Pollinations AI / Editorial mode.`
+          );
+        }
+        return new Error(errMsg);
+      };
+
+      const runFlux2Multipart = async (modelId: string, promptText: string): Promise<Buffer> => {
+        const isDev = modelId.includes('flux-2-dev');
+        const form = new FormData();
+        form.append('prompt', promptText);
+        form.append('width', '1024');
+        form.append('height', '1536');
+        if (isDev) {
+          form.append('steps', '25');
+        }
+
+        if (productImgBuf) {
+          const refPng = await sharp(productImgBuf)
+            .resize(512, 512, { fit: 'inside', withoutEnlargement: true })
+            .png()
+            .toBuffer();
+          form.append('input_image_0', new Blob([new Uint8Array(refPng)], { type: 'image/png' }), 'product.png');
+        }
+
+        const res = await fetch(
+          `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfAccountId)}/ai/run/${modelId}`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${cfToken}`,
+            },
+            body: form,
+            signal: AbortSignal.timeout(70000),
+          }
+        );
+        return parseCloudflareResponse(res);
+      };
+
+      const runJsonFallbackModel = async (modelId: string, promptText: string): Promise<Buffer> => {
+        const endpoint = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfAccountId)}/ai/run/${modelId}`;
+        const callJson = (payload: Record<string, unknown>) =>
+          fetch(endpoint, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${cfToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(70000),
+          });
+
+        const initialPayload: Record<string, unknown> = modelId.includes('flux-1-schnell')
+          ? { prompt: promptText, steps: 4 }
+          : modelId.includes('@cf/leonardo/')
+          ? { prompt: promptText, width: 1024, height: 1536, num_steps: 25 }
+          : { prompt: promptText };
+        let res = await callJson(initialPayload);
+        if (!res.ok && res.status === 400) {
+          const errPreview = await res.clone().text().catch(() => '');
+          if (errPreview.includes('Additional or unevaluated properties') || errPreview.includes('Bad input')) {
+            res = await callJson({ prompt: promptText });
+          }
+        }
+        return parseCloudflareResponse(res);
+      };
+
+      const runFreeTextToImageFallback = async (textPrompt: string): Promise<Buffer> => {
+        const freeModels = ['@cf/black-forest-labs/flux-1-schnell'];
+        let lastErr: unknown = null;
+        for (const fallbackModel of freeModels) {
+          for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+              return await runJsonFallbackModel(fallbackModel, textPrompt);
+            } catch (err) {
+              lastErr = err;
+              const errMsg = err instanceof Error ? err.message : String(err);
+              if (isCfAuthError(errMsg) || isCfDailyQuotaExhausted(errMsg)) {
+                throw formatCfFailure(errMsg);
+              }
+              if (attempt === 0 && isCfRateLimit(errMsg)) {
+                await new Promise((r) => setTimeout(r, 2500));
+                continue;
+              }
+              throw formatCfFailure(errMsg);
+            }
+          }
+        }
+        throw lastErr instanceof Error ? lastErr : new Error('Cloudflare AI image generation failed.');
+      };
+
       const flux2Prompt = buildScenePrompt(targetStyle, extraStrictFraming, true);
       const textOnlyPrompt = buildScenePrompt(targetStyle, extraStrictFraming, false);
 
@@ -819,8 +1027,6 @@ Include clean, high-contrast editorial typography space featuring the headline "
           if (isCfAuthError(msg)) {
             throw formatCfFailure(msg);
           }
-          // Always fall back to free-tier flux-1-schnell if flux-2 is blocked by Workers Paid plan or errors out;
-          // only try another flux-2 variant if the failure wasn't a paid-plan or daily-quota gate.
           const isPaidGate =
             lower.includes('workers paid') ||
             lower.includes('paid plan') ||
@@ -862,7 +1068,10 @@ Include clean, high-contrast editorial typography space featuring the headline "
       }
     };
 
-    let rawSceneBuf = await generateCfScene(style, false);
+    const generateScene =
+      mode === 'pollinations_ai' ? generatePollinationsScene : generateCloudflareScene;
+
+    let rawSceneBuf = await generateScene(style, false);
     let fullBleedBg: Buffer = await sharp(rawSceneBuf)
       .resize(1000, 1500, { fit: 'cover', position: 'centre', kernel: sharp.kernel.lanczos3 })
       .sharpen({ sigma: 0.65 })
@@ -875,7 +1084,7 @@ Include clean, high-contrast editorial typography space featuring the headline "
         // Retry once with a clean overhead non-hand desk style so all 4 screen corners are unobstructed
         const retryStyle =
           CURATED_PIN_STYLES.find((s) => !s.hasHumanHands && s.id !== style.id) ?? style;
-        rawSceneBuf = await generateCfScene(retryStyle, true);
+        rawSceneBuf = await generateScene(retryStyle, true);
         fullBleedBg = await sharp(rawSceneBuf)
           .resize(1000, 1500, { fit: 'cover', position: 'centre', kernel: sharp.kernel.lanczos3 })
           .sharpen({ sigma: 0.65 })

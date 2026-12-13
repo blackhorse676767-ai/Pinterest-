@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { CalendarClock, Check, Copy, ExternalLink, Play, RefreshCw, ShieldAlert } from 'lucide-react';
 import { api } from '../api';
+import { CLOUDFLARE_MODEL_OPTIONS, POLLINATIONS_MODEL_OPTIONS } from '../modelCatalog';
 import type {
   AutomationSettings,
   BoardSelectionMode,
@@ -39,6 +40,8 @@ export function AutomationSettingsView({
   const [preferredImageMode, setPreferredImageMode] = useState<ImageSourceMode>(
     settings?.preferredImageMode ?? 'editorial_composite'
   );
+  const [cloudflareModel, setCloudflareModel] = useState<string>(settings?.cloudflareModel ?? '');
+  const [pollinationsModel, setPollinationsModel] = useState<string>(settings?.pollinationsModel ?? '');
   const [boardSelectionMode, setBoardSelectionMode] = useState<BoardSelectionMode>(
     settings?.boardSelectionMode ?? 'smart'
   );
@@ -68,6 +71,8 @@ export function AutomationSettingsView({
       setPublishingMode(settings.publishingMode);
       setAutoPublishConfirmed(settings.autoPublishConfirmed);
       setPreferredImageMode(settings.preferredImageMode);
+      setCloudflareModel(settings.cloudflareModel ?? '');
+      setPollinationsModel(settings.pollinationsModel ?? '');
       setBoardSelectionMode(settings.boardSelectionMode);
     }
   }, [settings]);
@@ -100,6 +105,8 @@ export function AutomationSettingsView({
         autoPublishConfirmed,
         preferredImageMode,
         boardSelectionMode,
+        cloudflareModel,
+        pollinationsModel,
       });
 
       if (pinterestConnected && defaultBoardId && defaultBoardId !== (selectedBoardId ?? '')) {
@@ -257,7 +264,7 @@ export function AutomationSettingsView({
           {/* Preferred Image Mode */}
           <div>
             <label className="block text-xs font-semibold text-[#22181C]">Scheduled 1000×1500 Image Engine</label>
-            <div className="mt-2 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            <div className="mt-2 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
               <button
                 type="button"
                 onClick={() => setPreferredImageMode('editorial_composite')}
@@ -272,6 +279,18 @@ export function AutomationSettingsView({
               </button>
               <button
                 type="button"
+                onClick={() => setPreferredImageMode('pollinations_ai')}
+                className={`rounded-xl border p-3 text-left text-xs transition-colors ${
+                  preferredImageMode === 'pollinations_ai'
+                    ? 'border-[#C83E6B] bg-[#FDF2F6]'
+                    : 'border-[#EAE0D8] bg-[#FCF9F6]'
+                }`}
+              >
+                <div className="font-semibold text-[#22181C]">Pollinations AI</div>
+                <div className="mt-0.5 text-[#6B5860]">Flux / reference scene + screen</div>
+              </button>
+              <button
+                type="button"
                 onClick={() => setPreferredImageMode('cloudflare_ai')}
                 className={`rounded-xl border p-3 text-left text-xs transition-colors ${
                   preferredImageMode === 'cloudflare_ai'
@@ -280,7 +299,7 @@ export function AutomationSettingsView({
                 }`}
               >
                 <div className="font-semibold text-[#22181C]">Cloudflare AI</div>
-                <div className="mt-0.5 text-[#6B5860]">Free AI scene + your product</div>
+                <div className="mt-0.5 text-[#6B5860]">Workers AI scene + your product</div>
               </button>
               <button
                 type="button"
@@ -295,6 +314,40 @@ export function AutomationSettingsView({
                 <div className="mt-0.5 text-[#6B5860]">Requires billed Gemini image key</div>
               </button>
             </div>
+
+            {preferredImageMode === 'cloudflare_ai' && (
+              <div className="mt-3 rounded-xl border border-[#EAE0D8] bg-[#FAF6F2] p-3 space-y-1.5">
+                <label className="block text-xs font-semibold text-[#22181C]">Scheduled Cloudflare AI Model</label>
+                <select
+                  value={cloudflareModel}
+                  onChange={(e) => setCloudflareModel(e.target.value)}
+                  className="w-full rounded-lg border border-[#DFD2C8] bg-white px-3 py-2 text-xs text-[#22181C] focus:border-[#C83E6B] focus:outline-none"
+                >
+                  {CLOUDFLARE_MODEL_OPTIONS.map((opt) => (
+                    <option key={opt.id || 'auto'} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {preferredImageMode === 'pollinations_ai' && (
+              <div className="mt-3 rounded-xl border border-[#EAE0D8] bg-[#FAF6F2] p-3 space-y-1.5">
+                <label className="block text-xs font-semibold text-[#22181C]">Scheduled Pollinations AI Model</label>
+                <select
+                  value={pollinationsModel}
+                  onChange={(e) => setPollinationsModel(e.target.value)}
+                  className="w-full rounded-lg border border-[#DFD2C8] bg-white px-3 py-2 text-xs text-[#22181C] focus:border-[#C83E6B] focus:outline-none"
+                >
+                  {POLLINATIONS_MODEL_OPTIONS.map((opt) => (
+                    <option key={opt.id || 'auto'} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
 
           {/* Board Selection Strategy */}

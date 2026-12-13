@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { CLOUDFLARE_MODEL_OPTIONS, POLLINATIONS_MODEL_OPTIONS } from '../modelCatalog';
 import type { EtsyProduct, GeneratedPin, ImageSourceMode, PinStatus, PinterestBoard } from '../types';
 
 interface DesignGalleryViewProps {
@@ -18,6 +19,8 @@ interface DesignGalleryViewProps {
   pinterestConnected: boolean;
   defaultBoardId: string | null;
   defaultBoardName: string | null;
+  defaultCloudflareModel?: string;
+  defaultPollinationsModel?: string;
   onRefresh: () => Promise<void>;
   onGoToPinterest: () => void;
 }
@@ -53,6 +56,8 @@ export function DesignGalleryView({
   pinterestConnected,
   defaultBoardId,
   defaultBoardName,
+  defaultCloudflareModel = '',
+  defaultPollinationsModel = '',
   onRefresh,
   onGoToPinterest,
 }: DesignGalleryViewProps) {
@@ -63,6 +68,8 @@ export function DesignGalleryView({
   const [editDesc, setEditDesc] = useState('');
   const [editEtsyUrl, setEditEtsyUrl] = useState('');
   const [editBoardId, setEditBoardId] = useState('');
+  const [cloudflareModel, setCloudflareModel] = useState(defaultCloudflareModel);
+  const [pollinationsModel, setPollinationsModel] = useState(defaultPollinationsModel);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [regenerating, setRegenerating] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
@@ -125,13 +132,18 @@ export function DesignGalleryView({
     setRegenerating(true);
     setFeedback(null);
     try {
-      const { pin: updated } = await api.regeneratePinImage(selectedPin.id, mode);
+      const { pin: updated } = await api.regeneratePinImage(selectedPin.id, mode, {
+        cloudflareModel: mode === 'cloudflare_ai' ? cloudflareModel : undefined,
+        pollinationsModel: mode === 'pollinations_ai' ? pollinationsModel : undefined,
+      });
       setSelectedPin(updated);
       setFeedback({
         type: 'success',
         message: `Regenerated 1000×1500 image using ${
           mode === 'gemini_ai'
             ? 'Gemini AI'
+            : mode === 'pollinations_ai'
+            ? 'Pollinations AI'
             : mode === 'cloudflare_ai'
             ? 'Cloudflare AI'
             : 'Editorial Composite'
@@ -389,7 +401,7 @@ export function DesignGalleryView({
                     className="h-full w-full object-cover"
                   />
                 </div>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                   <button
                     type="button"
                     disabled={regenerating}
@@ -402,11 +414,20 @@ export function DesignGalleryView({
                   <button
                     type="button"
                     disabled={regenerating}
+                    onClick={() => handleRegenerateImage('pollinations_ai')}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#DFD2C8] bg-[#F4FBF6] px-2.5 py-2 text-[11px] font-semibold text-[#166534] hover:bg-[#E4F7EA] disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${regenerating ? 'animate-spin' : ''}`} />
+                    Pollinations
+                  </button>
+                  <button
+                    type="button"
+                    disabled={regenerating}
                     onClick={() => handleRegenerateImage('cloudflare_ai')}
                     className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#DFD2C8] bg-[#F5F7FA] px-2.5 py-2 text-[11px] font-semibold text-[#22181C] hover:bg-[#EAEFF5] disabled:opacity-50"
                   >
                     <RefreshCw className={`h-3.5 w-3.5 ${regenerating ? 'animate-spin' : ''}`} />
-                    Cloudflare AI
+                    Cloudflare
                   </button>
                   <button
                     type="button"
@@ -417,6 +438,36 @@ export function DesignGalleryView({
                     <RefreshCw className={`h-3.5 w-3.5 ${regenerating ? 'animate-spin' : ''}`} />
                     Gemini AI
                   </button>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div>
+                    <label className="block text-[10px] font-semibold text-[#6B5860]">Pollinations Model</label>
+                    <select
+                      value={pollinationsModel}
+                      onChange={(e) => setPollinationsModel(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-[#DFD2C8] bg-white px-2.5 py-1.5 text-[11px] text-[#22181C] focus:border-[#C83E6B] focus:outline-none"
+                    >
+                      {POLLINATIONS_MODEL_OPTIONS.map((opt) => (
+                        <option key={opt.id || 'auto'} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold text-[#6B5860]">Cloudflare Model</label>
+                    <select
+                      value={cloudflareModel}
+                      onChange={(e) => setCloudflareModel(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-[#DFD2C8] bg-white px-2.5 py-1.5 text-[11px] text-[#22181C] focus:border-[#C83E6B] focus:outline-none"
+                    >
+                      {CLOUDFLARE_MODEL_OPTIONS.map((opt) => (
+                        <option key={opt.id || 'auto'} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
               </div>
 
