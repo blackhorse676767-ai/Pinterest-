@@ -26,6 +26,7 @@ import {
 import {
   analyzeProductAndCreateConcepts,
   generatePinImageWithQuality,
+  stripPinNumberingSuffix,
   tryGetGeminiClient,
   type ConceptGenerationPlan,
 } from './gemini.ts';
@@ -248,14 +249,31 @@ export async function runPinGenerationForProduct(options: {
   for (let i = 0; i < analysis.concepts.length; i++) {
     const concept = analysis.concepts[i];
     const plan = conceptPlans[i] ?? conceptPlans[0];
-    let candidateTitle = concept.seoTitle;
+    let candidateTitle = stripPinNumberingSuffix(concept.seoTitle) || concept.seoTitle;
     let contentHash = normalizeContentHash(product.id, candidateTitle, concept.conceptName);
 
-    // Duplicate & near-duplicate prevention safeguard across PDF pins
+    // Duplicate & near-duplicate prevention without adding ugly "Pic 1" / "Photo 1" / "Page 1" suffixes
     const isNearDuplicateTitle = existingTitles.some((prev) => areTitlesNearDuplicate(prev, candidateTitle));
     if (existingHashSet.has(contentHash) || isNearDuplicateTitle) {
-      const uniqueTag = plan?.pageLabel ? plan.pageLabel : `${concept.conceptName} #${i + 1}`;
-      candidateTitle = `${candidateTitle.slice(0, 74)} — ${uniqueTag}`.slice(0, 100);
+      const naturalTags = [
+        stripPinNumberingSuffix(concept.conceptName),
+        'Printable Layout',
+        'Daily Focus Edition',
+        'Calm Desk Guide',
+        'Instant PDF Spread',
+        'Organized Routine',
+      ].filter((tag) => tag.length >= 4);
+
+      const chosenTag =
+        naturalTags.find(
+          (tag) =>
+            !candidateTitle.toLowerCase().includes(tag.toLowerCase()) &&
+            !existingTitles.some((prev) => areTitlesNearDuplicate(prev, `${candidateTitle.slice(0, 72)} — ${tag}`))
+        ) ?? naturalTags[i % naturalTags.length];
+
+      if (chosenTag && !candidateTitle.toLowerCase().includes(chosenTag.toLowerCase())) {
+        candidateTitle = `${candidateTitle.slice(0, 74)} — ${chosenTag}`.slice(0, 100);
+      }
       contentHash = normalizeContentHash(product.id, candidateTitle, `${concept.conceptName}-${Date.now()}-${i}`);
     }
     existingHashSet.add(contentHash);
@@ -411,7 +429,12 @@ export async function runPinGenerationForProduct(options: {
   };
 }
 
-let schedulerRunning = false;
+const SCHEDULER_LOCK_TIMEOUT_MS = 6 * 60_000;
+let schedulerStartedAt: number | null = null;
+
+function isSchedulerLocked(): boolean {
+  return schedulerStartedAt !== null && Date.now() - schedulerStartedAt < SCHEDULER_LOCK_TIMEOUT_MS;
+}
 
 export async function runDailyAutomationCycle(
   triggerSource: 'manual' | 'scheduler',
@@ -421,11 +444,11 @@ export async function runDailyAutomationCycle(
   summary: string;
   result?: GenerationBatchResult;
 }> {
-  if (schedulerRunning) {
+  if (isSchedulerLocked()) {
     return { ran: false, summary: 'Scheduled batch is already running.' };
   }
 
-  schedulerRunning = true;
+  schedulerStartedAt = Date.now();
   try {
     const settings = getAutomationSettings();
     const todayStr = getPktNowParts().dateStr;
@@ -442,7 +465,9 @@ export async function runDailyAutomationCycle(
       triggerSource,
     });
 
+    const isScheduledTrigger = triggerSource === 'scheduler';
     const isSingleDateDone =
+      isScheduledTrigger &&
       !slotInfo &&
       settings.scheduleDateMode === 'single_date' &&
       Boolean(settings.scheduledDate) &&
@@ -455,17 +480,18 @@ export async function runDailyAutomationCycle(
         }${boardSuffix}).`
       : `Generated ${result.pins.length} pins for "${result.product.name}" (${
           result.publishedCount > 0
-            ? `${result.publishedCount} published via schedule`
+            ? `${result.publishedCount} published via ${isScheduledTrigger ? 'schedule' : 'manual batch'}`
             : 'awaiting approval'
         }${boardSuffix}).`;
     const summary = isSingleDateDone
       ? `${baseSummary} (One-time scheduled date ${settings.scheduledDate} completed — scheduler paused.)`
       : baseSummary;
 
-    if (slotInfo) {
+    if (isScheduledTrigger && slotInfo) {
       recordScheduleSlotCompletion(slotInfo.slotIndex, settings.pinsPerDay, summary);
     } else {
       const nextEnabled = isSingleDateDone ? false : settings.enabled;
+      const effectiveLastRunDate = isScheduledTrigger ? todayStr : settings.lastRunDate;
       const nextAt = computeNextScheduledAtForSettings({
         enabled: nextEnabled,
         scheduleTimingMode: settings.scheduleTimingMode ?? 'single_batch',
@@ -474,7 +500,7 @@ export async function runDailyAutomationCycle(
         runTimePkt: settings.runTimeUtc,
         runTimesPkt: settings.runTimesPkt ?? ['11:00', '16:00', '21:00'],
         pinsPerDay: settings.pinsPerDay,
-        lastRunDate: todayStr,
+        lastRunDate: effectiveLastRunDate,
         todayCompletedSlots: settings.todayCompletedSlots ?? [],
       });
 
@@ -486,7 +512,7 @@ export async function runDailyAutomationCycle(
              last_run_summary = ?,
              next_scheduled_at = ?
          WHERE id = 1`
-      ).run(nextEnabled ? 1 : 0, todayStr, summary, nextAt);
+      ).run(nextEnabled ? 1 : 0, effectiveLastRunDate, summary, nextAt);
     }
 
     addHistoryEntry({
@@ -497,7 +523,7 @@ export async function runDailyAutomationCycle(
         : `${result.pins.length} Daily Pins`,
       seoTitle: summary,
       eventType: 'scheduler_run',
-      details: `${triggerSource === 'scheduler' ? 'Scheduled daily run' : 'Manual batch run'}: ${summary}`,
+      details: `${isScheduledTrigger ? 'Scheduled daily run' : 'Manual batch run'}: ${summary}`,
     });
 
     return { ran: true, summary, result };
@@ -511,25 +537,25 @@ export async function runDailyAutomationCycle(
     ).run(`Error: ${errMsg}`);
     return { ran: false, summary: errMsg };
   } finally {
-    schedulerRunning = false;
+    schedulerStartedAt = null;
   }
 }
 
-export async function checkAndRunDueSchedule(): Promise<{
-  ran: boolean;
-  reason: string;
-  summary?: string;
-}> {
+type ScheduleDueEvaluation =
+  | { due: false; reason: string }
+  | { due: true; slotInfo?: { slotIndex: number; slotTimePkt: string; totalSlots: number } };
+
+function evaluateScheduleDue(): ScheduleDueEvaluation {
   const settings = getAutomationSettings();
   if (!settings.enabled) {
-    return { ran: false, reason: 'Daily schedule is paused.' };
+    return { due: false, reason: 'Daily schedule is paused.' };
   }
 
   const now = new Date();
   const pktNow = getPktNowParts(now);
 
   if (settings.scheduledDate && pktNow.dateStr < settings.scheduledDate) {
-    return { ran: false, reason: `Waiting until scheduled date ${settings.scheduledDate} (PKT).` };
+    return { due: false, reason: `Waiting until scheduled date ${settings.scheduledDate} (PKT).` };
   }
 
   if (
@@ -539,7 +565,7 @@ export async function checkAndRunDueSchedule(): Promise<{
   ) {
     db.prepare(`UPDATE automation_settings SET enabled = 0, next_scheduled_at = NULL WHERE id = 1`).run();
     return {
-      ran: false,
+      due: false,
       reason: `One-time scheduled date (${settings.scheduledDate}) passed — scheduler paused.`,
     };
   }
@@ -562,57 +588,97 @@ export async function checkAndRunDueSchedule(): Promise<{
 
     const completedSet = new Set(settings.todayCompletedSlots ?? []);
     if (completedSet.size >= settings.pinsPerDay || settings.lastRunDate === pktNow.dateStr) {
-      return { ran: false, reason: 'All scheduled time slots for today have already run.' };
+      return { due: false, reason: 'All scheduled time slots for today have already run.' };
     }
 
     const dueSlot = activeSlots.find((s) => !completedSet.has(s.idx) && s.minutes <= pktNow.totalMinutes);
     if (!dueSlot) {
       const nextSlot = activeSlots.find((s) => !completedSet.has(s.idx) && s.minutes > pktNow.totalMinutes);
       return {
-        ran: false,
+        due: false,
         reason: nextSlot
           ? `Waiting until ${nextSlot.timeStr} PKT (Pin ${nextSlot.idx + 1}/${settings.pinsPerDay}).`
           : 'All scheduled time slots for today have completed.',
       };
     }
 
-    const outcome = await runDailyAutomationCycle('scheduler', {
-      slotIndex: dueSlot.idx,
-      slotTimePkt: dueSlot.timeStr,
-      totalSlots: settings.pinsPerDay,
-    });
     return {
-      ran: outcome.ran,
-      reason: outcome.ran
-        ? `Executed scheduled slot ${dueSlot.idx + 1}/${settings.pinsPerDay} (${dueSlot.timeStr} PKT).`
-        : outcome.summary,
-      summary: outcome.summary,
+      due: true,
+      slotInfo: {
+        slotIndex: dueSlot.idx,
+        slotTimePkt: dueSlot.timeStr,
+        totalSlots: settings.pinsPerDay,
+      },
     };
   }
 
   if (settings.lastRunDate === pktNow.dateStr) {
-    return { ran: false, reason: 'Today’s scheduled batch has already run.' };
+    return { due: false, reason: 'Today’s scheduled batch has already run.' };
   }
 
   const [targetHourStr, targetMinStr] = settings.runTimeUtc.split(':');
   const targetHour = Number(targetHourStr);
   const targetMin = Number(targetMinStr);
   if (!Number.isFinite(targetHour) || !Number.isFinite(targetMin)) {
-    return { ran: false, reason: 'Invalid scheduled time.' };
+    return { due: false, reason: 'Invalid scheduled time.' };
   }
 
-  const currentMinutes = pktNow.totalMinutes;
-  const targetMinutes = targetHour * 60 + targetMin;
-
-  if (currentMinutes < targetMinutes) {
-    return { ran: false, reason: `Waiting until ${settings.runTimeUtc} PKT.` };
+  if (pktNow.totalMinutes < targetHour * 60 + targetMin) {
+    return { due: false, reason: `Waiting until ${settings.runTimeUtc} PKT.` };
   }
 
-  const outcome = await runDailyAutomationCycle('scheduler');
+  return { due: true };
+}
+
+export async function checkAndRunDueSchedule(): Promise<{
+  ran: boolean;
+  reason: string;
+  summary?: string;
+}> {
+  if (isSchedulerLocked()) {
+    return { ran: false, reason: 'Scheduled batch is already running.' };
+  }
+  const check = evaluateScheduleDue();
+  if (!check.due) {
+    return { ran: false, reason: check.reason };
+  }
+
+  const outcome = await runDailyAutomationCycle('scheduler', check.slotInfo);
   return {
     ran: outcome.ran,
-    reason: outcome.ran ? 'Executed scheduled daily batch.' : outcome.summary,
+    reason: outcome.ran
+      ? check.slotInfo
+        ? `Executed scheduled slot ${check.slotInfo.slotIndex + 1}/${check.slotInfo.totalSlots} (${check.slotInfo.slotTimePkt} PKT).`
+        : 'Executed scheduled daily batch.'
+      : outcome.summary,
     summary: outcome.summary,
+  };
+}
+
+export function triggerDueScheduleTick(): {
+  triggered: boolean;
+  running: boolean;
+  reason: string;
+} {
+  if (isSchedulerLocked()) {
+    return { triggered: false, running: true, reason: 'Scheduled batch is already running.' };
+  }
+
+  const check = evaluateScheduleDue();
+  if (!check.due) {
+    return { triggered: false, running: false, reason: check.reason };
+  }
+
+  void checkAndRunDueSchedule().catch((err) => {
+    console.error('Background cron tick scheduler error:', err);
+  });
+
+  return {
+    triggered: true,
+    running: true,
+    reason: check.slotInfo
+      ? `Started scheduled slot ${check.slotInfo.slotIndex + 1}/${check.slotInfo.totalSlots} (${check.slotInfo.slotTimePkt} PKT) in background.`
+      : 'Started scheduled daily batch in background.',
   };
 }
 
@@ -628,5 +694,5 @@ export function startDailyScheduler(): void {
 
   schedulerInterval = setInterval(() => {
     checkAndRunDueSchedule().catch((err) => console.error('Scheduler check error:', err));
-  }, 60_000);
+  }, 25_000);
 }

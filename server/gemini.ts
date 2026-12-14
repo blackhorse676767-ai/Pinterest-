@@ -9,8 +9,6 @@ import { PINS_DIR, UPLOADS_DIR } from './db.ts';
 import { extractSharpScreenContent, restoreSharpScreenOntoScene, type ExtractedScreen } from './screenRestore.ts';
 import { formatReadableAiError, generateGeminiWithFallback } from './geminiRetry.ts';
 import { CURATED_PIN_STYLES, getStyleByNameOrId, type PinVisualStyle } from './pinStyles.ts';
-import { signMediaUrl } from './auth.ts';
-import { getAppBaseUrl } from './pinterest.ts';
 import { inspectPinImageQuality, type PinQualityReport } from './pinQualityCheck.ts';
 
 function getGeminiClient(): GoogleGenAI {
@@ -110,9 +108,9 @@ Requirements:
    - conceptName: Short 2-4 word internal name reflecting the specific page & style (e.g., "Sage Weekly Spread" or "Oak Cafe Habit Page").
    - conceptAngle: 1 sentence explaining the marketing angle and audience hook for this specific page.
    - visualPrompt: Detailed prompt describing ONLY the physical desk/table surface, natural lighting, optional hands holding the outer edges (strictly no face), and fresh props matching the assigned style & color palette. Strictly NEVER mention typography, text overlays, headlines, banners, or graphic space.
-   - headlineOverlay: Punchy 4-8 word pin headline tailored to this specific page.
-   - subheadlineOverlay: Clear, descriptive 10-18 word product description for the pin graphic explaining what is on this page and its benefit. No URLs or hashtags.
-   - seoTitle: High-converting Pinterest SEO title, max 95 characters, natural English.
+   - headlineOverlay: Punchy 4-8 word pin headline tailored to this specific page. Strictly NEVER add "Pic 1", "Pic 2", "Photo 1", "Page 1", or "#1" numbering.
+   - subheadlineOverlay: Clear, descriptive 10-18 word product description for the pin graphic explaining what is on this page and its benefit. No URLs, hashtags, or pic/page numbers.
+   - seoTitle: High-converting Pinterest SEO title, max 95 characters, natural English. Strictly NEVER include "Pic 1", "Pic 2", "Photo 1", "Image 2", "Page 1", "#1", or any index/numbering suffix.
    - seoDescription: 240-420 character Pinterest SEO description incorporating main keywords naturally, clear call-to-action to shop the product, and mentioning the instant digital PDF download. Do NOT include any URLs, website links, domain names, or hashtags (#) in seoDescription.
    - keywords: 6 high-intent Pinterest search keywords.
    - hashtags: 6 relevant Pinterest topic keywords (used internally only, never inside seoDescription).
@@ -229,20 +227,54 @@ Requirements:
 
   return {
     sellingPoints: (parsed.sellingPoints || []).slice(0, 5),
-    concepts: parsed.concepts.slice(0, count).map((c) => ({
-      ...c,
-      seoTitle: c.seoTitle.slice(0, 100),
-      seoDescription: String(c.seoDescription || '')
-        .replace(/https?:\/\/\S+/gi, '')
-        .replace(/(?:^|\s)#[\w-]+/g, '')
-        .replace(/\s{2,}/g, ' ')
-        .replace(/\s+([.,!?;:])/g, '$1')
-        .trim(),
-      hashtags: [],
-      accentHex: /^#[0-9A-Fa-f]{6}$/.test(c.accentHex) ? c.accentHex : '#C84B78',
-      bgTintHex: /^#[0-9A-Fa-f]{6}$/.test(c.bgTintHex) ? c.bgTintHex : '#FAF3EE',
-    })),
+    concepts: parsed.concepts.slice(0, count).map((c) => {
+      const rawHeadline = String(c.headlineOverlay || '').replace(/\s+/g, ' ').trim();
+      const rawSeo = String(c.seoTitle || '').replace(/\s+/g, ' ').trim();
+      const cleanHeadline =
+        stripPinNumberingSuffix(rawHeadline) ||
+        stripPinNumberingSuffix(rawSeo) ||
+        rawHeadline ||
+        `${product.name} Guide`;
+      const cleanSeoTitle = (
+        stripPinNumberingSuffix(rawSeo) ||
+        cleanHeadline ||
+        `${product.name} · Printable PDF`
+      ).slice(0, 100);
+      return {
+        ...c,
+        headlineOverlay: cleanHeadline,
+        seoTitle: cleanSeoTitle,
+        seoDescription: String(c.seoDescription || '')
+          .replace(/https?:\/\/\S+/gi, '')
+          .replace(/(?:^|\s)#[\w-]+/g, '')
+          .replace(/\s{2,}/g, ' ')
+          .replace(/\s+([.,!?;:])/g, '$1')
+          .trim(),
+        hashtags: [],
+        accentHex: /^#[0-9A-Fa-f]{6}$/.test(c.accentHex) ? c.accentHex : '#C84B78',
+        bgTintHex: /^#[0-9A-Fa-f]{6}$/.test(c.bgTintHex) ? c.bgTintHex : '#FAF3EE',
+      };
+    }),
   };
+}
+
+export function stripPinNumberingSuffix(text: string): string {
+  let out = String(text || '')
+    .replace(/\(\s*(?:pic|picture|photo|image|img|page|slide|concept|pin|part|#)\s*#?\d+(?:\s*(?:of|\/)\s*\d+)?\s*\)/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  for (let pass = 0; pass < 3; pass++) {
+    const next = out
+      .replace(/(?:\s*[-—–·|,:]\s*|\s+)(?:pic|picture|photo|image|img|page|slide|concept|pin|part)\s*#?\d+(?:\s*(?:of|\/)\s*\d+)?\s*$/gi, '')
+      .replace(/(?:\s*[-—–·|,:]\s*|\s+)#\d+\s*$/gi, '')
+      .replace(/[-—–·|,:]\s*$/, '')
+      .trim();
+    if (next === out) break;
+    out = next;
+  }
+
+  return out;
 }
 
 let cachedFonts: { display: Font; body: Font; bold: Font } | null = null;
@@ -467,6 +499,83 @@ export async function generatePinImage1000x1500(params: {
   return outcome.imagePath;
 }
 
+async function compositeStudioTabletOntoBackdrop(
+  backdropBuf: Buffer,
+  extracted: ExtractedScreen
+): Promise<Buffer> {
+  const isLandscape = extracted.orientation === 'landscape';
+  const screenMaxW = isLandscape ? 790 : 630;
+  const screenMaxH = isLandscape ? 580 : 790;
+  const rawFitScreen = await sharp(extracted.screenBuf)
+    .resize(screenMaxW, screenMaxH, { fit: 'inside', withoutEnlargement: false })
+    .sharpen({ sigma: 0.55 })
+    .png()
+    .toBuffer();
+  const sMeta = await sharp(rawFitScreen).metadata();
+  const sw = sMeta.width || (isLandscape ? 760 : 590);
+  const sh = sMeta.height || (isLandscape ? 560 : 760);
+
+  const cornerRadius = 14;
+  const maskSvg = `<svg width="${sw}" height="${sh}" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="${sw}" height="${sh}" rx="${cornerRadius}" ry="${cornerRadius}" fill="#FFFFFF" /></svg>`;
+  const roundedScreenBuf = await sharp(rawFitScreen)
+    .ensureAlpha()
+    .composite([{ input: Buffer.from(maskSvg), blend: 'dest-in' }])
+    .png()
+    .toBuffer();
+
+  const bezel = 18;
+  const frameW = sw + bezel * 2;
+  const frameH = sh + bezel * 2;
+  const frameLeft = Math.round((1000 - frameW) / 2);
+  const frameTop = isLandscape
+    ? Math.round(135 + (680 - frameH) / 2)
+    : Math.max(82, Math.round(84 + (845 - frameH) / 2));
+
+  const camCx = isLandscape ? frameLeft + Math.round(bezel / 2) : Math.round(frameLeft + frameW / 2);
+  const camCy = isLandscape ? Math.round(frameTop + frameH / 2) : frameTop + Math.round(bezel / 2);
+
+  const tabletFrameSvg = `
+  <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <filter id="studioTabletShadow" x="-18%" y="-18%" width="140%" height="140%">
+        <feDropShadow dx="10" dy="26" stdDeviation="24" flood-color="#120B09" flood-opacity="0.34" />
+        <feDropShadow dx="2" dy="8" stdDeviation="8" flood-color="#120B09" flood-opacity="0.22" />
+      </filter>
+      <linearGradient id="tabletShellGrad" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0%" stop-color="#3E3A3F" />
+        <stop offset="45%" stop-color="#1E1C20" />
+        <stop offset="100%" stop-color="#121013" />
+      </linearGradient>
+    </defs>
+    <rect x="${frameLeft}" y="${frameTop}" width="${frameW}" height="${frameH}" rx="28" fill="url(#tabletShellGrad)" filter="url(#studioTabletShadow)" />
+    <rect x="${frameLeft + 1.5}" y="${frameTop + 1.5}" width="${frameW - 3}" height="${frameH - 3}" rx="26.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1.5" />
+    <rect x="${frameLeft + 4}" y="${frameTop + 4}" width="${frameW - 8}" height="${frameH - 8}" rx="24" fill="#131215" />
+    <circle cx="${camCx}" cy="${camCy}" r="3.2" fill="#2A282E" stroke="#3F3B45" stroke-width="0.8" />
+    <rect x="${frameLeft + bezel - 1}" y="${frameTop + bezel - 1}" width="${sw + 2}" height="${sh + 2}" rx="${cornerRadius + 1}" fill="#09090B" />
+  </svg>`;
+
+  const screenGlassGlintSvg = `
+  <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="glassGlint" x1="0" y1="0" x2="0.7" y2="0.7">
+        <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.06" />
+        <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.01" />
+        <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+      </linearGradient>
+    </defs>
+    <rect x="${frameLeft + bezel}" y="${frameTop + bezel}" width="${sw}" height="${sh}" rx="${cornerRadius}" fill="url(#glassGlint)" />
+  </svg>`;
+
+  return sharp(backdropBuf)
+    .composite([
+      { input: Buffer.from(tabletFrameSvg), top: 0, left: 0 },
+      { input: roundedScreenBuf, top: frameTop + bezel, left: frameLeft + bezel },
+      { input: Buffer.from(screenGlassGlintSvg), top: 0, left: 0 },
+    ])
+    .png()
+    .toBuffer();
+}
+
 export async function generatePinImageWithQuality(params: {
   product: EtsyProduct;
   concept: GeneratedPinConcept;
@@ -499,127 +608,9 @@ export async function generatePinImageWithQuality(params: {
     throw new Error('Invalid pin output path.');
   }
 
-  const productPool = product.pdfPages.length > 0 ? product.pdfPages : product.images;
-  const fallbackSourceUrl =
-    productPool.length > 0
-      ? productPool[Math.max(0, conceptIndex - 1) % productPool.length] || productPool[0]
-      : null;
-  const effectiveSourceUrl = sourceImageUrl || fallbackSourceUrl;
   const resolvedSourceBuf =
     (sourceImageUrl ? await resolveImageUrlToBuffer(sourceImageUrl) : null) ??
     (await resolveProductPreviewBuffer(product, Math.max(0, conceptIndex - 1)));
-
-  if (mode === 'gemini_ai') {
-    const ai = getGeminiClient();
-    const overheadFallbacks = CURATED_PIN_STYLES.filter((s) => !s.hasHumanHands && s.id !== style.id);
-    const maxAttempts = skipQualityCheck ? 1 : 2;
-    let bestBuf: Buffer | null = null;
-    let bestScore = -1;
-    let bestReport: PinQualityReport | null = null;
-    let usedStyle = style;
-
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      const attemptStyle = attempt === 0 ? style : overheadFallbacks[(attempt - 1) % overheadFallbacks.length] ?? style;
-      usedStyle = attemptStyle;
-      const parts: Array<{ text: string } | { inlineData: { data: string; mimeType: string } }> = [];
-
-      if (resolvedSourceBuf) {
-        const resizedRef = await sharp(resolvedSourceBuf).resize(768, 768, { fit: 'inside' }).png().toBuffer();
-        parts.push({
-          inlineData: {
-            data: resizedRef.toString('base64'),
-            mimeType: 'image/png',
-          },
-        });
-      }
-
-      const handConstraint =
-        attempt === 0 && attemptStyle.hasHumanHands
-          ? 'Show ONLY a relaxed, anatomically accurate human hand/wrist in a natural lifestyle pose beside the tablet or mug (natural 5 fingers, realistic skin texture, strictly NO face, NO head, NO distorted fingers, and NO fingers blocking the screen).'
-          : 'Clean overhead/studio lifestyle photography with realistic natural shadows (strictly NO human hands, NO fingers, NO faces, and NO floating fruit or messy clutter).';
-
-      parts.push({
-        text: `Create a photorealistic 50mm DSLR vertical Pinterest pin photograph (full-bleed edge-to-edge portrait 2:3 composition with no white borders) showcasing this digital PDF page from "${product.name}".
-Style & Color Palette: ${attemptStyle.name} — ${attemptStyle.paletteName}.
-Art direction: ${attemptStyle.geminiArtDirection} ${concept.visualPrompt}
-${handConstraint}
-Keep the bottom-right corner unobstructed and include clean, high-contrast editorial typography space featuring the headline "${concept.headlineOverlay}" and subtitle "${concept.subheadlineOverlay}". No messy watermarks or distorted gibberish text.`,
-      });
-
-      let response;
-      try {
-        response = await ai.models.generateContent({
-          model: 'gemini-3.1-flash-lite-image',
-          contents: { parts },
-          config: {
-            imageConfig: {
-              aspectRatio: '3:4',
-            },
-          },
-        });
-      } catch (err) {
-        const raw = formatReadableAiError(err);
-        if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED') || raw.toLowerCase().includes('quota')) {
-          throw new Error(
-            'Gemini AI Image requires a billing-enabled GEMINI_API_KEY (Free Tier image quota is 0). Switch to "Cloudflare AI" or "Editorial" mode.'
-          );
-        }
-        throw new Error(raw);
-      }
-
-      let imageBuffer: Buffer | null = null;
-      for (const part of response.candidates?.[0]?.content?.parts ?? []) {
-        if (part.inlineData?.data) {
-          imageBuffer = Buffer.from(part.inlineData.data, 'base64');
-          break;
-        }
-      }
-
-      if (!imageBuffer) {
-        throw new Error(
-          'Gemini image model did not return image bytes. Verify your billing-enabled GEMINI_API_KEY or switch to Editorial 1000×1500 mode.'
-        );
-      }
-
-      const candidateBuf = await sharp(imageBuffer)
-        .resize(1000, 1500, { fit: 'cover', position: 'centre' })
-        .png({ quality: 92 })
-        .toBuffer();
-
-      if (skipQualityCheck) {
-        bestBuf = candidateBuf;
-        break;
-      }
-
-      const qa = await inspectPinImageQuality(ai, candidateBuf, product.name, concept.headlineOverlay);
-      if (qa.score > bestScore) {
-        bestScore = qa.score;
-        bestBuf = candidateBuf;
-        bestReport = qa;
-      }
-      if (qa.checkedWithAi && qa.approved && qa.score >= 8) {
-        await sharp(candidateBuf).toFile(outputPath);
-        return {
-          imagePath: `/media/pins/${filename}`,
-          qualityReport: qa,
-          styleNameUsed: attemptStyle.name,
-          fellBackToEditorial: false,
-        };
-      }
-      console.warn(`[pinQualityCheck] Gemini AI attempt ${attempt + 1} flagged (${qa.score}/10): ${qa.summary}`);
-    }
-
-    if (bestBuf && (skipQualityCheck || (bestReport?.approved && bestScore >= 8) || !resolvedSourceBuf)) {
-      await sharp(bestBuf).toFile(outputPath);
-      return {
-        imagePath: `/media/pins/${filename}`,
-        qualityReport: bestReport,
-        styleNameUsed: usedStyle.name,
-        fellBackToEditorial: false,
-      };
-    }
-    // Otherwise fall through cleanly to Editorial 1000x1500 composite so a flawed image is never kept
-  }
 
   const fonts = getEditorialFonts();
   const accent = style.accentHex || concept.accentHex || '#C84B78';
@@ -642,8 +633,14 @@ Keep the bottom-right corner unobstructed and include clean, high-contrast edito
     return wordSafe || combined.slice(0, 132).trim();
   };
 
+  const effectiveHeadline =
+    String(concept.headlineOverlay || '').trim() ||
+    String(concept.seoTitle || '').trim() ||
+    String(product.name || '').trim() ||
+    'Digital PDF Printable';
+
   const renderBottomEditorialScrimSvg = (photoDesc: string): string => {
-    const headlineFit = fitWrappedText(fonts.display, concept.headlineOverlay, [54, 48, 44], 800, 2);
+    const headlineFit = fitWrappedText(fonts.display, effectiveHeadline, [54, 48, 44], 800, 2);
     // Keep bottom description inside x=72..802 (maxWidth 730) so Pinterest's bottom-right search icon never hides text
     const descFit = fitWrappedText(fonts.body, photoDesc, [25, 22, 20], 730, 3);
     const headlineLines = headlineFit.lines;
@@ -702,14 +699,29 @@ Keep the bottom-right corner unobstructed and include clean, high-contrast edito
     </svg>`;
   };
 
-  if (mode === 'cloudflare_ai' || mode === 'pollinations_ai') {
-    const geminiAi =
-      process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'
-        ? getGeminiClient()
-        : null;
+  if (mode === 'gemini_ai' || mode === 'cloudflare_ai' || mode === 'pollinations_ai') {
+    const geminiAi = tryGetGeminiClient();
+    if (mode === 'gemini_ai' && !geminiAi) {
+      throw new Error('GEMINI_API_KEY is not configured in server secrets.');
+    }
 
-    const extractedScreen: ExtractedScreen | null =
-      productImgBuf && geminiAi ? await extractSharpScreenContent(geminiAi, productImgBuf) : null;
+    let extractedScreen: ExtractedScreen | null = null;
+    if (productImgBuf) {
+      if (geminiAi) {
+        extractedScreen = await extractSharpScreenContent(geminiAi, productImgBuf);
+      } else {
+        const pMeta = await sharp(productImgBuf).metadata();
+        const pw = pMeta.width || 1000;
+        const ph = pMeta.height || 1000;
+        const ratio = pw / ph;
+        extractedScreen = {
+          screenBuf: productImgBuf,
+          orientation: ratio < 0.92 ? 'portrait' : ratio > 1.08 ? 'landscape' : 'square',
+          aspectRatio: ratio,
+          isDeviceMockup: false,
+        };
+      }
+    }
 
     let visionReferenceSummary = '';
     if (productImgBuf && geminiAi) {
@@ -720,7 +732,7 @@ Keep the bottom-right corner unobstructed and include clean, high-contrast edito
             parts: [
               { inlineData: { data: refThumb.toString('base64'), mimeType: 'image/png' } },
               {
-                text: 'In one concise sentence (max 180 chars), describe only the visual colors, layout, and aesthetic of this printable/planner page (e.g., "cream daily planner layout with soft sage headers, clean checklist rows, and minimal serif typography"). No commentary.',
+                text: 'In one concise sentence (max 180 chars), describe only the colors, brightness, and visual aesthetic of this printable/planner page (e.g., "bright off-white daily planner page with soft sage green headers and clean minimal rows"). No commentary.',
               },
             ],
           },
@@ -738,41 +750,81 @@ Keep the bottom-right corner unobstructed and include clean, high-contrast edito
 
     const cleanSceneMood = (concept.visualPrompt || '')
       .replace(
-        /\b(typography|text|copy|headline|subheadline|overlay|caption|banner|lettering|words|font|title|quote|watermark|watermarks|dark\s+box(?:es)?|graphic\s+space|space\s+for\s+\w+)\b/gi,
+        /\b(typography|text|copy|headline|subheadline|overlay|caption|banner|lettering|words|font|title|quote|watermark|watermarks|dark\s+box(?:es)?|graphic\s+space|space\s+for\s+\w+|hand|hands|finger|fingers|wrist|sleeve|face|faces|head)\b/gi,
         ''
       )
       .replace(/\s{2,}/g, ' ')
       .trim();
 
-    const buildScenePrompt = (
-      targetStyle: PinVisualStyle,
-      extraStrictFraming = false,
-      withReferenceImage = true,
-      refTokenName = 'input_image_0'
-    ): string => {
+    const buildScenePrompt = (targetStyle: PinVisualStyle, extraStrictFraming = false): string => {
       const sceneVariation = targetStyle.buildSceneDescription(tabletOrientationHint);
-      const allowHands = targetStyle.hasHumanHands && !extraStrictFraming;
-      const handAndSurfaceRule = allowHands
-        ? 'Extend one continuous uniform tabletop surface smoothly all the way to the bottom edge (no wall seam at top, no faces, no fruit or ice blobs in glasses; if showing a hand, render natural realistic skin texture with 5 anatomically normal relaxed fingers strictly beside the tablet, never touching the screen).'
-        : 'Extend one continuous uniform tabletop surface smoothly all the way to the bottom edge (no wall seam at top, no human hands, no fingers, no faces, no fruit or ice blobs in glasses).';
-      if (!productImgBuf || !withReferenceImage) {
-        const refScreenDesc = visionReferenceSummary
-          ? `displaying ${visionReferenceSummary}`
-          : 'displaying a clean minimalist digital planner page';
-        return `Vertical 2:3 clean studio lifestyle photograph showcasing "${product.name}": ${sceneVariation} ${cleanSceneMood}. Color palette: ${targetStyle.paletteName}. Sleek ${tabletOrientationHint} ${refScreenDesc}, centered in the upper 65% of the frame with ~12% margin from the top and sides and all four screen corners unobstructed, shot on 50mm f/1.8 DSLR. ${handAndSurfaceRule}`.slice(
-          0,
-          1900
+      const refScreenDesc = visionReferenceSummary
+        ? `displaying ${visionReferenceSummary}`
+        : 'displaying a clean minimalist bright cream digital planner layout';
+      const framingGuard = extraStrictFraming
+        ? 'CRITICAL FRAMING: Keep the entire dark-bezel tablet completely unobstructed inside the upper 65% of the frame with ~12% top and side margins, all 4 screen corners cleanly visible, and ZERO props touching or overlapping the tablet.'
+        : 'Keep the entire dark-bezel tablet cleanly framed in the upper 65% of the frame with ~12% top and side margins and all 4 screen corners completely unobstructed so props never touch the screen.';
+      return `Photorealistic 50mm f/1.8 DSLR vertical 2:3 overhead editorial studio photograph showcasing "${product.name}": ${sceneVariation} ${cleanSceneMood}. The ${tabletOrientationHint} is ${refScreenDesc}. Color palette: ${targetStyle.paletteName}. ${framingGuard} Extend one continuous uniform tabletop surface smoothly all the way to the bottom edge (strictly NO human hands, NO fingers, NO wrists, NO faces, NO second tablet, NO open notebooks with text, NO overlay typography, and NO watermarks). Full-bleed edge-to-edge photograph.`.slice(
+        0,
+        1500
+      );
+    };
+
+    const generateGeminiScene = async (
+      targetStyle: PinVisualStyle,
+      extraStrictFraming = false
+    ): Promise<Buffer> => {
+      const ai = geminiAi ?? getGeminiClient();
+      const parts: Array<{ text: string } | { inlineData: { data: string; mimeType: string } }> = [];
+      if (extractedScreen) {
+        const resizedRef = await sharp(extractedScreen.screenBuf)
+          .resize(768, 768, { fit: 'inside' })
+          .png()
+          .toBuffer();
+        parts.push({
+          inlineData: {
+            data: resizedRef.toString('base64'),
+            mimeType: 'image/png',
+          },
+        });
+      }
+      parts.push({ text: buildScenePrompt(targetStyle, extraStrictFraming) });
+
+      let response;
+      try {
+        response = await ai.models.generateContent({
+          model: 'gemini-3.1-flash-lite-image',
+          contents: { parts },
+          config: {
+            imageConfig: {
+              aspectRatio: '3:4',
+            },
+          },
+        });
+      } catch (err) {
+        const raw = formatReadableAiError(err);
+        if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED') || raw.toLowerCase().includes('quota')) {
+          throw new Error(
+            'Gemini AI Image requires a billing-enabled GEMINI_API_KEY (Free Tier image quota is 0). Switch to "Cloudflare AI", "Pollinations AI", or "Editorial" mode.'
+          );
+        }
+        throw new Error(raw);
+      }
+
+      let imageBuffer: Buffer | null = null;
+      for (const part of response.candidates?.[0]?.content?.parts ?? []) {
+        if (part.inlineData?.data) {
+          imageBuffer = Buffer.from(part.inlineData.data, 'base64');
+          break;
+        }
+      }
+
+      if (!imageBuffer) {
+        throw new Error(
+          'Gemini image model did not return image bytes. Verify your billing-enabled GEMINI_API_KEY or switch to Editorial 1000×1500 mode.'
         );
       }
-      const strictNote = extraStrictFraming
-        ? 'CRITICAL FRAMING: Center the entire tablet cleanly in the upper 65% of the frame with at least 12% margin from the top and side edges, zero hands/fingers/clutter, and all four screen corners unobstructed.'
-        : allowHands
-        ? 'Keep the entire tablet inside the upper 65% of the frame with ~12% margin from the top and side edges and all four screen corners completely unobstructed by any hand, sleeve, leaf, or mug.'
-        : 'Keep the entire tablet inside the upper 65% of the frame with ~12% margin from the top and side edges and all four screen corners visible, with zero hands, fingers, leaves, or mugs touching the tablet.';
-      return `Create a photorealistic vertical 2:3 editorial studio photograph for "${product.name}" featuring a ${tabletOrientationHint} matching the page style and layout of ${refTokenName}. Scene: ${sceneVariation} Color palette: ${targetStyle.paletteName}. Mood: ${cleanSceneMood}. ${strictNote} ${handAndSurfaceRule} Shot on 50mm f/1.8 DSLR, soft natural daylight, crisp lifelike textures, full-bleed edge-to-edge frame.`.slice(
-        0,
-        1900
-      );
+      return imageBuffer;
     };
 
     const generatePollinationsScene = async (
@@ -789,32 +841,7 @@ Keep the bottom-right corner unobstructed and include clean, high-contrast edito
           .replace(/^["']|["']$/g, '')
           .trim();
 
-      const resolvePublicReferenceUrl = (): string | null => {
-        if (!effectiveSourceUrl) return null;
-        if (effectiveSourceUrl.startsWith('https://')) {
-          try {
-            const parsed = new URL(effectiveSourceUrl);
-            const h = parsed.hostname.toLowerCase();
-            if (h === 'localhost' || h === '127.0.0.1' || h.startsWith('10.') || h.startsWith('192.168.')) {
-              return null;
-            }
-            return effectiveSourceUrl;
-          } catch {
-            return null;
-          }
-        }
-        if (effectiveSourceUrl.startsWith('/media/uploads/')) {
-          const base = getAppBaseUrl();
-          if (base.startsWith('https://') && !base.includes('localhost') && !base.includes('127.0.0.1')) {
-            return `${base}${signMediaUrl(effectiveSourceUrl)}`;
-          }
-        }
-        return null;
-      };
-
-      const publicRefUrl = productImgBuf ? resolvePublicReferenceUrl() : null;
-      const refPrompt = buildScenePrompt(targetStyle, extraStrictFraming, true, 'the reference image').slice(0, 950);
-      const textPrompt = buildScenePrompt(targetStyle, extraStrictFraming, false).slice(0, 950);
+      const backdropPrompt = buildScenePrompt(targetStyle, extraStrictFraming).slice(0, 950);
 
       const callPollinations = async (
         modelId: string,
@@ -892,33 +919,26 @@ Keep the bottom-right corner unobstructed and include clean, high-contrast edito
         );
       };
 
-      const candidates: Array<{ model: string; prompt: string; refUrl: string | null }> = [];
-      const refCapableHint = (m: string) =>
-        ['klein', 'kontext', 'seedream', 'nanobanana', 'mai-image', 'flux-2-flex', 'flux.2-flex', 'lightning-image', 'gpt-image'].some(
-          (k) => m.toLowerCase().includes(k)
-        );
+      const candidates: Array<{ model: string; prompt: string }> = [];
 
       if (envPollinationsModel) {
         candidates.push({
           model: envPollinationsModel,
-          prompt: publicRefUrl && refCapableHint(envPollinationsModel) ? refPrompt : textPrompt,
-          refUrl: publicRefUrl && refCapableHint(envPollinationsModel) ? publicRefUrl : null,
+          prompt: backdropPrompt,
         });
-      } else if (pollinationsKey && publicRefUrl) {
-        candidates.push({ model: 'klein', prompt: refPrompt, refUrl: publicRefUrl });
       }
       if (envPollinationsModel !== 'flux') {
-        candidates.push({ model: 'flux', prompt: textPrompt, refUrl: null });
+        candidates.push({ model: 'flux', prompt: backdropPrompt });
       }
       if (envPollinationsModel !== 'zimage') {
-        candidates.push({ model: 'zimage', prompt: textPrompt, refUrl: null });
+        candidates.push({ model: 'zimage', prompt: backdropPrompt });
       }
 
       let lastErr: unknown = null;
       for (const candidate of candidates) {
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
-            return await callPollinations(candidate.model, candidate.prompt, candidate.refUrl);
+            return await callPollinations(candidate.model, candidate.prompt, null);
           } catch (err) {
             lastErr = err;
             const errMsg = err instanceof Error ? err.message : String(err);
@@ -935,10 +955,6 @@ Keep the bottom-right corner unobstructed and include clean, high-contrast edito
             if (attempt === 0 && (errMsg.includes('HTTP 429') || errMsg.toLowerCase().includes('rate limit'))) {
               await new Promise((r) => setTimeout(r, 2500));
               continue;
-            }
-            // If reference-image model failed due to balance/model/ref error, try next fallback model (flux/zimage)
-            if (candidate.refUrl) {
-              break;
             }
             if (isPollinationsQuotaOrRate(errMsg) && candidate === candidates[candidates.length - 1]) {
               throw new Error(
@@ -1066,14 +1082,6 @@ Keep the bottom-right corner unobstructed and include clean, high-contrast edito
           form.append('steps', '25');
         }
 
-        if (productImgBuf) {
-          const refPng = await sharp(productImgBuf)
-            .resize(512, 512, { fit: 'inside', withoutEnlargement: true })
-            .png()
-            .toBuffer();
-          form.append('input_image_0', new Blob([new Uint8Array(refPng)], { type: 'image/png' }), 'product.png');
-        }
-
         const res = await fetch(
           `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfAccountId)}/ai/run/${modelId}`,
           {
@@ -1140,8 +1148,8 @@ Keep the bottom-right corner unobstructed and include clean, high-contrast edito
         throw lastErr instanceof Error ? lastErr : new Error('Cloudflare AI image generation failed.');
       };
 
-      const flux2Prompt = buildScenePrompt(targetStyle, extraStrictFraming, true);
-      const textOnlyPrompt = buildScenePrompt(targetStyle, extraStrictFraming, false);
+      const flux2Prompt = buildScenePrompt(targetStyle, extraStrictFraming);
+      const textOnlyPrompt = buildScenePrompt(targetStyle, extraStrictFraming);
 
       if (cfModel.includes('flux-2')) {
         try {
@@ -1194,10 +1202,14 @@ Keep the bottom-right corner unobstructed and include clean, high-contrast edito
     };
 
     const generateScene =
-      mode === 'pollinations_ai' ? generatePollinationsScene : generateCloudflareScene;
+      mode === 'gemini_ai'
+        ? generateGeminiScene
+        : mode === 'pollinations_ai'
+        ? generatePollinationsScene
+        : generateCloudflareScene;
 
-    const cleanOverheadStyles = CURATED_PIN_STYLES.filter((s) => !s.hasHumanHands && s.id !== style.id);
-    const maxQaAttempts = !skipQualityCheck && geminiAi ? 3 : 1;
+    const alternateStyles = CURATED_PIN_STYLES.filter((s) => s.id !== style.id);
+    const maxQaAttempts = !skipQualityCheck && geminiAi ? 3 : 2;
     const overlaySvg = renderBottomEditorialScrimSvg(buildPhotoDescription());
 
     let bestPinBuf: Buffer | null = null;
@@ -1209,76 +1221,46 @@ Keep the bottom-right corner unobstructed and include clean, high-contrast edito
       const attemptStyle =
         attempt === 0
           ? style
-          : cleanOverheadStyles[(attempt - 1) % Math.max(1, cleanOverheadStyles.length)] ?? style;
-      const strictMode = attempt > 0;
+          : alternateStyles[(attempt - 1) % Math.max(1, alternateStyles.length)] ?? style;
+      const strictFraming = attempt > 0;
 
-      const rawSceneBuf = await generateScene(attemptStyle, strictMode);
+      const rawSceneBuf = await generateScene(attemptStyle, strictFraming);
       let fullBleedBg: Buffer = await sharp(rawSceneBuf)
         .resize(1000, 1500, { fit: 'cover', position: 'centre', kernel: sharp.kernel.lanczos3 })
         .sharpen({ sigma: 0.65 })
         .png()
         .toBuffer();
 
-      let usedScreenCardFallback = false;
+      let screenRestoredOk = !extractedScreen;
       if (geminiAi && extractedScreen) {
-        let restoreResult = await restoreSharpScreenOntoScene(geminiAi, fullBleedBg, extractedScreen);
-        if (!restoreResult.restored && attempt === 0) {
-          // Immediate clean overhead retry if first scene occluded or clipped the tablet screen
-          const retryStyle = cleanOverheadStyles[0] ?? attemptStyle;
-          const retryRaw = await generateScene(retryStyle, true);
-          fullBleedBg = await sharp(retryRaw)
-            .resize(1000, 1500, { fit: 'cover', position: 'centre', kernel: sharp.kernel.lanczos3 })
-            .sharpen({ sigma: 0.65 })
-            .png()
-            .toBuffer();
-          restoreResult = await restoreSharpScreenOntoScene(geminiAi, fullBleedBg, extractedScreen);
-        }
-
+        const restoreResult = await restoreSharpScreenOntoScene(geminiAi, fullBleedBg, extractedScreen);
         if (restoreResult.restored) {
           fullBleedBg = restoreResult.buf;
+          screenRestoredOk = true;
         } else {
-          usedScreenCardFallback = true;
-          // Blur & softly dim raw background first so there is NEVER a double-tablet collision behind our framed tablet
-          const softStudioBg = await sharp(fullBleedBg)
-            .blur(16)
-            .modulate({ brightness: 0.74, saturation: 0.9 })
-            .png()
-            .toBuffer();
-
-          const screenMaxW = extractedScreen.orientation === 'landscape' ? 760 : 560;
-          const screenMaxH = extractedScreen.orientation === 'landscape' ? 560 : 740;
-          const fitScreen = await sharp(extractedScreen.screenBuf)
-            .resize(screenMaxW, screenMaxH, { fit: 'inside', withoutEnlargement: false })
-            .sharpen({ sigma: 0.55 })
-            .png()
-            .toBuffer();
-          const sMeta = await sharp(fitScreen).metadata();
-          const sw = sMeta.width || 540;
-          const sh = sMeta.height || 720;
-          const bezel = 16;
-          const frameW = sw + bezel * 2;
-          const frameH = sh + bezel * 2;
-          const frameLeft = Math.round((1000 - frameW) / 2);
-          const frameTop = Math.max(96, Math.round(110 + (780 - frameH) / 2));
-
-          const tabletSvg = `
-          <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
-            <defs>
-              <filter id="tabletShadow" x="-15%" y="-15%" width="130%" height="130%">
-                <feDropShadow dx="0" dy="20" stdDeviation="22" flood-color="#140D10" flood-opacity="0.34" />
-              </filter>
-            </defs>
-            <rect x="${frameLeft}" y="${frameTop}" width="${frameW}" height="${frameH}" rx="26" fill="#181619" stroke="#363136" stroke-width="2" filter="url(#tabletShadow)" />
-          </svg>`;
-
-          fullBleedBg = await sharp(softStudioBg)
-            .composite([
-              { input: Buffer.from(tabletSvg), top: 0, left: 0 },
-              { input: fitScreen, top: frameTop + bezel, left: frameLeft + bezel },
-            ])
-            .png()
-            .toBuffer();
+          console.warn(
+            `[screenRestore] ${mode} attempt ${attempt + 1}/${maxQaAttempts} could not project clean screen (${restoreResult.reason ?? 'unknown'}); retrying.`
+          );
+          if (attempt < maxQaAttempts - 1) {
+            continue;
+          }
+          // Last resort if all AI tablet frames were occluded/clipped: composite crisp studio tablet over softly blurred scene
+          fullBleedBg = await compositeStudioTabletOntoBackdrop(
+            await sharp(fullBleedBg).blur(14).modulate({ brightness: 0.78, saturation: 0.92 }).png().toBuffer(),
+            extractedScreen
+          );
+          screenRestoredOk = true;
         }
+      } else if (extractedScreen && !geminiAi) {
+        fullBleedBg = await compositeStudioTabletOntoBackdrop(
+          await sharp(fullBleedBg).blur(12).modulate({ brightness: 0.82, saturation: 0.94 }).png().toBuffer(),
+          extractedScreen
+        );
+        screenRestoredOk = true;
+      }
+
+      if (!screenRestoredOk) {
+        continue;
       }
 
       const candidatePinBuf = await sharp(fullBleedBg)
@@ -1296,7 +1278,7 @@ Keep the bottom-right corner unobstructed and include clean, high-contrast edito
         };
       }
 
-      const qa = await inspectPinImageQuality(geminiAi, candidatePinBuf, product.name, concept.headlineOverlay);
+      const qa = await inspectPinImageQuality(geminiAi, candidatePinBuf, product.name, effectiveHeadline);
       if (qa.score > bestScore) {
         bestScore = qa.score;
         bestPinBuf = candidatePinBuf;
@@ -1304,7 +1286,7 @@ Keep the bottom-right corner unobstructed and include clean, high-contrast edito
         bestStyleName = attemptStyle.name;
       }
 
-      if (qa.checkedWithAi && qa.approved && qa.score >= 8 && (!usedScreenCardFallback || attempt >= 1 || qa.score >= 9)) {
+      if (qa.checkedWithAi && qa.approved && qa.score >= 8) {
         await sharp(candidatePinBuf).toFile(outputPath);
         return {
           imagePath: `/media/pins/${filename}`,
@@ -1352,8 +1334,12 @@ Keep the bottom-right corner unobstructed and include clean, high-contrast edito
       const heroTop = Math.round(316 + (680 - heroH) / 2);
       const bottomContentY = heroTop + heroH + 68;
 
-      const headlineLines = wrapLinesForFont(fonts.display, concept.headlineOverlay, 52, 856, 2);
-      const descLines = wrapLinesForFont(fonts.body, buildPhotoDescription(), 26, 856, 3);
+      const headlineFit = fitWrappedText(fonts.display, effectiveHeadline, [52, 46, 42], 856, 2);
+      const descFit = fitWrappedText(fonts.body, buildPhotoDescription(), [26, 23, 21], 856, 3);
+      const headlineLines = headlineFit.lines;
+      const descLines = descFit.lines;
+      const headlineSize = headlineFit.fontSize;
+      const descSize = descFit.fontSize;
       const bulletPoints = sellingPoints.slice(0, 3);
 
       if (!isBannerStyle) {
@@ -1367,11 +1353,11 @@ Keep the bottom-right corner unobstructed and include clean, high-contrast edito
 
         const kickerPath = renderVectorText(fonts.bold, 'INSTANT DIGITAL PDF', 72, 118, 20, '#F6B8CC', 'left', 3.5);
         const headlinePaths = headlineLines
-          .map((line, idx) => renderVectorText(fonts.display, line, 72, 184 + idx * 62, 52, '#FFFFFF', 'left'))
+          .map((line, idx) => renderVectorText(fonts.display, line, 72, 184 + idx * 62, headlineSize, '#FFFFFF', 'left'))
           .join('\n');
         const descPaths = descLines
           .map((line, idx) =>
-            renderVectorText(fonts.body, line, 72, bottomContentY + idx * 38, 26, '#F5ECE6', 'left')
+            renderVectorText(fonts.body, line, 72, bottomContentY + idx * 38, descSize, '#F5ECE6', 'left')
           )
           .join('\n');
         const bulletsStartY = bottomContentY + descLines.length * 38 + 42;
@@ -1418,11 +1404,11 @@ Keep the bottom-right corner unobstructed and include clean, high-contrast edito
       // Landscape Variant B: Style-matched pastel tinted studio canvas + full-width sharp uncropped photo
       const kickerPath = renderVectorText(fonts.bold, 'DIGITAL PDF DOWNLOAD', 500, 114, 19, accent, 'center', 3.5);
       const headlinePaths = headlineLines
-        .map((line, idx) => renderVectorText(fonts.display, line, 500, 182 + idx * 62, 50, style.textHex, 'center'))
+        .map((line, idx) => renderVectorText(fonts.display, line, 500, 182 + idx * 62, Math.min(50, headlineSize), style.textHex, 'center'))
         .join('\n');
       const descPaths = descLines
         .map((line, idx) =>
-          renderVectorText(fonts.body, line, 500, bottomContentY + idx * 38, 26, style.mutedTextHex, 'center')
+          renderVectorText(fonts.body, line, 500, bottomContentY + idx * 38, descSize, style.mutedTextHex, 'center')
         )
         .join('\n');
       const bulletsStartY = bottomContentY + descLines.length * 38 + 42;
@@ -1507,17 +1493,21 @@ Keep the bottom-right corner unobstructed and include clean, high-contrast edito
     const pageTop = Math.round(284 + (770 - pageH) / 2);
     const bottomCopyTop = pageTop + pageH + 54;
 
-    const headlineLines = wrapLinesForFont(fonts.display, concept.headlineOverlay, 48, 840, 2);
-    const descLines = wrapLinesForFont(fonts.body, buildPhotoDescription(), 24, 820, 3);
-    const bulletLine = sellingPoints[0] ? wrapLinesForFont(fonts.bold, `· ${sellingPoints[0]}`, 21, 780, 1)[0] || '' : '';
+    const headlineFit = fitWrappedText(fonts.display, effectiveHeadline, [48, 44, 40], 840, 2);
+    const descFit = fitWrappedText(fonts.body, buildPhotoDescription(), [24, 22, 20], 760, 3);
+    const headlineLines = headlineFit.lines;
+    const descLines = descFit.lines;
+    const headlineSize = headlineFit.fontSize;
+    const descSize = descFit.fontSize;
+    const bulletLine = sellingPoints[0] ? wrapLinesForFont(fonts.bold, `· ${sellingPoints[0]}`, 21, 740, 1)[0] || '' : '';
 
     const kickerPath = renderVectorText(fonts.bold, 'INSTANT DIGITAL PDF', 500, 102, 19, accent, 'center', 3.5);
     const headlinePaths = headlineLines
-      .map((line, idx) => renderVectorText(fonts.display, line, 500, 166 + idx * 58, 48, style.textHex, 'center'))
+      .map((line, idx) => renderVectorText(fonts.display, line, 500, 166 + idx * 58, headlineSize, style.textHex, 'center'))
       .join('\n');
     const descPaths = descLines
       .map((line, idx) =>
-        renderVectorText(fonts.body, line, 500, bottomCopyTop + idx * 34, 24, style.mutedTextHex, 'center')
+        renderVectorText(fonts.body, line, 500, bottomCopyTop + idx * 34, descSize, style.mutedTextHex, 'center')
       )
       .join('\n');
     const bulletY = bottomCopyTop + descLines.length * 34 + 34;
@@ -1559,17 +1549,17 @@ Keep the bottom-right corner unobstructed and include clean, high-contrast edito
   }
 
   // Fallback full-bleed 1000 x 1500 studio layout when no product image is uploaded
-  const headlineLines = wrapLinesForFont(fonts.display, concept.headlineOverlay, 56, 820, 3);
-  const subLines = wrapLinesForFont(fonts.body, concept.subheadlineOverlay, 27, 780, 2);
+  const fallbackHeadlineFit = fitWrappedText(fonts.display, effectiveHeadline, [56, 48, 42], 820, 3);
+  const fallbackSubFit = fitWrappedText(fonts.body, concept.subheadlineOverlay, [27, 24, 21], 780, 2);
   const titleLines = wrapLinesForFont(fonts.display, product.name, 38, 660, 2);
   const bulletLines = sellingPoints.slice(0, 3);
 
   const kickerPath = renderVectorText(fonts.bold, 'DIGITAL PDF · INSTANT DOWNLOAD', 500, 128, 20, accent, 'center', 3.5);
-  const headlinePaths = headlineLines
-    .map((line, idx) => renderVectorText(fonts.display, line, 500, 224 + idx * 68, 56, '#22181C', 'center'))
+  const headlinePaths = fallbackHeadlineFit.lines
+    .map((line, idx) => renderVectorText(fonts.display, line, 500, 224 + idx * 68, fallbackHeadlineFit.fontSize, '#22181C', 'center'))
     .join('\n');
-  const subPaths = subLines
-    .map((line, idx) => renderVectorText(fonts.body, line, 500, 446 + idx * 36, 27, '#6E5A61', 'center'))
+  const subPaths = fallbackSubFit.lines
+    .map((line, idx) => renderVectorText(fonts.body, line, 500, 446 + idx * 36, fallbackSubFit.fontSize, '#6E5A61', 'center'))
     .join('\n');
   const cardTitlePaths = titleLines
     .map((line, idx) => renderVectorText(fonts.display, line, 500, 740 + idx * 48, 38, '#22181C', 'center'))

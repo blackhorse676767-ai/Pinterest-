@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { GeneratedPin, PinterestBoard, PinterestStatus } from '../src/types.ts';
 import { addHistoryEntry, db, PINS_DIR } from './db.ts';
+import { stripPinNumberingSuffix } from './gemini.ts';
 
 const PINTEREST_SCOPES = 'boards:read,boards:write,pins:read,pins:write,user_accounts:read';
 
@@ -478,12 +479,22 @@ export async function publishPinToPinterest(
       .trim()
       .slice(0, 800);
 
+    const rawTitle = (
+      String(pin.seoTitle || '').trim() ||
+      String(pin.headlineOverlay || '').trim() ||
+      String(pin.productName || '').trim() ||
+      'Digital PDF Printable'
+    )
+      .replace(/\s+/g, ' ')
+      .trim();
+    const cleanTitle = (stripPinNumberingSuffix(rawTitle) || rawTitle).slice(0, 100);
+
     const payload = {
       board_id: targetBoardId,
-      title: pin.seoTitle.slice(0, 100),
+      title: cleanTitle,
       description: fullDescription,
       link: pin.etsyUrl,
-      alt_text: `${pin.productName} - ${pin.headlineOverlay}`.slice(0, 500),
+      alt_text: `${pin.productName} - ${pin.headlineOverlay || cleanTitle}`.slice(0, 500),
       media_source: {
         source_type: 'image_base64',
         content_type: 'image/png',

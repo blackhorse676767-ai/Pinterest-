@@ -978,11 +978,22 @@ export function updateAutomationSettings(patch: Partial<{
     patch.runTimesPkt !== undefined ||
     patch.pinsPerDay !== undefined ||
     patch.scheduledDate !== undefined ||
+    patch.scheduleDateMode !== undefined ||
+    (patch.enabled === true && !current.enabled);
+
+  const singleBatchTimeEdited =
+    patch.runTimeUtc !== undefined ||
+    patch.scheduleTimingMode !== undefined ||
+    patch.scheduledDate !== undefined ||
+    patch.scheduleDateMode !== undefined ||
     (patch.enabled === true && !current.enabled);
 
   let nextLastRunDate = current.lastRunDate;
   if (nextScheduledDate && nextScheduledDate > pktNow.dateStr) {
     nextCompletedSlots = [];
+    if (nextLastRunDate === pktNow.dateStr) {
+      nextLastRunDate = null;
+    }
   } else if (nextTimingMode === 'spread_times' && timingEdited) {
     const kept = new Set<number>(
       patch.runTimesPkt !== undefined || patch.scheduleTimingMode === 'spread_times' ? [] : nextCompletedSlots
@@ -990,13 +1001,20 @@ export function updateAutomationSettings(patch: Partial<{
     nextRunTimesPkt.slice(0, nextPinsPerDay).forEach((timeStr, idx) => {
       const [hStr, mStr] = timeStr.split(':');
       const slotMinutes = Number(hStr) * 60 + Number(mStr);
-      if (Number.isFinite(slotMinutes) && slotMinutes < pktNow.totalMinutes - 20) {
+      if (Number.isFinite(slotMinutes) && slotMinutes < pktNow.totalMinutes - 10) {
         kept.add(idx);
       }
     });
     nextCompletedSlots = Array.from(kept).sort((a, b) => a - b);
     if (nextCompletedSlots.length < nextPinsPerDay && nextLastRunDate === pktNow.dateStr) {
       nextLastRunDate = null;
+    }
+  } else if (nextTimingMode === 'single_batch' && singleBatchTimeEdited) {
+    const [targetHStr, targetMStr] = nextRunTime.split(':');
+    const targetMinutes = Number(targetHStr) * 60 + Number(targetMStr);
+    if (Number.isFinite(targetMinutes) && targetMinutes >= pktNow.totalMinutes - 10) {
+      nextLastRunDate = null;
+      nextCompletedSlots = [];
     }
   }
 

@@ -528,9 +528,9 @@ export async function restoreSharpScreenOntoScene(
 
     const rawQuad = [parsed.topLeft, parsed.topRight, parsed.bottomRight, parsed.bottomLeft];
     const inBounds = rawQuad.every(
-      (p) => Number.isFinite(p.x) && Number.isFinite(p.y) && p.x >= 45 && p.x <= 955 && p.y >= 45 && p.y <= 700
+      (p) => Number.isFinite(p.x) && Number.isFinite(p.y) && p.x >= 40 && p.x <= 960 && p.y >= 40 && p.y <= 735
     );
-    if (!inBounds || !isConvexQuad(rawQuad) || quadArea(rawQuad) < 90000) {
+    if (!inBounds || !isConvexQuad(rawQuad) || quadArea(rawQuad) < 75000) {
       return { restored: false, buf: targetSceneBuf, reason: 'small_or_clipped' };
     }
 
@@ -551,19 +551,43 @@ export async function restoreSharpScreenOntoScene(
       2;
     const targetRatio = targetW / Math.max(1, targetH);
 
-    if (Math.max(extracted.aspectRatio / targetRatio, targetRatio / extracted.aspectRatio) > 1.28) {
+    if (Math.max(extracted.aspectRatio / targetRatio, targetRatio / extracted.aspectRatio) > 1.42) {
       return { restored: false, buf: targetSceneBuf, reason: 'aspect_mismatch' };
     }
 
-    // Fit extracted screen cleanly without stretching or clipping tabs when aspect ratios differ slightly
+    // Fit extracted screen cleanly without stretching or clipping tabs, matching PDF page margin color
     let preparedScreenBuf = extracted.screenBuf;
-    if (Math.abs(extracted.aspectRatio - targetRatio) > 0.04) {
+    if (Math.abs(extracted.aspectRatio - targetRatio) > 0.03) {
+      const sampleRaw = await sharp(extracted.screenBuf).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+      const sw0 = sampleRaw.info.width;
+      const sh0 = sampleRaw.info.height;
+      const cornerCoords = [
+        [4, 4],
+        [Math.max(0, sw0 - 5), 4],
+        [4, Math.max(0, sh0 - 5)],
+        [Math.max(0, sw0 - 5), Math.max(0, sh0 - 5)],
+      ];
+      let sr = 0;
+      let sg = 0;
+      let sb = 0;
+      for (const [cx, cy] of cornerCoords) {
+        const idx = (cy * sw0 + cx) * 4;
+        sr += sampleRaw.data[idx];
+        sg += sampleRaw.data[idx + 1];
+        sb += sampleRaw.data[idx + 2];
+      }
+      const padBg = {
+        r: Math.round(sr / 4),
+        g: Math.round(sg / 4),
+        b: Math.round(sb / 4),
+        alpha: 1,
+      };
       const fitW = Math.max(400, Math.round(targetW * 1.4));
       const fitH = Math.max(400, Math.round(targetH * 1.4));
       preparedScreenBuf = await sharp(extracted.screenBuf)
         .resize(fitW, fitH, {
           fit: 'contain',
-          background: { r: 248, g: 247, b: 244, alpha: 1 },
+          background: padBg,
         })
         .png()
         .toBuffer();

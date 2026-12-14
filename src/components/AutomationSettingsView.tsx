@@ -381,7 +381,7 @@ export function AutomationSettingsView({
             <div>
               <div className="text-sm font-semibold text-[#22181C]">Server-Side Daily Scheduler</div>
               <p className="text-xs text-[#6B5860]">
-                Selects the next product daily, picks fresh random pages from uploaded PDFs, and renders varied realistic styles, colors, and occasional human-hand mockups.
+                Selects the next product daily, picks fresh random pages from uploaded PDFs, and renders realistic AI lifestyle tablet photography with your exact PDF screen and strict quality checks.
               </p>
             </div>
             <button
@@ -400,6 +400,27 @@ export function AutomationSettingsView({
               />
             </button>
           </div>
+
+          {enabled && (publishingMode !== 'auto' || !autoPublishConfirmed) && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#F3D0DC] bg-[#FDF6F8] px-4 py-3 text-xs text-[#9D174D]">
+              <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>
+                  Scheduler is set to <strong>Manual Approval</strong>, so pins will generate into Awaiting Approval instead of publishing automatically at your scheduled time.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPublishingMode('auto');
+                  setAutoPublishConfirmed(true);
+                }}
+                className="rounded-lg bg-[#C83E6B] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#B0305B] shrink-0"
+              >
+                Enable Auto-Publish Now
+              </button>
+            </div>
+          )}
 
           {/* Pins per day & Timing Mode */}
           <div className="space-y-4">
@@ -1038,7 +1059,7 @@ export function AutomationSettingsView({
               >
                 cron-job.org <ExternalLink className="h-3 w-3" />
               </a>{' '}
-              (every 15 minutes or once daily after your PKT run time) to wake the server and run due pins:
+              and set it to run <strong>every 5 minutes</strong> so Railway wakes up promptly and publishes on time without timing out:
             </p>
             <div className="flex items-center gap-2 rounded-lg border border-[#EAE0D8] bg-[#FAF6F2] p-2">
               <code className="flex-1 truncate font-mono text-[11px] text-[#22181C]">{cronTickUrl}</code>

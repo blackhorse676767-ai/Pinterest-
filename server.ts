@@ -41,6 +41,7 @@ import {
   runDailyAutomationCycle,
   runPinGenerationForProduct,
   startDailyScheduler,
+  triggerDueScheduleTick,
 } from './server/automation.ts';
 import {
   claimInitialOwnerPassword,
@@ -897,8 +898,14 @@ async function startServer() {
       return;
     }
     try {
-      const outcome = await checkAndRunDueSchedule();
-      res.json({ ok: true, ...outcome, settings: getAutomationSettings() });
+      const wait = req.query.wait === '1' || req.query.wait === 'true';
+      if (wait) {
+        const outcome = await checkAndRunDueSchedule();
+        res.json({ ok: true, ...outcome, settings: getAutomationSettings() });
+        return;
+      }
+      const tickOutcome = triggerDueScheduleTick();
+      res.json({ ok: true, ...tickOutcome, settings: getAutomationSettings() });
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Scheduler tick failed.' });
     }

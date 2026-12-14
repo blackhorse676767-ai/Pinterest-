@@ -24,9 +24,9 @@ export interface PickedProductPage {
 
 export const CURATED_PIN_STYLES: PinVisualStyle[] = [
   {
-    id: 'sunlit_cafe_hands',
-    name: 'Sunlit Cafe & Knit Sleeves',
-    hasHumanHands: true,
+    id: 'sunlit_oak_cafe',
+    name: 'Sunlit Oak & Ceramic Espresso',
+    hasHumanHands: false,
     paletteName: 'Warm Oak & Cream Caramel',
     scrimHex: '#1D1411',
     kickerHex: '#F7D2A8',
@@ -36,13 +36,13 @@ export const CURATED_PIN_STYLES: PinVisualStyle[] = [
     textHex: '#251A16',
     mutedTextHex: '#634D44',
     geminiArtDirection:
-      'Clean sunlit cafe editorial photo on warm honey oak wood with a matte cream ceramic latte cup and one relaxed natural human hand in a cream knit sleeve holding a slim brass pen beside the tablet (5 natural fingers, strictly NO face or head).',
+      'Sunlit warm honey-oak desk flatlay with soft diagonal morning window shadows, sleek tablet centered in upper frame beside a solid matte cream ceramic latte cup and slim brass pen (no hands, no faces).',
     buildSceneDescription: (tabletHint) =>
-      `Clean 2:3 editorial studio photograph on a continuous warm sunlit honey-oak table. Center a ${tabletHint} cleanly in the upper 65% of the frame with ~12% margin from the top and side edges so all four screen corners stay completely unobstructed. In the upper-side margin beside the tablet, show one relaxed natural human hand emerging from a cream knit sleeve gently resting on a closed linen notebook next to a matte cream ceramic latte cup (anatomically accurate 5 fingers, realistic skin texture, strictly NO face, NO head, NO fingers overlapping the screen). Keep the lower quarter continuous uncluttered honey-oak wood grain.`,
+      `Overhead 2:3 editorial studio photograph on continuous warm sunlit honey-oak wood bathed in soft diagonal morning window light. Center a ${tabletHint} cleanly in the upper 65% of the frame with ~12% margin from the top and side edges and all four screen corners completely unobstructed, styled delicately in the upper-right margin beside a solid matte cream ceramic espresso cup and slim brass pen. Keep the lower quarter continuous uncluttered honey-oak wood grain. Strictly NO human hands, NO fingers, NO faces, and NO clutter touching the tablet.`,
   },
   {
     id: 'sage_botanical_desk',
-    name: 'Sage Linen & Botanicals',
+    name: 'Sage Linen & Eucalyptus',
     hasHumanHands: false,
     paletteName: 'Soft Sage & Eucalyptus Cream',
     scrimHex: '#101E18',
@@ -53,9 +53,9 @@ export const CURATED_PIN_STYLES: PinVisualStyle[] = [
     textHex: '#15251E',
     mutedTextHex: '#4B6357',
     geminiArtDirection:
-      'Serene natural morning daylight flatlay on soft sage-green washed linen and cream travertine stone, handmade olive ceramic matcha mug, fresh eucalyptus stems, crisp editorial DSLR photography.',
+      'Serene natural morning daylight flatlay on soft sage-green washed linen over pale travertine stone, sleek tablet beside a matte olive ceramic matcha mug and fresh eucalyptus sprigs (no hands, no faces).',
     buildSceneDescription: (tabletHint) =>
-      `Overhead 2:3 editorial photograph on soft muted sage-green washed linen draped over pale travertine marble in crisp morning daylight. Center a ${tabletHint} cleanly in the upper-middle frame with ~12% margin from the top and side edges and all four screen corners clearly visible, styled beside a solid matte olive ceramic mug and fresh eucalyptus sprigs. Keep the lower quarter continuous uncluttered sage linen and stone surface.`,
+      `Overhead 2:3 editorial studio photograph on soft muted sage-green washed linen draped smoothly over pale travertine marble in crisp morning daylight. Center a ${tabletHint} cleanly in the upper 65% of the frame with ~12% margin from the top and side edges and all four screen corners completely visible, styled in the upper corner beside a solid matte olive ceramic mug and fresh eucalyptus sprigs. Keep the lower quarter continuous uncluttered sage linen and stone. Strictly NO human hands, NO fingers, NO faces, and NO leaves overlapping the screen.`,
   },
   {
     id: 'dusty_rose_champagne',
@@ -70,14 +70,14 @@ export const CURATED_PIN_STYLES: PinVisualStyle[] = [
     textHex: '#26141C',
     mutedTextHex: '#6C4F5B',
     geminiArtDirection:
-      'Minimalist blush champagne travertine flatlay in soft golden morning window light, rose-gold metal pen, solid blush ceramic teacup, cream silk ribbon and clean soft peony stem.',
+      'Minimalist blush champagne travertine flatlay in soft golden morning window light, sleek tablet flanked by a rose-gold pen, matte blush ceramic teacup, and delicate peony stem (no hands, no faces).',
     buildSceneDescription: (tabletHint) =>
-      `Overhead 2:3 editorial lifestyle photograph on blush-toned champagne travertine stone bathed in soft morning window light. Place a ${tabletHint} cleanly centered in the upper-middle frame with ~12% top and side margins and all four screen corners visible, flanked minimally by a sleek rose-gold pen, a solid matte blush ceramic teacup, and a delicate peony stem on the edge. Keep the lower quarter continuous uncluttered warm stone.`,
+      `Overhead 2:3 luxury lifestyle photograph on smooth blush-toned champagne travertine stone bathed in soft morning window light. Center a ${tabletHint} cleanly in the upper 65% of the frame with ~12% top and side margins and all four screen corners completely unobstructed, styled minimally in the upper margin with a sleek rose-gold pen, solid matte blush ceramic teacup, and soft peony stem. Keep the lower quarter continuous uncluttered warm stone. Strictly NO human hands, NO fingers, and NO faces.`,
   },
   {
-    id: 'stylus_hand_linen',
-    name: 'Warm Linen & Stylus Hand',
-    hasHumanHands: true,
+    id: 'oatmeal_linen_clay',
+    name: 'Oatmeal Linen & Terracotta',
+    hasHumanHands: false,
     paletteName: 'Oatmeal Linen & Terracotta Clay',
     scrimHex: '#201511',
     kickerHex: '#F4C5A3',
@@ -87,13 +87,13 @@ export const CURATED_PIN_STYLES: PinVisualStyle[] = [
     textHex: '#261813',
     mutedTextHex: '#6A5147',
     geminiArtDirection:
-      'Clean lifestyle photograph on sunlit warm oatmeal linen showing one relaxed natural hand in an oatmeal knit cuff holding a white digital stylus beside the outer bezel of the tablet next to a speckled terracotta mug (5 natural fingers, strictly NO face or head).',
+      'Warm sunlit oatmeal woven linen flatlay with a sleek tablet beside a speckled terracotta mug, sleek white digital stylus resting cleanly beside the bezel, and soft window shadows (no hands, no faces).',
     buildSceneDescription: (tabletHint) =>
-      `Realistic 2:3 editorial photograph on sunlit warm oatmeal woven linen. Center a ${tabletHint} cleanly in the upper 65% of the frame with ~12% top and side margins and all four screen corners completely unobstructed. Show one natural human hand in a soft oatmeal knit sleeve holding a sleek white digital stylus resting cleanly beside the outer right bezel (anatomically natural 5 fingers, realistic skin, strictly NO face, NO head, NO hand touching or blocking the screen face), with a solid speckled terracotta ceramic mug in the upper corner. Keep the lower quarter continuous uncluttered linen.`,
+      `Realistic overhead 2:3 editorial photograph on sunlit warm oatmeal woven natural linen. Center a ${tabletHint} cleanly in the upper 65% of the frame with ~12% top and side margins and all four screen corners completely unobstructed. Rest a sleek white digital stylus neatly on the linen beside the tablet bezel and place a solid speckled terracotta ceramic mug in the upper-left corner. Keep the lower quarter continuous uncluttered linen. Strictly NO human hands, NO fingers, and NO faces.`,
   },
   {
     id: 'coastal_sky_rattan',
-    name: 'Coastal Sky & Woven Rattan',
+    name: 'Coastal Limestone & Rattan',
     hasHumanHands: false,
     paletteName: 'Misty Sky Blue & Warm Sand',
     scrimHex: '#101A24',
@@ -104,14 +104,14 @@ export const CURATED_PIN_STYLES: PinVisualStyle[] = [
     textHex: '#14202B',
     mutedTextHex: '#4B5F70',
     geminiArtDirection:
-      'Breezy sunlit coastal desk flatlay on pale sand limestone and natural woven rattan coaster, misty sky-blue stoneware mug, silver pen, airy morning seaside window light.',
+      'Breezy sunlit coastal flatlay on pale sand limestone and woven natural rattan coaster, sleek tablet beside a misty sky-blue stoneware mug and slim silver pen (no hands, no faces).',
     buildSceneDescription: (tabletHint) =>
-      `Crisp overhead 2:3 lifestyle photograph on sun-washed warm sand limestone beside a woven natural rattan coaster in bright airy morning daylight. Center a ${tabletHint} cleanly in the upper-middle frame with ~12% margin from the top and side edges and all four screen corners visible, styled lightly with a solid misty sky-blue glazed ceramic mug and slim silver pen. Keep the lower quarter continuous uncluttered pale sand stone.`,
+      `Crisp overhead 2:3 coastal lifestyle photograph on sun-washed warm sand limestone beside a woven natural rattan coaster in bright airy morning daylight. Center a ${tabletHint} cleanly in the upper 65% of the frame with ~12% top and side margins and all four screen corners completely visible, styled lightly in the upper margin with a solid misty sky-blue glazed ceramic mug and slim silver pen. Keep the lower quarter continuous uncluttered pale sand stone. Strictly NO human hands, NO fingers, and NO faces.`,
   },
   {
-    id: 'nordic_birch_hands',
-    name: 'Nordic Birch & Cozy Hands',
-    hasHumanHands: true,
+    id: 'nordic_birch_minimal',
+    name: 'Nordic Birch & Soft Shadows',
+    hasHumanHands: false,
     paletteName: 'Pale Birch & Charcoal Slate',
     scrimHex: '#14181F',
     kickerHex: '#D5E1EE',
@@ -121,13 +121,13 @@ export const CURATED_PIN_STYLES: PinVisualStyle[] = [
     textHex: '#181E27',
     mutedTextHex: '#556070',
     geminiArtDirection:
-      'Scandinavian minimalist bright birch desk with soft window shadows, one relaxed natural hand in a soft slate-blue sweater cuff reaching toward a matte white ceramic mug beside the tablet (5 natural fingers, strictly NO face or head).',
+      'Scandinavian minimalist pale birch wood desk with soft northern window shadows, sleek tablet beside a matte white ceramic tumbler and closed slate-grey linen notebook (no hands, no faces).',
     buildSceneDescription: (tabletHint) =>
-      `Minimalist Scandinavian 2:3 editorial photograph on pale birch wood in crisp northern window light with soft dappled shadows. Center a ${tabletHint} cleanly in the upper 65% of the frame with ~12% top and side margins beside a matte white ceramic tumbler and closed slate-grey linen notebook, with one relaxed natural human hand in a soft slate-blue sweater cuff resting calmly beside the ceramic mug (anatomically accurate 5 fingers, realistic skin, strictly NO face, NO head, NO fingers overlapping the tablet screen). Keep the lower quarter continuous uncluttered birch wood.`,
+      `Minimalist Scandinavian overhead 2:3 editorial photograph on pale birch wood in crisp northern window light with soft dappled architectural shadows. Center a ${tabletHint} cleanly in the upper 65% of the frame with ~12% top and side margins and all four screen corners unobstructed, styled minimally in the upper margin beside a matte white ceramic tumbler and slim charcoal stylus. Keep the lower quarter continuous uncluttered birch wood. Strictly NO human hands, NO fingers, and NO faces.`,
   },
   {
     id: 'terracotta_golden_hour',
-    name: 'Terracotta & Golden Hour',
+    name: 'Walnut & Golden Hour Glow',
     hasHumanHands: false,
     paletteName: 'Sunlit Terracotta & Amber Glow',
     scrimHex: '#24140D',
@@ -138,13 +138,13 @@ export const CURATED_PIN_STYLES: PinVisualStyle[] = [
     textHex: '#2B170F',
     mutedTextHex: '#6F4E3F',
     geminiArtDirection:
-      'Warm golden-hour overhead editorial desk bathed in diagonal amber sunlight and soft window blind shadows, slim brass pen, solid terracotta ceramic dish, warm walnut wood and cream linen.',
+      'Warm golden-hour walnut wood desk bathed in diagonal amber sunlight and soft window blind shadows, sleek tablet with a slim brass pen and warm terracotta dish (no hands, no faces).',
     buildSceneDescription: (tabletHint) =>
-      `Clean overhead 2:3 editorial photograph bathed in warm golden-hour sunlight casting soft diagonal window shadows across natural walnut wood and warm terracotta linen. Center a ${tabletHint} cleanly in the upper-middle frame with ~12% top and side margins and all four screen corners completely visible, styled minimally with a slim brass pen. Keep the lower quarter continuous sunlit walnut tabletop.`,
+      `Clean overhead 2:3 editorial photograph bathed in warm golden-hour sunlight casting soft diagonal window-blind shadows across rich natural walnut wood. Center a ${tabletHint} cleanly in the upper 65% of the frame with ~12% top and side margins and all four screen corners completely visible, styled minimally with a slim brass pen resting beside it. Keep the lower quarter continuous sunlit walnut tabletop. Strictly NO human hands, NO fingers, and NO faces.`,
   },
   {
     id: 'lavender_dusk_studio',
-    name: 'Lavender Linen & Pearl Studio',
+    name: 'Lavender Linen & Pearl Stone',
     hasHumanHands: false,
     paletteName: 'Soft Lavender & Pearl Cream',
     scrimHex: '#181224',
@@ -155,13 +155,13 @@ export const CURATED_PIN_STYLES: PinVisualStyle[] = [
     textHex: '#1F172E',
     mutedTextHex: '#5E5078',
     geminiArtDirection:
-      'Dreamy pastel lavender-grey linen flatlay in diffused studio light, pearl-glazed ceramic teacup, silver stylus, crisp serene aesthetic.',
+      'Dreamy pale dusty-lavender linen and smooth cream marble flatlay in soft studio light, sleek tablet beside a pearl ceramic teacup and silver stylus (no hands, no faces).',
     buildSceneDescription: (tabletHint) =>
-      `Overhead 2:3 editorial flatlay on pale dusty-lavender woven linen and smooth cream marble in soft diffused morning light. Center a ${tabletHint} cleanly in the upper-middle frame with ~12% margin from the top and side edges and all four screen corners visible, surrounded lightly by a pearl-white ceramic teacup and sleek silver stylus. Keep the lower quarter continuous uncluttered lavender linen.`,
+      `Overhead 2:3 editorial flatlay on pale dusty-lavender woven linen beside smooth cream marble in soft diffused morning studio light. Center a ${tabletHint} cleanly in the upper 65% of the frame with ~12% top and side margins and all four screen corners completely unobstructed, styled lightly with a pearl-white ceramic teacup and sleek silver stylus in the upper margin. Keep the lower quarter continuous uncluttered lavender linen. Strictly NO human hands, NO fingers, and NO faces.`,
   },
   {
     id: 'moody_walnut_amber',
-    name: 'Walnut Desk & Espresso Amber',
+    name: 'Dark Espresso & Warm Amber',
     hasHumanHands: false,
     paletteName: 'Deep Espresso & Warm Gold',
     scrimHex: '#17110D',
@@ -172,13 +172,13 @@ export const CURATED_PIN_STYLES: PinVisualStyle[] = [
     textHex: '#201812',
     mutedTextHex: '#645242',
     geminiArtDirection:
-      'Clean overhead moody walnut study desk in warm afternoon light with solid ceramic espresso cup, soft glowing candle in upper corner, and closed leather notebook (no hands, no faces).',
+      'Rich moody dark walnut study desk in warm golden afternoon light, sleek tablet with a dark stoneware espresso cup and warm amber glass candle in the upper corner (no hands, no faces).',
     buildSceneDescription: (tabletHint) =>
-      `Clean overhead 2:3 editorial photograph on continuous rich dark walnut wood in warm golden afternoon window light. Center a ${tabletHint} cleanly in the upper-middle frame with ~12% top and side margins and all four screen corners visible, lightly styled in the upper corner with a solid dark stoneware espresso cup and warm amber candle. Keep the lower quarter continuous natural walnut wood with no extra clutter.`,
+      `Clean overhead 2:3 editorial photograph on continuous rich dark walnut wood in warm golden afternoon window light. Center a ${tabletHint} cleanly in the upper 65% of the frame with ~12% top and side margins and all four screen corners visible, lightly styled in the upper outer corner with a solid dark stoneware espresso cup and warm amber glass candle. Keep the lower quarter continuous natural walnut wood. Strictly NO human hands, NO fingers, and NO faces.`,
   },
   {
     id: 'greenhouse_sunroom',
-    name: 'Sunroom Cedar & Monstera Light',
+    name: 'Sunroom Cedar & Leaf Shadows',
     hasHumanHands: false,
     paletteName: 'Warm Cedar & Botanical Emerald',
     scrimHex: '#111D15',
@@ -189,9 +189,9 @@ export const CURATED_PIN_STYLES: PinVisualStyle[] = [
     textHex: '#16241B',
     mutedTextHex: '#4B6353',
     geminiArtDirection:
-      'Sun-drenched indoor botanical sunroom cedar table, soft leaf shadows dancing in sunlight, solid matte ceramic cup, warm natural organic editorial photography.',
+      'Sun-drenched natural cedar table in an airy botanical sunroom with soft leaf shadows, sleek tablet beside a solid ceramic mug and green pothos leaves at the top corner (no hands, no faces).',
     buildSceneDescription: (tabletHint) =>
-      `Crisp overhead 2:3 lifestyle photograph on a sun-drenched natural cedar table inside an airy botanical sunroom with soft dappled leaf shadows. Center a ${tabletHint} cleanly in the upper-middle frame with ~12% top and side margins and all four screen corners visible, accented lightly at the upper outer corner with green pothos leaves and a solid ceramic mug. Keep the lower quarter continuous sunlit cedar tabletop.`,
+      `Crisp overhead 2:3 lifestyle photograph on a sun-drenched natural cedar table inside an airy botanical sunroom with soft dappled leaf shadows. Center a ${tabletHint} cleanly in the upper 65% of the frame with ~12% top and side margins and all four screen corners completely visible, accented lightly in the upper-left corner with green pothos leaves and a solid ceramic mug. Keep the lower quarter continuous sunlit cedar tabletop. Strictly NO human hands, NO fingers, and NO leaves touching the tablet.`,
   },
 ];
 
@@ -205,31 +205,12 @@ function shuffleCrypto<T>(items: T[]): T[] {
 }
 
 export function pickVariedStyles(count: number): PinVisualStyle[] {
-  const handStyles = shuffleCrypto(CURATED_PIN_STYLES.filter((s) => s.hasHumanHands));
-  const deskStyles = shuffleCrypto(CURATED_PIN_STYLES.filter((s) => !s.hasHumanHands));
-
-  // Mix in occasional realistic human-hand lifestyle scenes (~32% per slot), always verified by strict Vision QA
+  const pool = shuffleCrypto(CURATED_PIN_STYLES);
   const chosen: PinVisualStyle[] = [];
-  let handPoolIdx = 0;
-  let deskPoolIdx = 0;
-
   for (let i = 0; i < count; i++) {
-    const wantsHand =
-      handPoolIdx < handStyles.length &&
-      handPoolIdx < Math.max(1, Math.floor(count * 0.5)) &&
-      crypto.randomInt(0, 100) < 32;
-
-    if (wantsHand) {
-      chosen.push(handStyles[handPoolIdx++]);
-    } else if (deskPoolIdx < deskStyles.length) {
-      chosen.push(deskStyles[deskPoolIdx++]);
-    } else if (handPoolIdx < handStyles.length) {
-      chosen.push(handStyles[handPoolIdx++]);
-    }
+    chosen.push(pool[i % pool.length]);
   }
-
-  // Ensure at least one style from shuffled pool if anything fell short
-  return shuffleCrypto(chosen);
+  return chosen;
 }
 
 export function getStyleByNameOrId(styleName?: string | null): PinVisualStyle {

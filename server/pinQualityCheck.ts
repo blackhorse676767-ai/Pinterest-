@@ -85,12 +85,12 @@ export async function inspectPinImageQuality(
             }.
 
 FAIL this image immediately (approved = false, score <= 5) if you spot ANY of these visual defects:
-1. HUMAN HANDS, FINGERS, OR FACES WITH ANY FLAW: Any hand/wrist/finger that looks plastic, AI-generated, claw-like, awkwardly posed, hovering unnaturally over a book/tablet, holding the bezel awkwardly, or having strange thumb/knuckle proportions (unless completely seamless photorealistic quality), OR any human face/head.
-2. BIZARRE OR UNNATURAL PROPS / BACKGROUND ARTIFACTS: Strange hallucinated food or drinks (e.g., floating white lumps/marshmallows/berries in a cup), broken/warped pens, crooked random wood sticks, weird wall/counter seams at the top edge, or busy desk clutter touching the tablet.
-3. CLIPPED TABLET SCREEN CONTENT OR BROKEN DEVICE: Two overlapping tablets, a pasted screen rectangle on a crooked tablet, planner page tabs/headings cut off at the right/left/top bezel edge, squashed/stretched aspect ratio, or tablet edge cut off by the photo border.
-4. TEXT CUTOFF, GIBBERISH, OR BOTTOM-RIGHT COLLISION: Any bottom white headline or subtitle text cut off mid-word, extending into the far bottom-right corner (rightmost 18% of bottom 15%, where Pinterest's visual search button covers text), colliding with the tablet bezel, OR any AI gibberish/scrambled letters on props/notebooks.
+1. ANY HUMAN HANDS, FINGERS, WRISTS, OR FACES: Reject immediately if any human hand, finger, arm, sleeve, or face appears anywhere in the photo.
+2. EXTRA TABLETS, PRINTED PAGES, OR BIZARRE PROPS: A second tablet/phone/screen visible behind the main tablet, an open notebook or paper sheet with AI gibberish text, strange hallucinated food/lumps in a cup, broken/warped pens, awkward wall/counter seams, or props overlapping the main tablet.
+3. CLIPPED TABLET SCREEN CONTENT OR BROKEN DEVICE: Duplicated or garbled words inside the screen (e.g. "Daily Daily"), planner headings/tabs cut off at the bezel edge, stretched aspect ratio, or the tablet colliding with the bottom headline text.
+4. MISSING TITLE, TEXT CUTOFF, GIBBERISH, OR BOTTOM-RIGHT COLLISION: Any missing headline title (no clear readable headline visible when expectedHeadline is provided), bottom white headline or subtitle text cut off mid-word, extending into the far bottom-right corner (rightmost 18% of bottom 15%, where Pinterest's visual search button covers text), OR any AI gibberish letters anywhere in the scene.
 
-Only score 8-10 and set approved = true if the photograph looks clean, editorial-magazine quality, properly framed, completely artifact-free, and 100% ready to publish on Pinterest. Return strictly valid JSON.`,
+Only score 8-10 and set approved = true if the photograph looks clean, editorial-magazine quality, properly framed, clearly shows the sharp real product page and headline title, has zero hands and zero stray artifacts, and is 100% ready to publish on Pinterest. Return strictly valid JSON.`,
           },
         ],
       },
