@@ -52,7 +52,7 @@ export async function ensurePinPassesQualityCheck(pin: GeneratedPin): Promise<{
         checkedWithAi: false,
       };
 
-  if (report.approved && report.score >= 7) {
+  if (report.approved && report.score >= 8) {
     return { pin, report, regenerated: false };
   }
 

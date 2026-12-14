@@ -182,7 +182,7 @@ function snapQuadToBezelEdges(
         const inner = (lIn1 + lIn2) / 2;
         const outer = (lOut1 + lOut2) / 2;
         const drop = inner - outer;
-        if (inner > 105 && outer < 82 && drop > 45) {
+        if (inner > 92 && outer < 78 && drop > 40) {
           if (chosenOffset === null || d > chosenOffset || drop > bestDrop + 25) {
             bestDrop = drop;
             chosenOffset = d;
@@ -528,20 +528,16 @@ export async function restoreSharpScreenOntoScene(
 
     const rawQuad = [parsed.topLeft, parsed.topRight, parsed.bottomRight, parsed.bottomLeft];
     const inBounds = rawQuad.every(
-      (p) => Number.isFinite(p.x) && Number.isFinite(p.y) && p.x >= -40 && p.x <= 1040 && p.y >= -40 && p.y <= 1040
+      (p) => Number.isFinite(p.x) && Number.isFinite(p.y) && p.x >= 45 && p.x <= 955 && p.y >= 45 && p.y <= 700
     );
-    if (!inBounds || !isConvexQuad(rawQuad) || quadArea(rawQuad) < 85000) {
+    if (!inBounds || !isConvexQuad(rawQuad) || quadArea(rawQuad) < 90000) {
       return { restored: false, buf: targetSceneBuf, reason: 'small_or_clipped' };
     }
 
-    const srcRaw = await sharp(extracted.screenBuf).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
     const dstRaw = await sharp(targetSceneBuf).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-    const sw = srcRaw.info.width;
-    const sh = srcRaw.info.height;
     const dw = dstRaw.info.width;
     const dh = dstRaw.info.height;
     const dstData = Buffer.from(dstRaw.data);
-
     const snappedNorm = snapQuadToBezelEdges(dstRaw.data, dw, dh, rawQuad);
     const dstQuad = snappedNorm.map((p) => ({ x: (p.x / 1000) * dw, y: (p.y / 1000) * dh }));
 
@@ -555,9 +551,27 @@ export async function restoreSharpScreenOntoScene(
       2;
     const targetRatio = targetW / Math.max(1, targetH);
 
-    if (Math.max(extracted.aspectRatio / targetRatio, targetRatio / extracted.aspectRatio) > 1.68) {
+    if (Math.max(extracted.aspectRatio / targetRatio, targetRatio / extracted.aspectRatio) > 1.28) {
       return { restored: false, buf: targetSceneBuf, reason: 'aspect_mismatch' };
     }
+
+    // Fit extracted screen cleanly without stretching or clipping tabs when aspect ratios differ slightly
+    let preparedScreenBuf = extracted.screenBuf;
+    if (Math.abs(extracted.aspectRatio - targetRatio) > 0.04) {
+      const fitW = Math.max(400, Math.round(targetW * 1.4));
+      const fitH = Math.max(400, Math.round(targetH * 1.4));
+      preparedScreenBuf = await sharp(extracted.screenBuf)
+        .resize(fitW, fitH, {
+          fit: 'contain',
+          background: { r: 248, g: 247, b: 244, alpha: 1 },
+        })
+        .png()
+        .toBuffer();
+    }
+
+    const srcRaw = await sharp(preparedScreenBuf).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    const sw = srcRaw.info.width;
+    const sh = srcRaw.info.height;
 
     // Measure ambient light level inside the AI screen to match brightness naturally
     let targetLumaSum = 0;

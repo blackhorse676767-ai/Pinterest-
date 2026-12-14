@@ -74,23 +74,23 @@ export async function inspectPinImageQuality(
   }
 
   try {
-    const thumb = await sharp(pinBuffer).resize(640, 960, { fit: 'inside' }).png().toBuffer();
+    const thumb = await sharp(pinBuffer).resize(840, 1260, { fit: 'inside' }).png().toBuffer();
     const res = await generateGeminiWithFallback(ai, {
       contents: {
         parts: [
           { inlineData: { data: thumb.toString('base64'), mimeType: 'image/png' } },
           {
-            text: `You are a strict Pinterest visual quality inspector reviewing a generated 1000x1500 digital product pin for "${productName}"${
+            text: `You are an uncompromising Pinterest creative director auditing a generated 1000x1500 digital product pin for "${productName}"${
               expectedHeadline ? ` (expected bottom headline: "${expectedHeadline}")` : ''
             }.
 
-Inspect the image carefully and FAIL it (approved = false, score <= 5) if ANY of these defects appear:
-1. DOUBLE OR BROKEN TABLET / DEVICE: Two overlapping tablets/frames, a flat screen rectangle pasted weirdly over a skewed tablet, cut-off/half-rendered device, or planner screen misaligned/spilling outside the tablet bezel.
-2. DISTORTED HANDS OR UNWANTED FACES: Extra fingers, melted/warped hands, creepy anatomy, or a human face/head shown.
-3. GARBLED AI GIBBERISH TEXT OR WATERMARKS: Scrambled nonsense letters on the tablet screen, notebooks, desk props, or background (note: clean crisp white headline/description typography inside the dark bottom editorial banner is GOOD and expected).
-4. UNREADABLE OR COLLIDING LAYOUT: Headline/description text cut off, overlapping on top of the tablet screen content, severe visual artifacts, blurry/low-quality smudge, or an unrelated/empty scene with no planner/product showcase.
+FAIL this image immediately (approved = false, score <= 5) if you spot ANY of these visual defects:
+1. HUMAN HANDS, FINGERS, OR FACES WITH ANY FLAW: Any hand/wrist/finger that looks plastic, AI-generated, claw-like, awkwardly posed, hovering unnaturally over a book/tablet, holding the bezel awkwardly, or having strange thumb/knuckle proportions (unless completely seamless photorealistic quality), OR any human face/head.
+2. BIZARRE OR UNNATURAL PROPS / BACKGROUND ARTIFACTS: Strange hallucinated food or drinks (e.g., floating white lumps/marshmallows/berries in a cup), broken/warped pens, crooked random wood sticks, weird wall/counter seams at the top edge, or busy desk clutter touching the tablet.
+3. CLIPPED TABLET SCREEN CONTENT OR BROKEN DEVICE: Two overlapping tablets, a pasted screen rectangle on a crooked tablet, planner page tabs/headings cut off at the right/left/top bezel edge, squashed/stretched aspect ratio, or tablet edge cut off by the photo border.
+4. TEXT CUTOFF, GIBBERISH, OR BOTTOM-RIGHT COLLISION: Any bottom white headline or subtitle text cut off mid-word, extending into the far bottom-right corner (rightmost 18% of bottom 15%, where Pinterest's visual search button covers text), colliding with the tablet bezel, OR any AI gibberish/scrambled letters on props/notebooks.
 
-Rate overall Pinterest publish-readiness from 1 to 10 (7+ means clean, realistic, cohesive, and ready to publish). Return strictly valid JSON.`,
+Only score 8-10 and set approved = true if the photograph looks clean, editorial-magazine quality, properly framed, completely artifact-free, and 100% ready to publish on Pinterest. Return strictly valid JSON.`,
           },
         ],
       },
@@ -123,7 +123,7 @@ Rate overall Pinterest publish-readiness from 1 to 10 (7+ means clean, realistic
 
     const score = Math.max(1, Math.min(10, Math.round(Number(parsed.score ?? 5))));
     const issues = Array.isArray(parsed.issues) ? parsed.issues.map(String).filter(Boolean).slice(0, 5) : [];
-    const approved = Boolean(parsed.approved) && score >= 7;
+    const approved = Boolean(parsed.approved) && score >= 8;
 
     return {
       approved,

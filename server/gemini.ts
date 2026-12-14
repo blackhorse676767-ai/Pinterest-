@@ -328,6 +328,35 @@ function wrapLinesForFont(font: Font, text: string, fontSize: number, maxWidth: 
   return lines.slice(0, maxLines);
 }
 
+function fitWrappedText(
+  font: Font,
+  text: string,
+  candidateSizes: number[],
+  maxWidth: number,
+  maxLines: number
+): { lines: string[]; fontSize: number } {
+  const cleaned = sanitizeForFont(font, text);
+  if (!cleaned) return { lines: [], fontSize: candidateSizes[0] ?? 24 };
+  const totalWords = cleaned.split(/\s+/).length;
+
+  for (const size of candidateSizes) {
+    const wrapped = wrapLinesForFont(font, cleaned, size, maxWidth, maxLines);
+    const wrappedWordCount = wrapped.join(' ').split(/\s+/).filter(Boolean).length;
+    const everyLineFits = wrapped.every((line) => measureFontWidth(font, line, size) <= maxWidth);
+    if (wrappedWordCount >= totalWords && everyLineFits) {
+      return { lines: wrapped, fontSize: size };
+    }
+  }
+
+  const fallbackSize = candidateSizes[candidateSizes.length - 1] ?? 20;
+  const fallbackLines = wrapLinesForFont(font, cleaned, fallbackSize, maxWidth, maxLines);
+  if (fallbackLines.length > 0) {
+    const lastIdx = fallbackLines.length - 1;
+    fallbackLines[lastIdx] = fallbackLines[lastIdx].replace(/[,;:\-·]+$/, '').trim();
+  }
+  return { lines: fallbackLines, fontSize: fallbackSize };
+}
+
 function renderVectorText(
   font: Font,
   text: string,
@@ -506,15 +535,15 @@ export async function generatePinImageWithQuality(params: {
 
       const handConstraint =
         attempt === 0 && attemptStyle.hasHumanHands
-          ? 'Show ONLY natural human hands/wrists in realistic lifestyle pose (strictly NO face, NO head, NO portrait).'
-          : 'Clean overhead/studio lifestyle photography with realistic natural shadows (no human hands or faces).';
+          ? 'Show ONLY a relaxed, anatomically accurate human hand/wrist in a natural lifestyle pose beside the tablet or mug (natural 5 fingers, realistic skin texture, strictly NO face, NO head, NO distorted fingers, and NO fingers blocking the screen).'
+          : 'Clean overhead/studio lifestyle photography with realistic natural shadows (strictly NO human hands, NO fingers, NO faces, and NO floating fruit or messy clutter).';
 
       parts.push({
         text: `Create a photorealistic 50mm DSLR vertical Pinterest pin photograph (full-bleed edge-to-edge portrait 2:3 composition with no white borders) showcasing this digital PDF page from "${product.name}".
 Style & Color Palette: ${attemptStyle.name} — ${attemptStyle.paletteName}.
 Art direction: ${attemptStyle.geminiArtDirection} ${concept.visualPrompt}
 ${handConstraint}
-Include clean, high-contrast editorial typography space featuring the headline "${concept.headlineOverlay}" and subtitle "${concept.subheadlineOverlay}". No messy watermarks or distorted gibberish text.`,
+Keep the bottom-right corner unobstructed and include clean, high-contrast editorial typography space featuring the headline "${concept.headlineOverlay}" and subtitle "${concept.subheadlineOverlay}". No messy watermarks or distorted gibberish text.`,
       });
 
       let response;
@@ -568,7 +597,7 @@ Include clean, high-contrast editorial typography space featuring the headline "
         bestBuf = candidateBuf;
         bestReport = qa;
       }
-      if (qa.approved && qa.score >= 7) {
+      if (qa.checkedWithAi && qa.approved && qa.score >= 8) {
         await sharp(candidateBuf).toFile(outputPath);
         return {
           imagePath: `/media/pins/${filename}`,
@@ -580,7 +609,7 @@ Include clean, high-contrast editorial typography space featuring the headline "
       console.warn(`[pinQualityCheck] Gemini AI attempt ${attempt + 1} flagged (${qa.score}/10): ${qa.summary}`);
     }
 
-    if (bestBuf && (skipQualityCheck || bestScore >= 6 || !resolvedSourceBuf)) {
+    if (bestBuf && (skipQualityCheck || (bestReport?.approved && bestScore >= 8) || !resolvedSourceBuf)) {
       await sharp(bestBuf).toFile(outputPath);
       return {
         imagePath: `/media/pins/${filename}`,
@@ -600,33 +629,48 @@ Include clean, high-contrast editorial typography space featuring the headline "
   const buildPhotoDescription = (): string => {
     const base = String(concept.subheadlineOverlay || '').trim();
     const firstPoint = String(sellingPoints[0] || '').trim();
-    const combined = base && base.length < 75 && firstPoint ? `${base} · ${firstPoint}` : base || firstPoint;
-    return combined
+    const combined = (base && base.length < 70 && firstPoint ? `${base} · ${firstPoint}` : base || firstPoint)
       .replace(/https?:\/\/\S+/gi, '')
       .replace(/(?:^|\s)#[\w-]+/g, '')
       .replace(/\s{2,}/g, ' ')
-      .trim()
-      .slice(0, 165);
+      .trim();
+
+    if (combined.length <= 132) {
+      return combined;
+    }
+    const wordSafe = combined.slice(0, 132).replace(/\s+\S*$/, '').replace(/[,;:\-·]+$/, '').trim();
+    return wordSafe || combined.slice(0, 132).trim();
   };
 
   const renderBottomEditorialScrimSvg = (photoDesc: string): string => {
-    const headlineLines = wrapLinesForFont(fonts.display, concept.headlineOverlay, 54, 856, 2);
-    const descLines = wrapLinesForFont(fonts.body, photoDesc, 25, 856, 3);
+    const headlineFit = fitWrappedText(fonts.display, concept.headlineOverlay, [54, 48, 44], 800, 2);
+    // Keep bottom description inside x=72..802 (maxWidth 730) so Pinterest's bottom-right search icon never hides text
+    const descFit = fitWrappedText(fonts.body, photoDesc, [25, 22, 20], 730, 3);
+    const headlineLines = headlineFit.lines;
+    const descLines = descFit.lines;
+    const headlineSize = headlineFit.fontSize;
+    const headlineLineStep = Math.round(headlineSize * 1.18);
+    const descSize = descFit.fontSize;
+    const descLineStep = Math.round(descSize * 1.38);
 
-    const lastDescY = 1446;
-    const descStartY = lastDescY - (Math.max(1, descLines.length) - 1) * 35;
-    const headlineBottomY = descStartY - 44;
-    const startHeadlineY = headlineBottomY - (Math.max(1, headlineLines.length) - 1) * 64;
-    const kickerY = startHeadlineY - 66;
+    const lastDescY = 1442;
+    const descStartY = lastDescY - (Math.max(1, descLines.length) - 1) * descLineStep;
+    const headlineBottomY = descStartY - 42;
+    const startHeadlineY = headlineBottomY - (Math.max(1, headlineLines.length) - 1) * headlineLineStep;
+    const kickerY = startHeadlineY - 62;
     const accentBarY = kickerY - 26;
-    const scrimTop = Math.max(760, accentBarY - 190);
+    const scrimTop = Math.max(780, accentBarY - 190);
     const scrimHeight = 1500 - scrimTop;
 
     const headlinePaths = headlineLines
-      .map((line, idx) => renderVectorText(fonts.display, line, 72, startHeadlineY + idx * 64, 54, '#FFFFFF', 'left'))
+      .map((line, idx) =>
+        renderVectorText(fonts.display, line, 72, startHeadlineY + idx * headlineLineStep, headlineSize, '#FFFFFF', 'left')
+      )
       .join('\n');
     const descPaths = descLines
-      .map((line, idx) => renderVectorText(fonts.body, line, 72, descStartY + idx * 35, 25, '#F2ECE7', 'left'))
+      .map((line, idx) =>
+        renderVectorText(fonts.body, line, 72, descStartY + idx * descLineStep, descSize, '#F2ECE7', 'left')
+      )
       .join('\n');
     const kickerPath = renderVectorText(
       fonts.bold,
@@ -707,21 +751,25 @@ Include clean, high-contrast editorial typography space featuring the headline "
       refTokenName = 'input_image_0'
     ): string => {
       const sceneVariation = targetStyle.buildSceneDescription(tabletOrientationHint);
-      const cleanTableBottom =
-        'Extend the continuous, natural sunlit tabletop surface (wood grain, travertine marble, or woven linen) smoothly all the way down to the bottom edge of the photograph as an open empty surface.';
+      const allowHands = targetStyle.hasHumanHands && !extraStrictFraming;
+      const handAndSurfaceRule = allowHands
+        ? 'Extend one continuous uniform tabletop surface smoothly all the way to the bottom edge (no wall seam at top, no faces, no fruit or ice blobs in glasses; if showing a hand, render natural realistic skin texture with 5 anatomically normal relaxed fingers strictly beside the tablet, never touching the screen).'
+        : 'Extend one continuous uniform tabletop surface smoothly all the way to the bottom edge (no wall seam at top, no human hands, no fingers, no faces, no fruit or ice blobs in glasses).';
       if (!productImgBuf || !withReferenceImage) {
         const refScreenDesc = visionReferenceSummary
           ? `displaying ${visionReferenceSummary}`
           : 'displaying a clean minimalist digital planner page';
-        return `Vertical 2:3 photorealistic editorial studio lifestyle photograph showcasing "${product.name}": ${sceneVariation} ${cleanSceneMood}. Color palette: ${targetStyle.paletteName}. Sleek ${tabletOrientationHint} ${refScreenDesc}, positioned in the upper-middle frame with ~10% top margin and all four screen corners unobstructed, shot on 50mm f/1.8 DSLR photography. ${cleanTableBottom}`.slice(
+        return `Vertical 2:3 clean studio lifestyle photograph showcasing "${product.name}": ${sceneVariation} ${cleanSceneMood}. Color palette: ${targetStyle.paletteName}. Sleek ${tabletOrientationHint} ${refScreenDesc}, centered in the upper 65% of the frame with ~12% margin from the top and sides and all four screen corners unobstructed, shot on 50mm f/1.8 DSLR. ${handAndSurfaceRule}`.slice(
           0,
           1900
         );
       }
       const strictNote = extraStrictFraming
-        ? 'CRITICAL FRAMING: Keep the entire tablet and all four corners of the screen cleanly inside the upper-middle frame with at least 10% margin from the top and sides, and keep hands/props strictly off the screen face.'
-        : 'Keep the entire tablet inside the upper-middle frame with ~10% margin from the top edge and all four screen corners visible, with zero fingers, leaves, mugs, or styluses covering the screen face.';
-      return `Create a photorealistic vertical 2:3 editorial lifestyle photograph for "${product.name}" featuring a ${tabletOrientationHint} matching the page style and layout of ${refTokenName}. Scene: ${sceneVariation} Color palette: ${targetStyle.paletteName}. Mood: ${cleanSceneMood}. ${strictNote} ${cleanTableBottom} Shot on 50mm f/1.8 DSLR, natural daylight soft shadows, crisp lifelike textures, full-bleed edge-to-edge frame.`.slice(
+        ? 'CRITICAL FRAMING: Center the entire tablet cleanly in the upper 65% of the frame with at least 12% margin from the top and side edges, zero hands/fingers/clutter, and all four screen corners unobstructed.'
+        : allowHands
+        ? 'Keep the entire tablet inside the upper 65% of the frame with ~12% margin from the top and side edges and all four screen corners completely unobstructed by any hand, sleeve, leaf, or mug.'
+        : 'Keep the entire tablet inside the upper 65% of the frame with ~12% margin from the top and side edges and all four screen corners visible, with zero hands, fingers, leaves, or mugs touching the tablet.';
+      return `Create a photorealistic vertical 2:3 editorial studio photograph for "${product.name}" featuring a ${tabletOrientationHint} matching the page style and layout of ${refTokenName}. Scene: ${sceneVariation} Color palette: ${targetStyle.paletteName}. Mood: ${cleanSceneMood}. ${strictNote} ${handAndSurfaceRule} Shot on 50mm f/1.8 DSLR, soft natural daylight, crisp lifelike textures, full-bleed edge-to-edge frame.`.slice(
         0,
         1900
       );
@@ -1256,7 +1304,7 @@ Include clean, high-contrast editorial typography space featuring the headline "
         bestStyleName = attemptStyle.name;
       }
 
-      if (qa.approved && qa.score >= 7 && (!usedScreenCardFallback || attempt >= 1 || qa.score >= 8)) {
+      if (qa.checkedWithAi && qa.approved && qa.score >= 8 && (!usedScreenCardFallback || attempt >= 1 || qa.score >= 9)) {
         await sharp(candidatePinBuf).toFile(outputPath);
         return {
           imagePath: `/media/pins/${filename}`,
@@ -1271,7 +1319,7 @@ Include clean, high-contrast editorial typography space featuring the headline "
       );
     }
 
-    if (bestPinBuf && (bestScore >= 6 || !productImgBuf)) {
+    if (bestPinBuf && ((bestReport?.checkedWithAi && bestReport?.approved && bestScore >= 8) || !productImgBuf)) {
       await sharp(bestPinBuf).toFile(outputPath);
       return {
         imagePath: `/media/pins/${filename}`,
@@ -1281,7 +1329,7 @@ Include clean, high-contrast editorial typography space featuring the headline "
       };
     }
 
-    console.warn(`[pinQualityCheck] All ${mode} attempts scored below threshold; falling back to Editorial composite.`);
+    console.warn(`[pinQualityCheck] All ${mode} attempts scored below strict 8/10 threshold; falling back to Editorial composite.`);
   }
 
   // Editorial 1000 x 1500 Full-Bleed Edge-to-Edge Studio Composite with Vector Fonts
