@@ -6,6 +6,7 @@ import type {
   GeneratedPin,
   HistoryEntry,
   ImageSourceMode,
+  PinQualityReport,
   PinStatus,
   PinterestBoard,
   PinterestStatus,
@@ -135,6 +136,13 @@ export const api = {
       pins: GeneratedPin[];
       publishedCount: number;
       warnings: string[];
+      rotationDecision?: {
+        cyclePosition: number;
+        cycleTotal: number;
+        cycleRepeated: boolean;
+        checkedWithAi: boolean;
+        reason: string;
+      } | null;
     }>('/api/pins/generate', { method: 'POST', body: JSON.stringify(payload) }),
 
   getPins: (status = 'all', productId?: number) => {
@@ -162,25 +170,41 @@ export const api = {
     imageMode: ImageSourceMode,
     options?: { cloudflareModel?: string; pollinationsModel?: string }
   ) =>
-    apiRequest<{ pin: GeneratedPin }>(`/api/pins/${id}/regenerate-image`, {
+    apiRequest<{ pin: GeneratedPin; qualityReport?: PinQualityReport | null }>(`/api/pins/${id}/regenerate-image`, {
       method: 'POST',
       body: JSON.stringify({ imageMode, ...options }),
     }),
 
-  publishPin: (id: number, boardId?: string | null, boardName?: string | null) =>
-    apiRequest<{ success: boolean; pinterestPinId: string; pinterestUrl: string; pin: GeneratedPin }>(
-      `/api/pins/${id}/publish`,
+  checkPinQuality: (id: number, autoFix = true) =>
+    apiRequest<{ pin: GeneratedPin; report: PinQualityReport; regenerated: boolean }>(
+      `/api/pins/${id}/quality-check`,
       {
         method: 'POST',
-        body: JSON.stringify({ boardId, boardName }),
+        body: JSON.stringify({ autoFix }),
       }
     ),
 
-  publishAllPins: (includePending = false) =>
-    apiRequest<{ publishedCount: number; failedCount: number; errors: string[] }>('/api/pins/publish-all', {
+  publishPin: (id: number, boardId?: string | null, boardName?: string | null) =>
+    apiRequest<{
+      success: boolean;
+      pinterestPinId: string;
+      pinterestUrl: string;
+      pin: GeneratedPin;
+      autoFixed?: boolean;
+      qualityReport?: PinQualityReport | null;
+    }>(`/api/pins/${id}/publish`, {
       method: 'POST',
-      body: JSON.stringify({ includePending }),
+      body: JSON.stringify({ boardId, boardName }),
     }),
+
+  publishAllPins: (includePending = false) =>
+    apiRequest<{ publishedCount: number; failedCount: number; autoFixedCount?: number; errors: string[] }>(
+      '/api/pins/publish-all',
+      {
+        method: 'POST',
+        body: JSON.stringify({ includePending }),
+      }
+    ),
 
   deletePin: (id: number) => apiRequest<{ deleted: boolean }>(`/api/pins/${id}`, { method: 'DELETE' }),
 
@@ -215,6 +239,11 @@ export const api = {
 
   runAutomationNow: () =>
     apiRequest<{ ran: boolean; summary: string; settings: AutomationSettings }>('/api/automation/run-now', {
+      method: 'POST',
+    }),
+
+  resetRotationCycle: () =>
+    apiRequest<{ settings: AutomationSettings; rotationQueue: EtsyProduct[] }>('/api/automation/reset-rotation', {
       method: 'POST',
     }),
 

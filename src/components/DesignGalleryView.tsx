@@ -5,6 +5,7 @@ import {
   Eye,
   RefreshCw,
   Send,
+  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
@@ -73,6 +74,7 @@ export function DesignGalleryView({
   const [busyId, setBusyId] = useState<number | null>(null);
   const [publishingBatch, setPublishingBatch] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
+  const [checkingQuality, setCheckingQuality] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
 
   const approvedCount = pins.filter((p) => p.status === 'approved').length;
@@ -136,28 +138,54 @@ export function DesignGalleryView({
     setRegenerating(true);
     setFeedback(null);
     try {
-      const { pin: updated } = await api.regeneratePinImage(selectedPin.id, mode, {
+      const { pin: updated, qualityReport } = await api.regeneratePinImage(selectedPin.id, mode, {
         cloudflareModel: mode === 'cloudflare_ai' ? cloudflareModel : undefined,
         pollinationsModel: mode === 'pollinations_ai' ? pollinationsModel : undefined,
       });
       setSelectedPin(updated);
+      const modeName =
+        mode === 'gemini_ai'
+          ? 'Gemini AI'
+          : mode === 'pollinations_ai'
+          ? 'Pollinations AI'
+          : mode === 'cloudflare_ai'
+          ? 'Cloudflare AI'
+          : 'Editorial Composite';
       setFeedback({
         type: 'success',
-        message: `Regenerated 1000×1500 image using ${
-          mode === 'gemini_ai'
-            ? 'Gemini AI'
-            : mode === 'pollinations_ai'
-            ? 'Pollinations AI'
-            : mode === 'cloudflare_ai'
-            ? 'Cloudflare AI'
-            : 'Editorial Composite'
-        }.`,
+        message: qualityReport
+          ? `Regenerated 1000×1500 image using ${modeName} (AI Quality Score: ${qualityReport.score}/10).`
+          : `Regenerated 1000×1500 image using ${modeName}.`,
       });
       await onRefresh();
     } catch (err) {
       setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Regeneration failed.' });
     } finally {
       setRegenerating(false);
+    }
+  };
+
+  const handleQualityCheckAndFix = async () => {
+    if (!selectedPin) return;
+    setCheckingQuality(true);
+    setFeedback(null);
+    try {
+      const res = await api.checkPinQuality(selectedPin.id, true);
+      setSelectedPin(res.pin);
+      await onRefresh();
+      setFeedback({
+        type: res.regenerated || res.report.approved ? 'success' : 'error',
+        message: res.regenerated
+          ? `Detected visual defect and auto-regenerated a clean pin image (Score: ${res.report.score}/10). ${res.report.summary}`
+          : `AI Quality Check passed (${res.report.score}/10) — ${res.report.summary}`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'AI quality check failed.',
+      });
+    } finally {
+      setCheckingQuality(false);
     }
   };
 
@@ -172,7 +200,9 @@ export function DesignGalleryView({
       if (selectedPin?.id === pin.id) setSelectedPin(res.pin);
       setFeedback({
         type: 'success',
-        message: `Published to Pinterest! Pin URL: ${res.pinterestUrl}`,
+        message: res.autoFixed
+          ? `AI Quality Guard auto-fixed the image, then published to Pinterest! Pin URL: ${res.pinterestUrl}`
+          : `Published to Pinterest! Pin URL: ${res.pinterestUrl}`,
       });
       await onRefresh();
     } catch (err) {
@@ -197,10 +227,14 @@ export function DesignGalleryView({
     try {
       const res = await api.publishAllPins(includePending);
       await onRefresh();
+      const fixedNote =
+        res.autoFixedCount && res.autoFixedCount > 0
+          ? ` (${res.autoFixedCount} flawed ${res.autoFixedCount === 1 ? 'image' : 'images'} auto-regenerated before publishing)`
+          : '';
       setFeedback({
         type: res.failedCount > 0 && res.publishedCount === 0 ? 'error' : 'success',
-        message: `Published ${res.publishedCount} ${res.publishedCount === 1 ? 'pin' : 'pins'} automatically to Pinterest${
-          res.failedCount > 0 ? ` (${res.failedCount} failed: ${res.errors[0] || ''})` : '.'
+        message: `Published ${res.publishedCount} ${res.publishedCount === 1 ? 'pin' : 'pins'} automatically to Pinterest${fixedNote}${
+          res.failedCount > 0 ? ` — ${res.failedCount} failed: ${res.errors[0] || ''}` : '.'
         }`,
       });
     } catch (err) {
@@ -435,16 +469,25 @@ export function DesignGalleryView({
               <div className="lg:col-span-5 space-y-3">
                 <div className="aspect-[2/3] w-full overflow-hidden rounded-xl border border-[#EAE0D8] bg-[#FAF6F2]">
                   <img
-                    src={`${selectedPin.imagePath}${selectedPin.imagePath.includes('?') ? '&' : '?'}v=${selectedPin.id}`}
+                    src={`${selectedPin.imagePath}${selectedPin.imagePath.includes('?') ? '&' : '?'}v=${encodeURIComponent(selectedPin.imagePath)}`}
                     alt={selectedPin.seoTitle}
                     referrerPolicy="no-referrer"
                     className="h-full w-full object-cover"
                   />
                 </div>
+                <button
+                  type="button"
+                  disabled={checkingQuality || regenerating}
+                  onClick={handleQualityCheckAndFix}
+                  className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] px-3 py-2 text-xs font-semibold text-[#15803D] hover:bg-[#DCFCE7] disabled:opacity-50"
+                >
+                  <ShieldCheck className={`h-3.5 w-3.5 ${checkingQuality ? 'animate-pulse' : ''}`} />
+                  {checkingQuality ? 'Inspecting Image with AI...' : 'AI Check & Fix Image'}
+                </button>
                 <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                   <button
                     type="button"
-                    disabled={regenerating}
+                    disabled={regenerating || checkingQuality}
                     onClick={() => handleRegenerateImage('editorial_composite')}
                     className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#DFD2C8] bg-[#FAF6F2] px-2.5 py-2 text-[11px] font-semibold text-[#22181C] hover:bg-[#F2EAE2] disabled:opacity-50"
                   >
@@ -453,7 +496,7 @@ export function DesignGalleryView({
                   </button>
                   <button
                     type="button"
-                    disabled={regenerating}
+                    disabled={regenerating || checkingQuality}
                     onClick={() => handleRegenerateImage('pollinations_ai')}
                     className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#DFD2C8] bg-[#F4FBF6] px-2.5 py-2 text-[11px] font-semibold text-[#166534] hover:bg-[#E4F7EA] disabled:opacity-50"
                   >
@@ -462,7 +505,7 @@ export function DesignGalleryView({
                   </button>
                   <button
                     type="button"
-                    disabled={regenerating}
+                    disabled={regenerating || checkingQuality}
                     onClick={() => handleRegenerateImage('cloudflare_ai')}
                     className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#DFD2C8] bg-[#F5F7FA] px-2.5 py-2 text-[11px] font-semibold text-[#22181C] hover:bg-[#EAEFF5] disabled:opacity-50"
                   >
@@ -471,7 +514,7 @@ export function DesignGalleryView({
                   </button>
                   <button
                     type="button"
-                    disabled={regenerating}
+                    disabled={regenerating || checkingQuality}
                     onClick={() => handleRegenerateImage('gemini_ai')}
                     className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#DFD2C8] bg-[#FDF2F6] px-2.5 py-2 text-[11px] font-semibold text-[#9D174D] hover:bg-[#FCE4ED] disabled:opacity-50"
                   >

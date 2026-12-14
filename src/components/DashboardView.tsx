@@ -114,7 +114,7 @@ export function DashboardView({ summary, loading, onNavigate }: DashboardViewPro
             <div>
               <h2 className="font-display text-lg font-semibold text-[#22181C]">Fair Product Rotation Queue</h2>
               <p className="text-xs text-[#6B5860]">
-                Products with the fewest promotions are queued first so every PDF gets equal visibility.
+                Rotates through every active PDF (1 → 2 → 3 → repeat) without duplicating the same PDF back-to-back.
               </p>
             </div>
             <button
@@ -154,27 +154,32 @@ export function DashboardView({ summary, loading, onNavigate }: DashboardViewPro
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F2EAE4]">
-                  {s.rotationQueue.slice(0, 8).map((prod, index) => (
-                    <tr key={prod.id} className="hover:bg-[#FDF9F6] transition-colors">
-                      <td className="px-5 py-3 font-mono text-xs tabular-nums text-[#6B5860]">
-                        {index === 0 ? (
-                          <span className="font-semibold text-[#C83E6B]">01 · Next</span>
-                        ) : (
-                          String(index + 1).padStart(2, '0')
-                        )}
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="font-medium text-[#22181C] line-clamp-1">{prod.name}</div>
-                        <div className="text-xs text-[#8C7A80] line-clamp-1">{prod.targetAudience}</div>
-                      </td>
-                      <td className="px-4 py-3 text-right font-mono text-xs tabular-nums text-[#22181C]">
-                        {prod.promotionCount}
-                      </td>
-                      <td className="px-5 py-3 text-right font-mono text-xs tabular-nums text-[#6B5860]">
-                        {prod.lastPromotedAt ? formatDate(prod.lastPromotedAt) : 'Never'}
-                      </td>
-                    </tr>
-                  ))}
+                  {s.rotationQueue.slice(0, 8).map((prod, index) => {
+                    const doneThisCycle = (s.rotationCycleUsedIds ?? []).includes(prod.id);
+                    return (
+                      <tr key={prod.id} className="hover:bg-[#FDF9F6] transition-colors">
+                        <td className="px-5 py-3 font-mono text-xs tabular-nums text-[#6B5860]">
+                          {index === 0 ? (
+                            <span className="font-semibold text-[#C83E6B]">01 · Next</span>
+                          ) : doneThisCycle ? (
+                            <span className="text-[#8C7A80]">{String(index + 1).padStart(2, '0')} · Done</span>
+                          ) : (
+                            String(index + 1).padStart(2, '0')
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="font-medium text-[#22181C] line-clamp-1">{prod.name}</div>
+                          <div className="text-xs text-[#8C7A80] line-clamp-1">{prod.targetAudience}</div>
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono text-xs tabular-nums text-[#22181C]">
+                          {prod.promotionCount}
+                        </td>
+                        <td className="px-5 py-3 text-right font-mono text-xs tabular-nums text-[#6B5860]">
+                          {prod.lastPromotedAt ? formatDate(prod.lastPromotedAt) : 'Never'}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

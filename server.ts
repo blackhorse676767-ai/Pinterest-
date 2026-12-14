@@ -17,12 +17,14 @@ import {
   listPins,
   listProducts,
   PINS_DIR,
+  resetPdfRotationCycle,
   updateAutomationSettings,
   UPLOADS_DIR,
 } from './server/db.ts';
-import { generatePinImage1000x1500 } from './server/gemini.ts';
+import { generatePinImageWithQuality, tryGetGeminiClient } from './server/gemini.ts';
 import { pickRandomPagesForProduct, pickVariedStyles } from './server/pinStyles.ts';
 import { formatReadableAiError } from './server/geminiRetry.ts';
+import { inspectPinImageQuality, readPinFileBuffer } from './server/pinQualityCheck.ts';
 import {
   createPinterestAuthUrl,
   createPinterestBoard,
@@ -35,6 +37,7 @@ import {
 } from './server/pinterest.ts';
 import {
   checkAndRunDueSchedule,
+  ensurePinPassesQualityCheck,
   runDailyAutomationCycle,
   runPinGenerationForProduct,
   startDailyScheduler,
@@ -49,7 +52,7 @@ import {
   verifyOwnerLogin,
   verifyOwnerSessionToken,
 } from './server/auth.ts';
-import type { BoardSelectionMode, ImageSourceMode, PinStatus } from './src/types.ts';
+import type { BoardSelectionMode, ImageSourceMode, PinStatus, ScheduleTimingMode } from './src/types.ts';
 
 function isValidHttpUrl(input: string): boolean {
   try {
@@ -527,7 +530,7 @@ async function startServer() {
       const settings = getAutomationSettings();
       const freshStyle = pickVariedStyles(1)[0];
       const randomPagePick = pickRandomPagesForProduct(product, 1, [pin.sourcePageLabel])[0];
-      const newImagePath = await generatePinImage1000x1500({
+      const imageOutcome = await generatePinImageWithQuality({
         product,
         concept: {
           conceptName: pin.conceptName,
@@ -549,18 +552,55 @@ async function startServer() {
         visualStyle: freshStyle,
         cloudflareModel: typeof cloudflareModel === 'string' ? cloudflareModel.trim().slice(0, 120) : settings.cloudflareModel,
         pollinationsModel: typeof pollinationsModel === 'string' ? pollinationsModel.trim().slice(0, 120) : settings.pollinationsModel,
+        skipQualityCheck: settings.autoQualityCheck === false,
       });
 
+      const resolvedStyleName = imageOutcome.fellBackToEditorial
+        ? `${imageOutcome.styleNameUsed} (Editorial Fallback)`
+        : imageOutcome.styleNameUsed;
+
       db.prepare(`UPDATE pins SET image_path = ?, image_mode = ?, source_page_label = ?, style_name = ? WHERE id = ?`).run(
-        newImagePath,
+        imageOutcome.imagePath,
         mode,
         randomPagePick?.pageLabel ?? pin.sourcePageLabel,
-        freshStyle.name,
+        resolvedStyleName,
         id
       );
-      res.json({ pin: getPinById(id) });
+      res.json({ pin: getPinById(id), qualityReport: imageOutcome.qualityReport });
     } catch (err) {
       res.status(500).json({ error: formatReadableAiError(err, 'Image regeneration failed.') });
+    }
+  });
+
+  app.post('/api/pins/:id/quality-check', requireOwnerAuth, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      const pin = getPinById(id);
+      if (!pin) {
+        res.status(404).json({ error: 'Pin not found.' });
+        return;
+      }
+
+      const { autoFix = true } = (req.body || {}) as { autoFix?: boolean };
+      if (autoFix) {
+        const qa = await ensurePinPassesQualityCheck(pin);
+        res.json(qa);
+        return;
+      }
+
+      const buf = readPinFileBuffer(pin.imagePath);
+      const report = buf
+        ? await inspectPinImageQuality(tryGetGeminiClient(), buf, pin.productName, pin.headlineOverlay)
+        : {
+            approved: false,
+            score: 1,
+            issues: ['Pin image file is missing or unreadable.'],
+            summary: 'Pin image file is missing or unreadable.',
+            checkedWithAi: false,
+          };
+      res.json({ pin, report, regenerated: false });
+    } catch (err) {
+      res.status(500).json({ error: formatReadableAiError(err, 'AI quality inspection failed.') });
     }
   });
 
@@ -577,12 +617,32 @@ async function startServer() {
       return;
     }
 
-    const { boardId, boardName } = req.body as { boardId?: string; boardName?: string };
-    const result = await publishPinToPinterest(pin, boardId, boardName);
+    const { boardId, boardName, skipQualityCheck } = (req.body || {}) as {
+      boardId?: string;
+      boardName?: string;
+      skipQualityCheck?: boolean;
+    };
+    const settings = getAutomationSettings();
+    let targetPin = pin;
+    let autoFixed = false;
+    let qualityReport = null;
+
+    if (settings.autoQualityCheck !== false && !skipQualityCheck) {
+      try {
+        const qa = await ensurePinPassesQualityCheck(pin);
+        targetPin = qa.pin;
+        autoFixed = qa.regenerated;
+        qualityReport = qa.report;
+      } catch (err) {
+        console.warn('[quality-check] Pre-publish inspection failed:', err instanceof Error ? err.message : err);
+      }
+    }
+
+    const result = await publishPinToPinterest(targetPin, boardId, boardName);
     const updatedPin = getPinById(id);
 
     if (!result.success) {
-      res.status(400).json({ error: result.error, pin: updatedPin });
+      res.status(400).json({ error: result.error, pin: updatedPin, autoFixed, qualityReport });
       return;
     }
 
@@ -591,6 +651,8 @@ async function startServer() {
       pinterestPinId: result.pinterestPinId,
       pinterestUrl: result.pinterestUrl,
       pin: updatedPin,
+      autoFixed,
+      qualityReport,
     });
   });
 
@@ -613,12 +675,14 @@ async function startServer() {
       return;
     }
 
+    const settings = getAutomationSettings();
     let publishedCount = 0;
     let failedCount = 0;
+    let autoFixedCount = 0;
     const errors: string[] = [];
 
     for (const row of rows) {
-      const pin = getPinById(row.id);
+      let pin = getPinById(row.id);
       if (!pin) continue;
       const targetBoardId = pin.boardId || status.selectedBoardId;
       const targetBoardName = pin.boardName || status.selectedBoardName;
@@ -626,6 +690,15 @@ async function startServer() {
         failedCount += 1;
         errors.push(`Pin #${pin.id} has no target Pinterest board.`);
         continue;
+      }
+      if (settings.autoQualityCheck !== false) {
+        try {
+          const qa = await ensurePinPassesQualityCheck(pin);
+          pin = qa.pin;
+          if (qa.regenerated) autoFixedCount += 1;
+        } catch (err) {
+          console.warn(`[quality-check] Batch pre-publish check error on pin #${pin.id}:`, err instanceof Error ? err.message : err);
+        }
       }
       if (pin.status === 'pending_approval') {
         db.prepare(`UPDATE pins SET status = 'approved' WHERE id = ?`).run(pin.id);
@@ -642,6 +715,7 @@ async function startServer() {
     res.json({
       publishedCount,
       failedCount,
+      autoFixedCount,
       errors,
     });
   });
@@ -765,21 +839,29 @@ async function startServer() {
 
   // Daily Automation & Publishing Mode
   app.get('/api/automation', requireOwnerAuth, (_req, res) => {
-    res.json({ settings: getAutomationSettings(), rotationQueue: getRotationQueue() });
+    const settings = getAutomationSettings();
+    if (settings.enabled) {
+      checkAndRunDueSchedule().catch(() => {});
+    }
+    res.json({ settings, rotationQueue: getRotationQueue() });
   });
 
   app.put('/api/automation', requireOwnerAuth, (req, res) => {
     const body = req.body as Partial<{
       enabled: boolean;
       pinsPerDay: 2 | 3;
+      scheduleTimingMode: ScheduleTimingMode;
       runTimeUtc: string;
+      runTimesPkt: string[];
       timezoneLabel: string;
       publishingMode: 'manual' | 'auto';
       autoPublishConfirmed: boolean;
       preferredImageMode: ImageSourceMode;
       boardSelectionMode: BoardSelectionMode;
+      autoQualityCheck: boolean;
       cloudflareModel: string;
       pollinationsModel: string;
+      scheduledProductId: number | null;
     }>;
 
     if (body.publishingMode === 'auto' && !body.autoPublishConfirmed && !getAutomationSettings().autoPublishConfirmed) {
@@ -800,6 +882,11 @@ async function startServer() {
       return;
     }
     res.json({ ...outcome, settings: getAutomationSettings() });
+  });
+
+  app.post('/api/automation/reset-rotation', requireOwnerAuth, (_req, res) => {
+    resetPdfRotationCycle();
+    res.json({ settings: getAutomationSettings(), rotationQueue: getRotationQueue() });
   });
 
   app.all('/api/automation/tick', async (req, res) => {

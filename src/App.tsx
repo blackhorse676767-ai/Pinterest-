@@ -609,6 +609,7 @@ export default function App() {
           {activeTab === 'automation' && (
             <AutomationSettingsView
               settings={automation}
+              products={products}
               rotationQueue={rotationQueue}
               pinterestConnected={Boolean(pinterest?.connected)}
               boards={pinterest?.boards ?? []}
@@ -616,6 +617,7 @@ export default function App() {
               selectedBoardName={pinterest?.selectedBoardName ?? null}
               onRefresh={() => refreshAll(false)}
               onRefreshPinterest={() => refreshPinterest(true)}
+              onOpenProducts={() => handleNavigate('products')}
             />
           )}
 

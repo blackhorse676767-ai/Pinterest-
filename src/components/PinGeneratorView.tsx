@@ -142,6 +142,13 @@ export function PinGeneratorView({
     pins: GeneratedPin[];
     publishedCount: number;
     warnings: string[];
+    rotationDecision?: {
+      cyclePosition: number;
+      cycleTotal: number;
+      cycleRepeated: boolean;
+      checkedWithAi: boolean;
+      reason: string;
+    } | null;
   } | null>(null);
 
   useEffect(() => {
@@ -733,6 +740,14 @@ export function PinGeneratorView({
               <div className="text-xs text-[#6B5860]">
                 Key Selling Points: {result.sellingPoints.join(' · ')}
               </div>
+              {result.rotationDecision && (
+                <div className="text-xs text-[#15803D]">
+                  {result.rotationDecision.checkedWithAi ? 'AI Rotation Guard' : 'PDF Rotation'}: Cycle{' '}
+                  {result.rotationDecision.cyclePosition}/{result.rotationDecision.cycleTotal}
+                  {result.rotationDecision.cycleRepeated ? ' (New Cycle Started)' : ''} —{' '}
+                  {result.rotationDecision.reason}
+                </div>
+              )}
               {result.warnings.length > 0 && (
                 <div className="text-xs text-[#9D174D]">{result.warnings.join(' ')}</div>
               )}

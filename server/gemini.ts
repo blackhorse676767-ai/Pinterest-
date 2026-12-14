@@ -11,6 +11,7 @@ import { formatReadableAiError, generateGeminiWithFallback } from './geminiRetry
 import { CURATED_PIN_STYLES, getStyleByNameOrId, type PinVisualStyle } from './pinStyles.ts';
 import { signMediaUrl } from './auth.ts';
 import { getAppBaseUrl } from './pinterest.ts';
+import { inspectPinImageQuality, type PinQualityReport } from './pinQualityCheck.ts';
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -25,6 +26,14 @@ function getGeminiClient(): GoogleGenAI {
       },
     },
   });
+}
+
+export function tryGetGeminiClient(): GoogleGenAI | null {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    return null;
+  }
+  return getGeminiClient();
 }
 
 export interface GeneratedPinConcept {
@@ -406,6 +415,13 @@ async function resolveProductPreviewBuffer(product: EtsyProduct, imageIndex = 0)
   return resolveImageUrlToBuffer(firstImg);
 }
 
+export interface PinImageGenerationOutcome {
+  imagePath: string;
+  qualityReport: PinQualityReport | null;
+  styleNameUsed: string;
+  fellBackToEditorial: boolean;
+}
+
 export async function generatePinImage1000x1500(params: {
   product: EtsyProduct;
   concept: GeneratedPinConcept;
@@ -416,7 +432,24 @@ export async function generatePinImage1000x1500(params: {
   visualStyle?: PinVisualStyle | null;
   cloudflareModel?: string | null;
   pollinationsModel?: string | null;
+  skipQualityCheck?: boolean;
 }): Promise<string> {
+  const outcome = await generatePinImageWithQuality(params);
+  return outcome.imagePath;
+}
+
+export async function generatePinImageWithQuality(params: {
+  product: EtsyProduct;
+  concept: GeneratedPinConcept;
+  sellingPoints: string[];
+  mode: ImageSourceMode;
+  conceptIndex?: number;
+  sourceImageUrl?: string | null;
+  visualStyle?: PinVisualStyle | null;
+  cloudflareModel?: string | null;
+  pollinationsModel?: string | null;
+  skipQualityCheck?: boolean;
+}): Promise<PinImageGenerationOutcome> {
   const {
     product,
     concept,
@@ -427,6 +460,7 @@ export async function generatePinImage1000x1500(params: {
     visualStyle,
     cloudflareModel,
     pollinationsModel,
+    skipQualityCheck = false,
   } = params;
   const style = visualStyle ?? getStyleByNameOrId(concept.conceptName);
   const filename = `pin_${product.id}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.png`;
@@ -448,71 +482,114 @@ export async function generatePinImage1000x1500(params: {
 
   if (mode === 'gemini_ai') {
     const ai = getGeminiClient();
-    const parts: Array<{ text: string } | { inlineData: { data: string; mimeType: string } }> = [];
+    const overheadFallbacks = CURATED_PIN_STYLES.filter((s) => !s.hasHumanHands && s.id !== style.id);
+    const maxAttempts = skipQualityCheck ? 1 : 2;
+    let bestBuf: Buffer | null = null;
+    let bestScore = -1;
+    let bestReport: PinQualityReport | null = null;
+    let usedStyle = style;
 
-    if (resolvedSourceBuf) {
-      const resizedRef = await sharp(resolvedSourceBuf).resize(768, 768, { fit: 'inside' }).png().toBuffer();
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const attemptStyle = attempt === 0 ? style : overheadFallbacks[(attempt - 1) % overheadFallbacks.length] ?? style;
+      usedStyle = attemptStyle;
+      const parts: Array<{ text: string } | { inlineData: { data: string; mimeType: string } }> = [];
+
+      if (resolvedSourceBuf) {
+        const resizedRef = await sharp(resolvedSourceBuf).resize(768, 768, { fit: 'inside' }).png().toBuffer();
+        parts.push({
+          inlineData: {
+            data: resizedRef.toString('base64'),
+            mimeType: 'image/png',
+          },
+        });
+      }
+
+      const handConstraint =
+        attempt === 0 && attemptStyle.hasHumanHands
+          ? 'Show ONLY natural human hands/wrists in realistic lifestyle pose (strictly NO face, NO head, NO portrait).'
+          : 'Clean overhead/studio lifestyle photography with realistic natural shadows (no human hands or faces).';
+
       parts.push({
-        inlineData: {
-          data: resizedRef.toString('base64'),
-          mimeType: 'image/png',
-        },
-      });
-    }
-
-    const handConstraint = style.hasHumanHands
-      ? 'Show ONLY natural human hands/wrists in realistic lifestyle pose (strictly NO face, NO head, NO portrait).'
-      : 'Clean overhead/studio lifestyle photography with realistic natural shadows.';
-
-    parts.push({
-      text: `Create a photorealistic 50mm DSLR vertical Pinterest pin photograph (full-bleed edge-to-edge portrait 2:3 composition with no white borders) showcasing this digital PDF page from "${product.name}".
-Style & Color Palette: ${style.name} — ${style.paletteName}.
-Art direction: ${style.geminiArtDirection} ${concept.visualPrompt}
+        text: `Create a photorealistic 50mm DSLR vertical Pinterest pin photograph (full-bleed edge-to-edge portrait 2:3 composition with no white borders) showcasing this digital PDF page from "${product.name}".
+Style & Color Palette: ${attemptStyle.name} — ${attemptStyle.paletteName}.
+Art direction: ${attemptStyle.geminiArtDirection} ${concept.visualPrompt}
 ${handConstraint}
 Include clean, high-contrast editorial typography space featuring the headline "${concept.headlineOverlay}" and subtitle "${concept.subheadlineOverlay}". No messy watermarks or distorted gibberish text.`,
-    });
-
-    let response;
-    try {
-      response = await ai.models.generateContent({
-        model: 'gemini-3.1-flash-lite-image',
-        contents: { parts },
-        config: {
-          imageConfig: {
-            aspectRatio: '3:4',
-          },
-        },
       });
-    } catch (err) {
-      const raw = formatReadableAiError(err);
-      if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED') || raw.toLowerCase().includes('quota')) {
+
+      let response;
+      try {
+        response = await ai.models.generateContent({
+          model: 'gemini-3.1-flash-lite-image',
+          contents: { parts },
+          config: {
+            imageConfig: {
+              aspectRatio: '3:4',
+            },
+          },
+        });
+      } catch (err) {
+        const raw = formatReadableAiError(err);
+        if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED') || raw.toLowerCase().includes('quota')) {
+          throw new Error(
+            'Gemini AI Image requires a billing-enabled GEMINI_API_KEY (Free Tier image quota is 0). Switch to "Cloudflare AI" or "Editorial" mode.'
+          );
+        }
+        throw new Error(raw);
+      }
+
+      let imageBuffer: Buffer | null = null;
+      for (const part of response.candidates?.[0]?.content?.parts ?? []) {
+        if (part.inlineData?.data) {
+          imageBuffer = Buffer.from(part.inlineData.data, 'base64');
+          break;
+        }
+      }
+
+      if (!imageBuffer) {
         throw new Error(
-          'Gemini AI Image requires a billing-enabled GEMINI_API_KEY (Free Tier image quota is 0). Switch to "Cloudflare AI" or "Editorial" mode.'
+          'Gemini image model did not return image bytes. Verify your billing-enabled GEMINI_API_KEY or switch to Editorial 1000×1500 mode.'
         );
       }
-      throw new Error(raw);
-    }
 
-    let imageBuffer: Buffer | null = null;
-    for (const part of response.candidates?.[0]?.content?.parts ?? []) {
-      if (part.inlineData?.data) {
-        imageBuffer = Buffer.from(part.inlineData.data, 'base64');
+      const candidateBuf = await sharp(imageBuffer)
+        .resize(1000, 1500, { fit: 'cover', position: 'centre' })
+        .png({ quality: 92 })
+        .toBuffer();
+
+      if (skipQualityCheck) {
+        bestBuf = candidateBuf;
         break;
       }
+
+      const qa = await inspectPinImageQuality(ai, candidateBuf, product.name, concept.headlineOverlay);
+      if (qa.score > bestScore) {
+        bestScore = qa.score;
+        bestBuf = candidateBuf;
+        bestReport = qa;
+      }
+      if (qa.approved && qa.score >= 7) {
+        await sharp(candidateBuf).toFile(outputPath);
+        return {
+          imagePath: `/media/pins/${filename}`,
+          qualityReport: qa,
+          styleNameUsed: attemptStyle.name,
+          fellBackToEditorial: false,
+        };
+      }
+      console.warn(`[pinQualityCheck] Gemini AI attempt ${attempt + 1} flagged (${qa.score}/10): ${qa.summary}`);
     }
 
-    if (!imageBuffer) {
-      throw new Error(
-        'Gemini image model did not return image bytes. Verify your billing-enabled GEMINI_API_KEY or switch to Editorial 1000×1500 mode.'
-      );
+    if (bestBuf && (skipQualityCheck || bestScore >= 6 || !resolvedSourceBuf)) {
+      await sharp(bestBuf).toFile(outputPath);
+      return {
+        imagePath: `/media/pins/${filename}`,
+        qualityReport: bestReport,
+        styleNameUsed: usedStyle.name,
+        fellBackToEditorial: false,
+      };
     }
-
-    await sharp(imageBuffer)
-      .resize(1000, 1500, { fit: 'cover', position: 'centre' })
-      .png({ quality: 92 })
-      .toFile(outputPath);
-
-    return `/media/pins/${filename}`;
+    // Otherwise fall through cleanly to Editorial 1000x1500 composite so a flawed image is never kept
   }
 
   const fonts = getEditorialFonts();
@@ -1071,75 +1148,140 @@ Include clean, high-contrast editorial typography space featuring the headline "
     const generateScene =
       mode === 'pollinations_ai' ? generatePollinationsScene : generateCloudflareScene;
 
-    let rawSceneBuf = await generateScene(style, false);
-    let fullBleedBg: Buffer = await sharp(rawSceneBuf)
-      .resize(1000, 1500, { fit: 'cover', position: 'centre', kernel: sharp.kernel.lanczos3 })
-      .sharpen({ sigma: 0.65 })
-      .png()
-      .toBuffer();
-
-    if (geminiAi && extractedScreen) {
-      let restoreResult = await restoreSharpScreenOntoScene(geminiAi, fullBleedBg, extractedScreen);
-      if (!restoreResult.restored) {
-        // Retry once with a clean overhead non-hand desk style so all 4 screen corners are unobstructed
-        const retryStyle =
-          CURATED_PIN_STYLES.find((s) => !s.hasHumanHands && s.id !== style.id) ?? style;
-        rawSceneBuf = await generateScene(retryStyle, true);
-        fullBleedBg = await sharp(rawSceneBuf)
-          .resize(1000, 1500, { fit: 'cover', position: 'centre', kernel: sharp.kernel.lanczos3 })
-          .sharpen({ sigma: 0.65 })
-          .png()
-          .toBuffer();
-        restoreResult = await restoreSharpScreenOntoScene(geminiAi, fullBleedBg, extractedScreen);
-      }
-      if (restoreResult.restored) {
-        fullBleedBg = restoreResult.buf;
-      } else {
-        // Guaranteed fallback: neatly frame the real reference screen inside a realistic studio tablet card
-        const screenMaxW = extractedScreen.orientation === 'landscape' ? 760 : 560;
-        const screenMaxH = extractedScreen.orientation === 'landscape' ? 560 : 740;
-        const fitScreen = await sharp(extractedScreen.screenBuf)
-          .resize(screenMaxW, screenMaxH, { fit: 'inside', withoutEnlargement: false })
-          .sharpen({ sigma: 0.55 })
-          .png()
-          .toBuffer();
-        const sMeta = await sharp(fitScreen).metadata();
-        const sw = sMeta.width || 540;
-        const sh = sMeta.height || 720;
-        const bezel = 16;
-        const frameW = sw + bezel * 2;
-        const frameH = sh + bezel * 2;
-        const frameLeft = Math.round((1000 - frameW) / 2);
-        const frameTop = Math.max(96, Math.round(110 + (780 - frameH) / 2));
-
-        const tabletSvg = `
-        <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
-          <defs>
-            <filter id="tabletShadow" x="-15%" y="-15%" width="130%" height="130%">
-              <feDropShadow dx="0" dy="20" stdDeviation="22" flood-color="#140D10" flood-opacity="0.34" />
-            </filter>
-          </defs>
-          <rect x="${frameLeft}" y="${frameTop}" width="${frameW}" height="${frameH}" rx="26" fill="#181619" stroke="#363136" stroke-width="2" filter="url(#tabletShadow)" />
-        </svg>`;
-
-        fullBleedBg = await sharp(fullBleedBg)
-          .composite([
-            { input: Buffer.from(tabletSvg), top: 0, left: 0 },
-            { input: fitScreen, top: frameTop + bezel, left: frameLeft + bezel },
-          ])
-          .png()
-          .toBuffer();
-      }
-    }
-
+    const cleanOverheadStyles = CURATED_PIN_STYLES.filter((s) => !s.hasHumanHands && s.id !== style.id);
+    const maxQaAttempts = !skipQualityCheck && geminiAi ? 3 : 1;
     const overlaySvg = renderBottomEditorialScrimSvg(buildPhotoDescription());
 
-    await sharp(fullBleedBg)
-      .composite([{ input: Buffer.from(overlaySvg), top: 0, left: 0 }])
-      .png({ quality: 92 })
-      .toFile(outputPath);
+    let bestPinBuf: Buffer | null = null;
+    let bestScore = -1;
+    let bestReport: PinQualityReport | null = null;
+    let bestStyleName = style.name;
 
-    return `/media/pins/${filename}`;
+    for (let attempt = 0; attempt < maxQaAttempts; attempt++) {
+      const attemptStyle =
+        attempt === 0
+          ? style
+          : cleanOverheadStyles[(attempt - 1) % Math.max(1, cleanOverheadStyles.length)] ?? style;
+      const strictMode = attempt > 0;
+
+      const rawSceneBuf = await generateScene(attemptStyle, strictMode);
+      let fullBleedBg: Buffer = await sharp(rawSceneBuf)
+        .resize(1000, 1500, { fit: 'cover', position: 'centre', kernel: sharp.kernel.lanczos3 })
+        .sharpen({ sigma: 0.65 })
+        .png()
+        .toBuffer();
+
+      let usedScreenCardFallback = false;
+      if (geminiAi && extractedScreen) {
+        let restoreResult = await restoreSharpScreenOntoScene(geminiAi, fullBleedBg, extractedScreen);
+        if (!restoreResult.restored && attempt === 0) {
+          // Immediate clean overhead retry if first scene occluded or clipped the tablet screen
+          const retryStyle = cleanOverheadStyles[0] ?? attemptStyle;
+          const retryRaw = await generateScene(retryStyle, true);
+          fullBleedBg = await sharp(retryRaw)
+            .resize(1000, 1500, { fit: 'cover', position: 'centre', kernel: sharp.kernel.lanczos3 })
+            .sharpen({ sigma: 0.65 })
+            .png()
+            .toBuffer();
+          restoreResult = await restoreSharpScreenOntoScene(geminiAi, fullBleedBg, extractedScreen);
+        }
+
+        if (restoreResult.restored) {
+          fullBleedBg = restoreResult.buf;
+        } else {
+          usedScreenCardFallback = true;
+          // Blur & softly dim raw background first so there is NEVER a double-tablet collision behind our framed tablet
+          const softStudioBg = await sharp(fullBleedBg)
+            .blur(16)
+            .modulate({ brightness: 0.74, saturation: 0.9 })
+            .png()
+            .toBuffer();
+
+          const screenMaxW = extractedScreen.orientation === 'landscape' ? 760 : 560;
+          const screenMaxH = extractedScreen.orientation === 'landscape' ? 560 : 740;
+          const fitScreen = await sharp(extractedScreen.screenBuf)
+            .resize(screenMaxW, screenMaxH, { fit: 'inside', withoutEnlargement: false })
+            .sharpen({ sigma: 0.55 })
+            .png()
+            .toBuffer();
+          const sMeta = await sharp(fitScreen).metadata();
+          const sw = sMeta.width || 540;
+          const sh = sMeta.height || 720;
+          const bezel = 16;
+          const frameW = sw + bezel * 2;
+          const frameH = sh + bezel * 2;
+          const frameLeft = Math.round((1000 - frameW) / 2);
+          const frameTop = Math.max(96, Math.round(110 + (780 - frameH) / 2));
+
+          const tabletSvg = `
+          <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <filter id="tabletShadow" x="-15%" y="-15%" width="130%" height="130%">
+                <feDropShadow dx="0" dy="20" stdDeviation="22" flood-color="#140D10" flood-opacity="0.34" />
+              </filter>
+            </defs>
+            <rect x="${frameLeft}" y="${frameTop}" width="${frameW}" height="${frameH}" rx="26" fill="#181619" stroke="#363136" stroke-width="2" filter="url(#tabletShadow)" />
+          </svg>`;
+
+          fullBleedBg = await sharp(softStudioBg)
+            .composite([
+              { input: Buffer.from(tabletSvg), top: 0, left: 0 },
+              { input: fitScreen, top: frameTop + bezel, left: frameLeft + bezel },
+            ])
+            .png()
+            .toBuffer();
+        }
+      }
+
+      const candidatePinBuf = await sharp(fullBleedBg)
+        .composite([{ input: Buffer.from(overlaySvg), top: 0, left: 0 }])
+        .png({ quality: 92 })
+        .toBuffer();
+
+      if (skipQualityCheck || !geminiAi) {
+        await sharp(candidatePinBuf).toFile(outputPath);
+        return {
+          imagePath: `/media/pins/${filename}`,
+          qualityReport: null,
+          styleNameUsed: attemptStyle.name,
+          fellBackToEditorial: false,
+        };
+      }
+
+      const qa = await inspectPinImageQuality(geminiAi, candidatePinBuf, product.name, concept.headlineOverlay);
+      if (qa.score > bestScore) {
+        bestScore = qa.score;
+        bestPinBuf = candidatePinBuf;
+        bestReport = qa;
+        bestStyleName = attemptStyle.name;
+      }
+
+      if (qa.approved && qa.score >= 7 && (!usedScreenCardFallback || attempt >= 1 || qa.score >= 8)) {
+        await sharp(candidatePinBuf).toFile(outputPath);
+        return {
+          imagePath: `/media/pins/${filename}`,
+          qualityReport: qa,
+          styleNameUsed: attemptStyle.name,
+          fellBackToEditorial: false,
+        };
+      }
+
+      console.warn(
+        `[pinQualityCheck] ${mode} attempt ${attempt + 1}/${maxQaAttempts} flagged (${qa.score}/10): ${qa.summary}`
+      );
+    }
+
+    if (bestPinBuf && (bestScore >= 6 || !productImgBuf)) {
+      await sharp(bestPinBuf).toFile(outputPath);
+      return {
+        imagePath: `/media/pins/${filename}`,
+        qualityReport: bestReport,
+        styleNameUsed: bestStyleName,
+        fellBackToEditorial: false,
+      };
+    }
+
+    console.warn(`[pinQualityCheck] All ${mode} attempts scored below threshold; falling back to Editorial composite.`);
   }
 
   // Editorial 1000 x 1500 Full-Bleed Edge-to-Edge Studio Composite with Vector Fonts
@@ -1217,7 +1359,12 @@ Include clean, high-contrast editorial typography space featuring the headline "
           .png({ quality: 92 })
           .toFile(outputPath);
 
-        return `/media/pins/${filename}`;
+        return {
+          imagePath: `/media/pins/${filename}`,
+          qualityReport: null,
+          styleNameUsed: style.name,
+          fellBackToEditorial: mode !== 'editorial_composite',
+        };
       }
 
       // Landscape Variant B: Style-matched pastel tinted studio canvas + full-width sharp uncropped photo
@@ -1265,7 +1412,12 @@ Include clean, high-contrast editorial typography space featuring the headline "
         .png({ quality: 92 })
         .toFile(outputPath);
 
-      return `/media/pins/${filename}`;
+      return {
+        imagePath: `/media/pins/${filename}`,
+        qualityReport: null,
+        styleNameUsed: style.name,
+        fellBackToEditorial: mode !== 'editorial_composite',
+      };
     }
 
     const cropPositions: Array<'attention' | 'centre' | 'entropy'> = ['attention', 'centre', 'entropy'];
@@ -1286,7 +1438,12 @@ Include clean, high-contrast editorial typography space featuring the headline "
         .png({ quality: 92 })
         .toFile(outputPath);
 
-      return `/media/pins/${filename}`;
+      return {
+        imagePath: `/media/pins/${filename}`,
+        qualityReport: null,
+        styleNameUsed: style.name,
+        fellBackToEditorial: mode !== 'editorial_composite',
+      };
     }
 
     // Portrait / PDF Page Variant B: Style-matched colored editorial studio card framing the uncropped crisp page
@@ -1345,7 +1502,12 @@ Include clean, high-contrast editorial typography space featuring the headline "
       .png({ quality: 92 })
       .toFile(outputPath);
 
-    return `/media/pins/${filename}`;
+    return {
+      imagePath: `/media/pins/${filename}`,
+      qualityReport: null,
+      styleNameUsed: style.name,
+      fellBackToEditorial: mode !== 'editorial_composite',
+    };
   }
 
   // Fallback full-bleed 1000 x 1500 studio layout when no product image is uploaded
@@ -1403,5 +1565,10 @@ Include clean, high-contrast editorial typography space featuring the headline "
 
   await sharp(Buffer.from(fallbackSvg)).png({ quality: 92 }).toFile(outputPath);
 
-  return `/media/pins/${filename}`;
+  return {
+    imagePath: `/media/pins/${filename}`,
+    qualityReport: null,
+    styleNameUsed: style.name,
+    fellBackToEditorial: mode !== 'editorial_composite',
+  };
 }

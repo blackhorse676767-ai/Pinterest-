@@ -3,25 +3,134 @@ import type { EtsyProduct, GeneratedPin, ImageSourceMode } from '../src/types.ts
 import {
   addHistoryEntry,
   computeNextScheduledAt,
+  computeNextScheduledAtForSettings,
   db,
   getAutomationSettings,
   getExistingPinsForProduct,
   getPinById,
   getPktNowParts,
   getProductById,
+  getRotationCycleState,
+  listHistory,
   markProductPromoted,
   normalizeContentHash,
+  recordPdfRotationAdvance,
+  recordScheduleSlotCompletion,
   selectNextFairProduct,
   selectRandomActiveProduct,
 } from './db.ts';
 import {
+  areTitlesNearDuplicate,
+  selectNextPdfWithAiRotationGuard,
+  type RotationSelectionDecision,
+} from './pdfRotationGuard.ts';
+import {
   analyzeProductAndCreateConcepts,
-  generatePinImage1000x1500,
+  generatePinImageWithQuality,
+  tryGetGeminiClient,
   type ConceptGenerationPlan,
 } from './gemini.ts';
-import { pickRandomPagesForProduct, pickVariedStyles } from './pinStyles.ts';
+import { CURATED_PIN_STYLES, pickRandomPagesForProduct, pickVariedStyles } from './pinStyles.ts';
+import { inspectPinImageQuality, readPinFileBuffer, type PinQualityReport } from './pinQualityCheck.ts';
 import { getPinterestStatus, publishPinToPinterest } from './pinterest.ts';
 import { resolveBoardForAutomation } from './boardSelector.ts';
+
+export async function ensurePinPassesQualityCheck(pin: GeneratedPin): Promise<{
+  pin: GeneratedPin;
+  report: PinQualityReport;
+  regenerated: boolean;
+}> {
+  const ai = tryGetGeminiClient();
+  const pinBuf = readPinFileBuffer(pin.imagePath);
+
+  const report: PinQualityReport = pinBuf
+    ? await inspectPinImageQuality(ai, pinBuf, pin.productName, pin.headlineOverlay)
+    : {
+        approved: false,
+        score: 1,
+        issues: ['Pin image file is missing or unreadable.'],
+        summary: 'Pin image file is missing or unreadable.',
+        checkedWithAi: false,
+      };
+
+  if (report.approved && report.score >= 7) {
+    return { pin, report, regenerated: false };
+  }
+
+  const product = getProductById(pin.productId);
+  if (!product) {
+    return { pin, report, regenerated: false };
+  }
+
+  const cleanStyles = CURATED_PIN_STYLES.filter((s) => !s.hasHumanHands && s.name !== pin.styleName);
+  const chosenStyle =
+    cleanStyles[0] ?? CURATED_PIN_STYLES.find((s) => !s.hasHumanHands) ?? CURATED_PIN_STYLES[0];
+  const pagePick = pickRandomPagesForProduct(product, 1, [pin.sourcePageLabel])[0];
+  const settings = getAutomationSettings();
+
+  const regenOutcome = await generatePinImageWithQuality({
+    product,
+    concept: {
+      conceptName: pin.conceptName,
+      conceptAngle: pin.conceptAngle,
+      visualPrompt: pin.visualPrompt,
+      headlineOverlay: pin.headlineOverlay,
+      subheadlineOverlay: pin.subheadlineOverlay,
+      seoTitle: pin.seoTitle,
+      seoDescription: pin.seoDescription,
+      keywords: pin.keywords,
+      hashtags: pin.hashtags,
+      accentHex: chosenStyle.accentHex,
+      bgTintHex: chosenStyle.bgTintHex,
+    },
+    sellingPoints: pin.sellingPoints,
+    mode: pin.imageMode,
+    conceptIndex: pin.conceptIndex,
+    sourceImageUrl: pagePick?.sourceUrl ?? null,
+    visualStyle: chosenStyle,
+    cloudflareModel: settings.cloudflareModel,
+    pollinationsModel: settings.pollinationsModel,
+    skipQualityCheck: false,
+  });
+
+  const finalStyleName = regenOutcome.fellBackToEditorial
+    ? `${regenOutcome.styleNameUsed} (Editorial Fallback)`
+    : regenOutcome.styleNameUsed;
+
+  db.prepare(`UPDATE pins SET image_path = ?, source_page_label = ?, style_name = ? WHERE id = ?`).run(
+    regenOutcome.imagePath,
+    pagePick?.pageLabel ?? pin.sourcePageLabel,
+    finalStyleName,
+    pin.id
+  );
+
+  const updatedPin = getPinById(pin.id) ?? pin;
+  addHistoryEntry({
+    pinId: updatedPin.id,
+    productId: updatedPin.productId,
+    productName: updatedPin.productName,
+    designConcept: updatedPin.conceptName,
+    seoTitle: updatedPin.seoTitle,
+    eventType: 'generated',
+    details: `AI Quality Guard flagged visual issue (${report.summary}) and auto-regenerated pin image (${finalStyleName}).`,
+  });
+
+  let finalReport = regenOutcome.qualityReport;
+  if (!finalReport) {
+    const updatedBuf = readPinFileBuffer(updatedPin.imagePath);
+    finalReport = updatedBuf
+      ? await inspectPinImageQuality(ai, updatedBuf, updatedPin.productName, updatedPin.headlineOverlay)
+      : {
+          approved: true,
+          score: 8,
+          issues: [],
+          summary: 'Auto-regenerated using clean Editorial Composite.',
+          checkedWithAi: false,
+        };
+  }
+
+  return { pin: updatedPin, report: finalReport, regenerated: true };
+}
 
 export interface GenerationBatchResult {
   product: EtsyProduct;
@@ -31,12 +140,13 @@ export interface GenerationBatchResult {
   warnings: string[];
   boardName?: string | null;
   boardReason?: string;
+  rotationDecision?: RotationSelectionDecision | null;
 }
 
 export async function runPinGenerationForProduct(options: {
   productId?: number | null;
   selectionMode?: 'fair_rotation' | 'specific' | 'random';
-  count?: 2 | 3;
+  count?: 1 | 2 | 3;
   imageMode?: ImageSourceMode;
   referenceImageUrl?: string | null;
   cloudflareModel?: string;
@@ -51,12 +161,34 @@ export async function runPinGenerationForProduct(options: {
   const resolvedCloudflareModel = options.cloudflareModel ?? settings.cloudflareModel ?? '';
   const resolvedPollinationsModel = options.pollinationsModel ?? settings.pollinationsModel ?? '';
 
-  const product =
-    options.selectionMode === 'random'
-      ? selectRandomActiveProduct()
-      : options.productId
-      ? getProductById(options.productId)
-      : selectNextFairProduct();
+  let rotationDecision: RotationSelectionDecision | null = null;
+  let product: EtsyProduct | null = null;
+
+  if (options.selectionMode === 'random') {
+    product = selectRandomActiveProduct();
+  } else if (options.selectionMode === 'specific' && options.productId) {
+    product = getProductById(options.productId);
+  }
+
+  if (!product) {
+    const cycleState = getRotationCycleState();
+    const recentRuns = listHistory(12).map((h) => ({
+      productId: h.productId,
+      productName: h.productName,
+      createdAt: h.createdAt,
+      eventType: h.eventType,
+    }));
+    rotationDecision = await selectNextPdfWithAiRotationGuard(
+      settings.autoQualityCheck !== false ? tryGetGeminiClient() : null,
+      {
+        activeProducts: cycleState.activeProducts,
+        usedInCycleIds: cycleState.usedInCycleIds,
+        lastProductId: cycleState.lastRotatedProductId,
+        recentRuns,
+      }
+    );
+    product = rotationDecision?.product ?? selectNextFairProduct();
+  }
 
   if (!product) {
     throw new Error('No active digital PDF products available in the library. Add a product first.');
@@ -64,6 +196,7 @@ export async function runPinGenerationForProduct(options: {
 
   const existingSignatures = getExistingPinsForProduct(product.id);
   const existingHashSet = new Set(existingSignatures.map((s) => s.contentHash));
+  const existingTitles = existingSignatures.map((s) => s.seoTitle);
 
   const pickedPages = pickRandomPagesForProduct(
     product,
@@ -100,20 +233,36 @@ export async function runPinGenerationForProduct(options: {
   const warnings: string[] = [];
   let publishedCount = 0;
 
+  if (rotationDecision) {
+    addHistoryEntry({
+      productId: product.id,
+      productName: product.name,
+      designConcept: rotationDecision.checkedWithAi ? 'AI PDF Rotation Check' : 'PDF Rotation Check',
+      seoTitle: `Cycle ${rotationDecision.cyclePosition}/${rotationDecision.cycleTotal}${
+        rotationDecision.cycleRepeated ? ' (Cycle Repeated)' : ''
+      }`,
+      eventType: 'generated',
+      details: rotationDecision.reason,
+    });
+  }
+
   for (let i = 0; i < analysis.concepts.length; i++) {
     const concept = analysis.concepts[i];
     const plan = conceptPlans[i] ?? conceptPlans[0];
     let candidateTitle = concept.seoTitle;
     let contentHash = normalizeContentHash(product.id, candidateTitle, concept.conceptName);
 
-    // Duplicate prevention safeguard
-    if (existingHashSet.has(contentHash)) {
-      candidateTitle = `${candidateTitle.slice(0, 82)} (${concept.conceptName.slice(0, 12)})`.slice(0, 100);
-      contentHash = normalizeContentHash(product.id, candidateTitle, `${concept.conceptName}-${Date.now()}`);
+    // Duplicate & near-duplicate prevention safeguard across PDF pins
+    const isNearDuplicateTitle = existingTitles.some((prev) => areTitlesNearDuplicate(prev, candidateTitle));
+    if (existingHashSet.has(contentHash) || isNearDuplicateTitle) {
+      const uniqueTag = plan?.pageLabel ? plan.pageLabel : `${concept.conceptName} #${i + 1}`;
+      candidateTitle = `${candidateTitle.slice(0, 74)} — ${uniqueTag}`.slice(0, 100);
+      contentHash = normalizeContentHash(product.id, candidateTitle, `${concept.conceptName}-${Date.now()}-${i}`);
     }
     existingHashSet.add(contentHash);
+    existingTitles.push(candidateTitle);
 
-    const imagePath = await generatePinImage1000x1500({
+    const imageOutcome = await generatePinImageWithQuality({
       product,
       concept: { ...concept, seoTitle: candidateTitle },
       sellingPoints: analysis.sellingPoints,
@@ -123,7 +272,12 @@ export async function runPinGenerationForProduct(options: {
       visualStyle: plan?.style ?? null,
       cloudflareModel: resolvedCloudflareModel,
       pollinationsModel: resolvedPollinationsModel,
+      skipQualityCheck: settings.autoQualityCheck === false,
     });
+
+    const resolvedStyleLabel = imageOutcome.fellBackToEditorial
+      ? `${imageOutcome.styleNameUsed} (Editorial Fallback)`
+      : imageOutcome.styleNameUsed;
 
     const insertResult = db
       .prepare(
@@ -149,10 +303,10 @@ export async function runPinGenerationForProduct(options: {
         JSON.stringify(concept.keywords),
         JSON.stringify(concept.hashtags),
         contentHash,
-        imagePath,
+        imageOutcome.imagePath,
         imageMode,
         plan?.pageLabel ?? null,
-        plan?.style.name ?? null,
+        resolvedStyleLabel,
         'pending_approval',
         resolvedBoard.boardId,
         resolvedBoard.boardName,
@@ -163,6 +317,12 @@ export async function runPinGenerationForProduct(options: {
     const newPinId = Number(insertResult.lastInsertRowid);
     const savedPin = getPinById(newPinId);
     if (savedPin) {
+      if (imageOutcome.fellBackToEditorial) {
+        warnings.push(
+          `Pin #${savedPin.id}: AI render failed visual inspection and was rebuilt cleanly using Editorial Composite.`
+        );
+      }
+
       const modeLabel =
         imageMode === 'gemini_ai'
           ? 'Gemini AI'
@@ -171,7 +331,16 @@ export async function runPinGenerationForProduct(options: {
           : imageMode === 'pollinations_ai'
           ? 'Pollinations AI + Product'
           : 'Editorial Composite';
-      const metaParts = [modeLabel, plan?.pageLabel, plan?.style.name, resolvedBoard.boardName ? `Board: ${resolvedBoard.boardName}` : null]
+      const qaNote = imageOutcome.qualityReport
+        ? `QA ${imageOutcome.qualityReport.score}/10`
+        : null;
+      const metaParts = [
+        modeLabel,
+        plan?.pageLabel,
+        resolvedStyleLabel,
+        qaNote,
+        resolvedBoard.boardName ? `Board: ${resolvedBoard.boardName}` : null,
+      ]
         .filter(Boolean)
         .join(' · ');
 
@@ -194,10 +363,18 @@ export async function runPinGenerationForProduct(options: {
       if (shouldAutoPublish) {
         const targetBoardId = savedPin.boardId || pinterestStatus.selectedBoardId;
         if (pinterestStatus.connected && targetBoardId) {
+          let pinToPublish = savedPin;
+          if (settings.autoQualityCheck !== false && !imageOutcome.qualityReport?.approved) {
+            const qaCheck = await ensurePinPassesQualityCheck(savedPin);
+            pinToPublish = qaCheck.pin;
+            if (qaCheck.regenerated) {
+              warnings.push(`Pin #${savedPin.id} was auto-regenerated by AI Quality Guard before publishing.`);
+            }
+          }
           const pubResult = await publishPinToPinterest(
-            savedPin,
-            savedPin.boardId ?? pinterestStatus.selectedBoardId,
-            savedPin.boardName ?? pinterestStatus.selectedBoardName
+            pinToPublish,
+            pinToPublish.boardId ?? pinterestStatus.selectedBoardId,
+            pinToPublish.boardName ?? pinterestStatus.selectedBoardName
           );
           if (pubResult.success) {
             publishedCount += 1;
@@ -220,6 +397,7 @@ export async function runPinGenerationForProduct(options: {
 
   if (createdPins.length > 0) {
     markProductPromoted(product.id);
+    recordPdfRotationAdvance(product.id);
   }
 
   return {
@@ -230,12 +408,16 @@ export async function runPinGenerationForProduct(options: {
     warnings,
     boardName: resolvedBoard.boardName,
     boardReason: resolvedBoard.reason,
+    rotationDecision,
   };
 }
 
 let schedulerRunning = false;
 
-export async function runDailyAutomationCycle(triggerSource: 'manual' | 'scheduler'): Promise<{
+export async function runDailyAutomationCycle(
+  triggerSource: 'manual' | 'scheduler',
+  slotInfo?: { slotIndex: number; slotTimePkt: string; totalSlots: number }
+): Promise<{
   ran: boolean;
   summary: string;
   result?: GenerationBatchResult;
@@ -248,10 +430,12 @@ export async function runDailyAutomationCycle(triggerSource: 'manual' | 'schedul
   try {
     const settings = getAutomationSettings();
     const todayStr = getPktNowParts().dateStr;
+    const isSpreadSlot = Boolean(slotInfo);
 
     const result = await runPinGenerationForProduct({
-      productId: null, // Strictly fair rotation
-      count: settings.pinsPerDay,
+      productId: settings.scheduledProductId ?? null,
+      selectionMode: settings.scheduledProductId ? 'specific' : 'fair_rotation',
+      count: isSpreadSlot ? 1 : settings.pinsPerDay,
       imageMode: settings.preferredImageMode,
       cloudflareModel: settings.cloudflareModel,
       pollinationsModel: settings.pollinationsModel,
@@ -260,27 +444,45 @@ export async function runDailyAutomationCycle(triggerSource: 'manual' | 'schedul
     });
 
     const boardSuffix = result.boardName ? ` → Board: "${result.boardName}"` : '';
-    const summary = `Generated ${result.pins.length} pins for "${result.product.name}" (${
-      result.publishedCount > 0
-        ? `${result.publishedCount} published via schedule`
-        : 'awaiting approval'
-    }${boardSuffix}).`;
+    const summary = slotInfo
+      ? `Time ${slotInfo.slotIndex + 1}/${slotInfo.totalSlots} (${slotInfo.slotTimePkt} PKT): Generated 1 pin for "${result.product.name}" (${
+          result.publishedCount > 0 ? 'published via schedule' : 'awaiting approval'
+        }${boardSuffix}).`
+      : `Generated ${result.pins.length} pins for "${result.product.name}" (${
+          result.publishedCount > 0
+            ? `${result.publishedCount} published via schedule`
+            : 'awaiting approval'
+        }${boardSuffix}).`;
 
-    const nextAt = computeNextScheduledAt(settings.runTimeUtc, todayStr, settings.enabled);
+    if (slotInfo) {
+      recordScheduleSlotCompletion(slotInfo.slotIndex, settings.pinsPerDay, summary);
+    } else {
+      const nextAt = computeNextScheduledAtForSettings({
+        enabled: settings.enabled,
+        scheduleTimingMode: settings.scheduleTimingMode ?? 'single_batch',
+        runTimePkt: settings.runTimeUtc,
+        runTimesPkt: settings.runTimesPkt ?? ['11:00', '16:00', '21:00'],
+        pinsPerDay: settings.pinsPerDay,
+        lastRunDate: todayStr,
+        todayCompletedSlots: settings.todayCompletedSlots ?? [],
+      }) ?? computeNextScheduledAt(settings.runTimeUtc, todayStr, settings.enabled);
 
-    db.prepare(
-      `UPDATE automation_settings
-       SET last_run_at = datetime('now'),
-           last_run_date = ?,
-           last_run_summary = ?,
-           next_scheduled_at = ?
-       WHERE id = 1`
-    ).run(todayStr, summary, nextAt);
+      db.prepare(
+        `UPDATE automation_settings
+         SET last_run_at = datetime('now'),
+             last_run_date = ?,
+             last_run_summary = ?,
+             next_scheduled_at = ?
+         WHERE id = 1`
+      ).run(todayStr, summary, nextAt);
+    }
 
     addHistoryEntry({
       productId: result.product.id,
       productName: result.product.name,
-      designConcept: `${result.pins.length} Daily Pins`,
+      designConcept: slotInfo
+        ? `Scheduled Slot ${slotInfo.slotIndex + 1}/${slotInfo.totalSlots}`
+        : `${result.pins.length} Daily Pins`,
       seoTitle: summary,
       eventType: 'scheduler_run',
       details: `${triggerSource === 'scheduler' ? 'Scheduled daily run' : 'Manual batch run'}: ${summary}`,
@@ -313,6 +515,53 @@ export async function checkAndRunDueSchedule(): Promise<{
 
   const now = new Date();
   const pktNow = getPktNowParts(now);
+
+  if (settings.scheduleTimingMode === 'spread_times') {
+    const activeSlots = (settings.runTimesPkt ?? ['11:00', '16:00', '21:00'])
+      .slice(0, settings.pinsPerDay)
+      .map((timeStr, idx) => {
+        const [hStr, mStr] = timeStr.split(':');
+        const h = Number(hStr);
+        const m = Number(mStr);
+        return {
+          idx,
+          timeStr,
+          minutes: Number.isFinite(h) && Number.isFinite(m) ? h * 60 + m : -1,
+        };
+      })
+      .filter((s) => s.minutes >= 0)
+      .sort((a, b) => a.minutes - b.minutes || a.idx - b.idx);
+
+    const completedSet = new Set(settings.todayCompletedSlots ?? []);
+    if (completedSet.size >= settings.pinsPerDay || settings.lastRunDate === pktNow.dateStr) {
+      return { ran: false, reason: 'All scheduled time slots for today have already run.' };
+    }
+
+    const dueSlot = activeSlots.find((s) => !completedSet.has(s.idx) && s.minutes <= pktNow.totalMinutes);
+    if (!dueSlot) {
+      const nextSlot = activeSlots.find((s) => !completedSet.has(s.idx) && s.minutes > pktNow.totalMinutes);
+      return {
+        ran: false,
+        reason: nextSlot
+          ? `Waiting until ${nextSlot.timeStr} PKT (Pin ${nextSlot.idx + 1}/${settings.pinsPerDay}).`
+          : 'All scheduled time slots for today have completed.',
+      };
+    }
+
+    const outcome = await runDailyAutomationCycle('scheduler', {
+      slotIndex: dueSlot.idx,
+      slotTimePkt: dueSlot.timeStr,
+      totalSlots: settings.pinsPerDay,
+    });
+    return {
+      ran: outcome.ran,
+      reason: outcome.ran
+        ? `Executed scheduled slot ${dueSlot.idx + 1}/${settings.pinsPerDay} (${dueSlot.timeStr} PKT).`
+        : outcome.summary,
+      summary: outcome.summary,
+    };
+  }
+
   if (settings.lastRunDate === pktNow.dateStr) {
     return { ran: false, reason: 'Today’s scheduled batch has already run.' };
   }

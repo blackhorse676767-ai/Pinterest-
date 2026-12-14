@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { CalendarClock, Check, Copy, ExternalLink, Play, RefreshCw, ShieldAlert } from 'lucide-react';
+import { AlertCircle, CalendarClock, Check, Copy, ExternalLink, Play, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { api } from '../api';
 import { CLOUDFLARE_MODEL_OPTIONS, POLLINATIONS_MODEL_OPTIONS } from '../modelCatalog';
 import type {
@@ -9,10 +9,12 @@ import type {
   ImageSourceMode,
   PinterestBoard,
   PublishingMode,
+  ScheduleTimingMode,
 } from '../types';
 
 interface AutomationSettingsViewProps {
   settings: AutomationSettings | null;
+  products?: EtsyProduct[];
   rotationQueue: EtsyProduct[];
   pinterestConnected: boolean;
   boards?: PinterestBoard[];
@@ -20,6 +22,7 @@ interface AutomationSettingsViewProps {
   selectedBoardName?: string | null;
   onRefresh: () => Promise<void>;
   onRefreshPinterest?: () => Promise<void>;
+  onOpenProducts?: () => void;
 }
 
 function formatPktDateTime(iso: string | null | undefined, fallback: string): string {
@@ -37,6 +40,7 @@ function formatPktDateTime(iso: string | null | undefined, fallback: string): st
 
 export function AutomationSettingsView({
   settings,
+  products = [],
   rotationQueue,
   pinterestConnected,
   boards = [],
@@ -44,10 +48,19 @@ export function AutomationSettingsView({
   selectedBoardName = null,
   onRefresh,
   onRefreshPinterest,
+  onOpenProducts,
 }: AutomationSettingsViewProps) {
   const [enabled, setEnabled] = useState(settings?.enabled ?? false);
   const [pinsPerDay, setPinsPerDay] = useState<2 | 3>(settings?.pinsPerDay ?? 2);
+  const [scheduleTimingMode, setScheduleTimingMode] = useState<ScheduleTimingMode>(
+    settings?.scheduleTimingMode ?? 'single_batch'
+  );
   const [runTimeUtc, setRunTimeUtc] = useState(settings?.runTimeUtc ?? '19:00');
+  const [runTimesPkt, setRunTimesPkt] = useState<string[]>(
+    settings?.runTimesPkt && settings.runTimesPkt.length >= 3
+      ? settings.runTimesPkt
+      : ['11:00', '16:00', '21:00']
+  );
   const [publishingMode, setPublishingMode] = useState<PublishingMode>(settings?.publishingMode ?? 'manual');
   const [autoPublishConfirmed, setAutoPublishConfirmed] = useState(settings?.autoPublishConfirmed ?? false);
   const [preferredImageMode, setPreferredImageMode] = useState<ImageSourceMode>(
@@ -55,11 +68,15 @@ export function AutomationSettingsView({
   );
   const [cloudflareModel, setCloudflareModel] = useState<string>(settings?.cloudflareModel ?? '');
   const [pollinationsModel, setPollinationsModel] = useState<string>(settings?.pollinationsModel ?? '');
+  const [scheduledProductId, setScheduledProductId] = useState<number | null>(settings?.scheduledProductId ?? null);
   const [boardSelectionMode, setBoardSelectionMode] = useState<BoardSelectionMode>(
     settings?.boardSelectionMode ?? 'smart'
   );
+  const [autoQualityCheck, setAutoQualityCheck] = useState<boolean>(settings?.autoQualityCheck ?? true);
   const [defaultBoardId, setDefaultBoardId] = useState<string>(selectedBoardId ?? '');
   const [refreshingBoards, setRefreshingBoards] = useState(false);
+  const [refreshingStatus, setRefreshingStatus] = useState(false);
+  const [resettingRotation, setResettingRotation] = useState(false);
   const [saving, setSaving] = useState(false);
   const [runningNow, setRunningNow] = useState(false);
   const [copiedTick, setCopiedTick] = useState(false);
@@ -80,13 +97,19 @@ export function AutomationSettingsView({
     if (settings) {
       setEnabled(settings.enabled);
       setPinsPerDay(settings.pinsPerDay);
+      setScheduleTimingMode(settings.scheduleTimingMode ?? 'single_batch');
       setRunTimeUtc(settings.runTimeUtc);
+      if (settings.runTimesPkt && settings.runTimesPkt.length >= 3) {
+        setRunTimesPkt(settings.runTimesPkt);
+      }
       setPublishingMode(settings.publishingMode);
       setAutoPublishConfirmed(settings.autoPublishConfirmed);
       setPreferredImageMode(settings.preferredImageMode);
       setCloudflareModel(settings.cloudflareModel ?? '');
       setPollinationsModel(settings.pollinationsModel ?? '');
+      setScheduledProductId(settings.scheduledProductId ?? null);
       setBoardSelectionMode(settings.boardSelectionMode);
+      setAutoQualityCheck(settings.autoQualityCheck ?? true);
     }
   }, [settings]);
 
@@ -95,6 +118,25 @@ export function AutomationSettingsView({
       setDefaultBoardId(selectedBoardId ?? '');
     }
   }, [selectedBoardId]);
+
+  useEffect(() => {
+    if (!settings?.enabled) return;
+    const timer = window.setInterval(() => {
+      onRefresh().catch(() => {
+        // Ignore transient polling errors
+      });
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, [settings?.enabled, onRefresh]);
+
+  const handleRefreshStatus = async () => {
+    setRefreshingStatus(true);
+    try {
+      await onRefresh();
+    } finally {
+      setRefreshingStatus(false);
+    }
+  };
 
   const handleRefreshBoards = async () => {
     if (!onRefreshPinterest) return;
@@ -121,15 +163,26 @@ export function AutomationSettingsView({
       await api.updateAutomation({
         enabled,
         pinsPerDay,
+        scheduleTimingMode,
         runTimeUtc,
+        runTimesPkt,
         timezoneLabel: 'PKT',
         publishingMode,
         autoPublishConfirmed,
         preferredImageMode,
         boardSelectionMode,
+        autoQualityCheck,
         cloudflareModel,
         pollinationsModel,
+        scheduledProductId,
       });
+
+      if (scheduledProductId) {
+        const chosenProd = products.find((p) => p.id === scheduledProductId);
+        if (chosenProd && !chosenProd.isActive) {
+          await api.updateProduct(chosenProd.id, { isActive: true });
+        }
+      }
 
       if (pinterestConnected && defaultBoardId && defaultBoardId !== (selectedBoardId ?? '')) {
         const chosenBoard = boards.find((b) => b.id === defaultBoardId);
@@ -142,13 +195,17 @@ export function AutomationSettingsView({
       if (onRefreshPinterest && pinterestConnected) {
         await onRefreshPinterest();
       }
+      const activeTimingSummary =
+        scheduleTimingMode === 'spread_times'
+          ? `${pinsPerDay} separate times (${runTimesPkt.slice(0, pinsPerDay).join(', ')} PKT)`
+          : `${runTimeUtc} PKT`;
       setFeedback({
         type: 'success',
         message:
           publishingMode === 'auto' && !enabled
             ? 'Auto-Publish saved. Turn on "Server-Side Daily Scheduler" above so it runs automatically on schedule.'
             : publishingMode === 'auto'
-            ? `Auto-Publish active! Daily pins will generate and publish automatically at ${runTimeUtc} PKT.`
+            ? `Auto-Publish active! Daily pins will generate and publish automatically at ${activeTimingSummary}.`
             : 'Daily schedule and board settings saved.',
       });
     } catch (err) {
@@ -172,9 +229,30 @@ export function AutomationSettingsView({
     }
   };
 
+  const handleResetRotation = async () => {
+    setResettingRotation(true);
+    setFeedback(null);
+    try {
+      await api.resetRotationCycle();
+      await onRefresh();
+      setFeedback({
+        type: 'success',
+        message: 'PDF rotation cycle reset. Next scheduled run will start cleanly from PDF #1.',
+      });
+    } catch (err) {
+      setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Failed to reset rotation cycle.' });
+    } finally {
+      setResettingRotation(false);
+    }
+  };
+
+  const allProducts = products.length > 0 ? products : rotationQueue;
   const activeDefaultBoardName =
     boards.find((b) => b.id === defaultBoardId)?.name || selectedBoardName || null;
-  const nextProduct = rotationQueue[0] ?? null;
+  const nextProduct =
+    (scheduledProductId ? allProducts.find((p) => p.id === scheduledProductId) : null) ??
+    rotationQueue[0] ??
+    null;
   const nextBoardPreview = (() => {
     if (!pinterestConnected) return 'Connect Pinterest first';
     if (boardSelectionMode === 'default_only') {
@@ -209,7 +287,7 @@ export function AutomationSettingsView({
             <button
               type="button"
               onClick={handleRunNow}
-              disabled={runningNow || rotationQueue.length === 0}
+              disabled={runningNow || !nextProduct}
               className="inline-flex items-center gap-2 rounded-lg border border-[#C83E6B] bg-[#FDF2F6] px-3.5 py-2 text-xs font-semibold text-[#9D174D] hover:bg-[#FCE4ED] disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <Play className="h-3.5 w-3.5" />
@@ -228,6 +306,59 @@ export function AutomationSettingsView({
               {feedback.message}
             </div>
           )}
+
+          {!nextProduct && (
+            <div className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-[#F5C2D1] bg-[#FDF2F5] px-4 py-3 text-xs text-[#9D174D]">
+              <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                <div>
+                  <div className="font-semibold">No active product in rotation queue</div>
+                  <p className="mt-0.5">
+                    Daily automation cannot generate or publish pins while <strong>Next Product in Queue</strong> is{' '}
+                    <strong>None</strong>. Add at least 1 active product in <strong>Product Library</strong> (if you
+                    redeployed on Railway without a mounted Volume, your database resets on deploy).
+                  </p>
+                </div>
+              </div>
+              {onOpenProducts && (
+                <button
+                  type="button"
+                  onClick={onOpenProducts}
+                  className="rounded-lg bg-[#C83E6B] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#B0305B] shrink-0"
+                >
+                  Open Product Library
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* AI Image Quality Guard Switch */}
+          <div className="flex items-center justify-between gap-4 rounded-xl border border-[#EAE0D8] bg-[#FAF6F2] p-4">
+            <div className="flex items-start gap-2.5">
+              <ShieldCheck className="h-4 w-4 text-[#15803D] shrink-0 mt-0.5" />
+              <div>
+                <div className="text-sm font-semibold text-[#22181C]">AI Image & PDF Rotation Guard (Pre-Publish Check)</div>
+                <p className="text-xs text-[#6B5860]">
+                  Verifies PDF rotation order (Day 1 → PDF 1, Day 2 → PDF 2, repeating automatically with no duplicates) and inspects every pin image with Gemini Vision—auto-regenerating flawed images before publishing.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={autoQualityCheck}
+              onClick={() => setAutoQualityCheck(!autoQualityCheck)}
+              className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                autoQualityCheck ? 'bg-[#15803D]' : 'bg-[#D6C7BF]'
+              }`}
+            >
+              <span
+                className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                  autoQualityCheck ? 'translate-x-5' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
 
           {/* Scheduler Active Switch */}
           <div className="flex items-center justify-between gap-4 rounded-xl border border-[#EAE0D8] bg-[#FAF6F2] p-4">
@@ -254,42 +385,196 @@ export function AutomationSettingsView({
             </button>
           </div>
 
-          {/* Pins per day & Time */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <label className="block text-xs font-semibold text-[#22181C]">Daily Pin Volume (1 PDF / Day)</label>
-              <div className="mt-2 flex items-center gap-1 rounded-lg bg-[#F5EDE6] p-1">
-                <button
-                  type="button"
-                  onClick={() => setPinsPerDay(2)}
-                  className={`flex-1 rounded-md px-3 py-2 text-xs font-semibold transition-colors ${
-                    pinsPerDay === 2 ? 'bg-white text-[#22181C] shadow-xs' : 'text-[#6B5860]'
-                  }`}
-                >
-                  2 Pins / Day (Default)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPinsPerDay(3)}
-                  className={`flex-1 rounded-md px-3 py-2 text-xs font-semibold transition-colors ${
-                    pinsPerDay === 3 ? 'bg-white text-[#22181C] shadow-xs' : 'text-[#6B5860]'
-                  }`}
-                >
-                  3 Pins / Day
-                </button>
+          {/* Pins per day & Timing Mode */}
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div>
+                <label className="block text-xs font-semibold text-[#22181C]">Daily Pin Volume</label>
+                <div className="mt-2 flex items-center gap-1 rounded-lg bg-[#F5EDE6] p-1">
+                  <button
+                    type="button"
+                    onClick={() => setPinsPerDay(2)}
+                    className={`flex-1 rounded-md px-3 py-2 text-xs font-semibold transition-colors ${
+                      pinsPerDay === 2 ? 'bg-white text-[#22181C] shadow-xs' : 'text-[#6B5860]'
+                    }`}
+                  >
+                    2 Pins / Day
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPinsPerDay(3)}
+                    className={`flex-1 rounded-md px-3 py-2 text-xs font-semibold transition-colors ${
+                      pinsPerDay === 3 ? 'bg-white text-[#22181C] shadow-xs' : 'text-[#6B5860]'
+                    }`}
+                  >
+                    3 Pins / Day
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#22181C]">Daily Timing Pattern</label>
+                <div className="mt-2 flex items-center gap-1 rounded-lg bg-[#F5EDE6] p-1">
+                  <button
+                    type="button"
+                    onClick={() => setScheduleTimingMode('single_batch')}
+                    className={`flex-1 rounded-md px-3 py-2 text-xs font-semibold transition-colors ${
+                      scheduleTimingMode === 'single_batch'
+                        ? 'bg-white text-[#22181C] shadow-xs'
+                        : 'text-[#6B5860]'
+                    }`}
+                  >
+                    Same Time (Batch)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setScheduleTimingMode('spread_times')}
+                    className={`flex-1 rounded-md px-3 py-2 text-xs font-semibold transition-colors ${
+                      scheduleTimingMode === 'spread_times'
+                        ? 'bg-white text-[#22181C] shadow-xs'
+                        : 'text-[#6B5860]'
+                    }`}
+                  >
+                    {pinsPerDay} Different Times
+                  </button>
+                </div>
               </div>
             </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-[#22181C]">Daily Run Time (Pakistan Time · PKT)</label>
-              <input
-                type="time"
-                value={runTimeUtc}
-                onChange={(e) => setRunTimeUtc(e.target.value)}
-                className="mt-2 w-full rounded-lg border border-[#DFD2C8] bg-white px-3.5 py-2 font-mono text-sm text-[#22181C] focus:border-[#C83E6B] focus:outline-none"
-              />
-              <p className="mt-1 text-[11px] text-[#8C7A80]">Asia/Karachi (UTC+5)</p>
+            {scheduleTimingMode === 'single_batch' ? (
+              <div className="rounded-xl border border-[#EAE0D8] bg-[#FAF6F2] p-3.5">
+                <label className="block text-xs font-semibold text-[#22181C]">
+                  Daily Run Time (Pakistan Time · PKT)
+                </label>
+                <div className="mt-2 flex flex-wrap items-center gap-3">
+                  <input
+                    type="time"
+                    value={runTimeUtc}
+                    onChange={(e) => setRunTimeUtc(e.target.value)}
+                    className="w-44 rounded-lg border border-[#DFD2C8] bg-white px-3.5 py-2 font-mono text-sm text-[#22181C] focus:border-[#C83E6B] focus:outline-none"
+                  />
+                  <span className="text-xs text-[#6B5860]">
+                    Posts all {pinsPerDay} pins together at {runTimeUtc} PKT (Asia/Karachi, UTC+5).
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-[#EAE0D8] bg-[#FAF6F2] p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#22181C]">
+                    {pinsPerDay} Daily Posting Times (Pakistan Time · PKT)
+                  </span>
+                  <span className="text-[11px] text-[#6B5860]">
+                    Posts 1 pin automatically at each scheduled PKT time
+                  </span>
+                </div>
+                <div className={`grid grid-cols-1 gap-3 ${pinsPerDay === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
+                  {Array.from({ length: pinsPerDay }, (_, idx) => {
+                    const slotDoneToday = (settings?.todayCompletedSlots ?? []).includes(idx);
+                    return (
+                      <div key={idx} className="rounded-lg border border-[#E5D7CE] bg-white p-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-[11px] font-semibold text-[#22181C]">
+                            Pin #{idx + 1} Time
+                          </label>
+                          {slotDoneToday && (
+                            <span className="text-[10px] font-semibold text-[#15803D]">Done today</span>
+                          )}
+                        </div>
+                        <input
+                          type="time"
+                          value={runTimesPkt[idx] ?? '12:00'}
+                          onChange={(e) => {
+                            const next = [...runTimesPkt];
+                            next[idx] = e.target.value;
+                            setRunTimesPkt(next);
+                          }}
+                          className="mt-1.5 w-full rounded-md border border-[#DFD2C8] bg-[#FCF9F6] px-2.5 py-1.5 font-mono text-xs text-[#22181C] focus:border-[#C83E6B] focus:outline-none"
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Product Queue Selection */}
+          <div className="rounded-xl border border-[#EAE0D8] bg-[#FAF6F2] p-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-semibold text-[#22181C]">Next Product in Queue</label>
+              {onOpenProducts && (
+                <button
+                  type="button"
+                  onClick={onOpenProducts}
+                  className="text-[11px] font-semibold text-[#C83E6B] hover:underline"
+                >
+                  Manage Products
+                </button>
+              )}
             </div>
+            {allProducts.length > 0 ? (
+              <>
+                <select
+                  value={scheduledProductId ? String(scheduledProductId) : ''}
+                  onChange={(e) => setScheduledProductId(e.target.value ? Number(e.target.value) : null)}
+                  className="w-full rounded-lg border border-[#DFD2C8] bg-white px-3 py-2 text-xs text-[#22181C] focus:border-[#C83E6B] focus:outline-none"
+                >
+                  <option value="">Auto Fair Rotation (cycles all active products equally)</option>
+                  {allProducts.map((p) => (
+                    <option key={p.id} value={String(p.id)}>
+                      {p.name} ({p.isActive ? 'Active' : 'Paused'} · {p.promotionCount} promotions)
+                    </option>
+                  ))}
+                </select>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6B5860]">
+                  <span>
+                    {scheduledProductId ? (
+                      'Automation is pinned to the selected product on every scheduled run.'
+                    ) : rotationQueue.length > 0 ? (
+                      <>
+                        Round-robin cycle:{' '}
+                        <strong>
+                          {Math.min(
+                            (settings?.rotationCycleUsedIds ?? []).filter((id) =>
+                              rotationQueue.some((p) => p.id === id)
+                            ).length,
+                            rotationQueue.length
+                          )}
+                          /{rotationQueue.length}
+                        </strong>{' '}
+                        PDFs done this cycle · Next: <strong>&quot;{rotationQueue[0].name}&quot;</strong> (auto-repeats cleanly when finished).
+                      </>
+                    ) : (
+                      'All products are currently paused — select one above and save to activate it.'
+                    )}
+                  </span>
+                  {!scheduledProductId && rotationQueue.length > 1 && (settings?.rotationCycleUsedIds?.length ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      disabled={resettingRotation}
+                      onClick={handleResetRotation}
+                      className="text-[11px] font-semibold text-[#C83E6B] hover:underline disabled:opacity-50 shrink-0"
+                    >
+                      {resettingRotation ? 'Resetting...' : 'Restart Cycle'}
+                    </button>
+                  )}
+                </div>
+              </>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#6B5860]">
+                <span>No PDF products saved yet. Add a product first to populate the daily queue.</span>
+                {onOpenProducts && (
+                  <button
+                    type="button"
+                    onClick={onOpenProducts}
+                    className="rounded-lg border border-[#DEC8D0] bg-white px-3 py-1.5 text-[11px] font-semibold text-[#9D174D] hover:bg-[#FDF2F6]"
+                  >
+                    Add Product
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Preferred Image Mode */}
@@ -543,7 +828,11 @@ export function AutomationSettingsView({
                   <span className="text-[#57454C]">
                     Daily Scheduler:{' '}
                     <strong className={enabled ? 'text-[#15803D]' : 'text-[#B45309]'}>
-                      {enabled ? `Active (${runTimeUtc} PKT)` : 'Paused'}
+                      {enabled
+                        ? scheduleTimingMode === 'spread_times'
+                          ? `Active (${runTimesPkt.slice(0, pinsPerDay).join(', ')} PKT)`
+                          : `Active (${runTimeUtc} PKT)`
+                        : 'Paused'}
                     </strong>
                   </span>
                   {!enabled && (
@@ -575,9 +864,20 @@ export function AutomationSettingsView({
         {/* Right Summary Panel */}
         <aside className="lg:col-span-5 space-y-5">
           <div className="rounded-xl border border-[#EAE0D8] bg-white p-5 space-y-3">
-            <div className="flex items-center gap-2 text-sm font-semibold text-[#22181C]">
-              <CalendarClock className="h-4 w-4 text-[#C83E6B]" />
-              Schedule Status
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[#22181C]">
+                <CalendarClock className="h-4 w-4 text-[#C83E6B]" />
+                Schedule Status
+              </div>
+              <button
+                type="button"
+                onClick={handleRefreshStatus}
+                disabled={refreshingStatus}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#C83E6B] hover:underline disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${refreshingStatus ? 'animate-spin' : ''}`} />
+                Refresh
+              </button>
             </div>
             <dl className="divide-y divide-[#F2EAE4] text-xs">
               <div className="flex justify-between py-2">
@@ -586,6 +886,15 @@ export function AutomationSettingsView({
                   {formatPktDateTime(settings?.nextScheduledAt, 'Paused')}
                 </dd>
               </div>
+              {scheduleTimingMode === 'spread_times' && (
+                <div className="flex justify-between gap-2 py-2">
+                  <dt className="text-[#6B5860] shrink-0">Daily Time Slots</dt>
+                  <dd className="font-mono text-[11px] tabular-nums text-[#22181C] text-right">
+                    {(settings?.todayCompletedSlots ?? []).length}/{pinsPerDay} today ·{' '}
+                    {runTimesPkt.slice(0, pinsPerDay).join(', ')} PKT
+                  </dd>
+                </div>
+              )}
               <div className="flex justify-between py-2">
                 <dt className="text-[#6B5860]">Last Run</dt>
                 <dd className="font-mono tabular-nums text-[#22181C]">
@@ -594,8 +903,12 @@ export function AutomationSettingsView({
               </div>
               <div className="flex justify-between gap-2 py-2">
                 <dt className="text-[#6B5860] shrink-0">Next Product in Queue</dt>
-                <dd className="font-medium text-[#22181C] truncate max-w-[200px]">
-                  {rotationQueue[0]?.name || 'None'}
+                <dd
+                  className={`font-medium truncate max-w-[200px] ${
+                    !nextProduct ? 'text-[#B91C1C]' : 'text-[#22181C]'
+                  }`}
+                >
+                  {nextProduct?.name || 'None (Add active product)'}
                 </dd>
               </div>
               <div className="flex justify-between gap-2 py-2">
@@ -606,7 +919,15 @@ export function AutomationSettingsView({
               </div>
             </dl>
             {settings?.lastRunSummary && (
-              <p className="rounded-lg bg-[#FAF6F2] p-3 text-xs text-[#57454C]">{settings.lastRunSummary}</p>
+              <p
+                className={`rounded-lg p-3 text-xs ${
+                  settings.lastRunSummary.startsWith('Error:')
+                    ? 'border border-[#F5C2D1] bg-[#FDF2F5] text-[#9D174D]'
+                    : 'bg-[#FAF6F2] text-[#57454C]'
+                }`}
+              >
+                {settings.lastRunSummary}
+              </p>
             )}
           </div>
 

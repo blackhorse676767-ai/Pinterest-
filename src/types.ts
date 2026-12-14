@@ -78,6 +78,7 @@ export interface PinterestStatus {
 
 export type PublishingMode = 'manual' | 'auto';
 export type BoardSelectionMode = 'smart' | 'product_then_default' | 'default_only';
+export type ScheduleTimingMode = 'single_batch' | 'spread_times';
 
 export interface AuthStatus {
   authenticated: boolean;
@@ -85,15 +86,27 @@ export interface AuthStatus {
   source: 'env' | 'claimed' | 'unclaimed';
 }
 
+export interface PinQualityReport {
+  approved: boolean;
+  score: number;
+  issues: string[];
+  summary: string;
+  checkedWithAi: boolean;
+}
+
 export interface AutomationSettings {
   enabled: boolean;
   pinsPerDay: 2 | 3;
-  runTimeUtc: string; // HH:mm in 24h format
+  scheduleTimingMode?: ScheduleTimingMode;
+  runTimeUtc: string; // HH:mm in 24h PKT format (single batch time)
+  runTimesPkt?: string[]; // 2 or 3 HH:mm slots in PKT (spread times mode)
+  todayCompletedSlots?: number[];
   timezoneLabel: string;
   publishingMode: PublishingMode;
   autoPublishConfirmed: boolean;
   preferredImageMode: ImageSourceMode;
   boardSelectionMode: BoardSelectionMode;
+  autoQualityCheck?: boolean;
   lastRunAt: string | null;
   lastRunDate: string | null;
   lastRunSummary: string | null;
@@ -103,6 +116,9 @@ export interface AutomationSettings {
   pollinationsConfigured?: boolean;
   cloudflareModel?: string;
   pollinationsModel?: string;
+  scheduledProductId?: number | null;
+  rotationCycleUsedIds?: number[];
+  lastRotatedProductId?: number | null;
 }
 
 export interface HistoryEntry {
@@ -133,6 +149,8 @@ export interface DashboardSummary {
     nextProduct: EtsyProduct | null;
   };
   rotationQueue: EtsyProduct[];
+  rotationCycleUsedIds?: number[];
+  lastRotatedProductId?: number | null;
   recentActivity: HistoryEntry[];
   pinterestConnected: boolean;
   selectedBoardName: string | null;

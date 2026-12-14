@@ -12,8 +12,10 @@ import type {
   ImageSourceMode,
   PinStatus,
   PublishingMode,
+  ScheduleTimingMode,
 } from '../src/types.ts';
 import { getEffectiveCronKey, signMediaUrl } from './auth.ts';
+import { computeNextCycleCandidates, getOrderedCycleQueue } from './pdfRotationGuard.ts';
 
 export const DATA_DIR = path.resolve(
   process.env.DATA_DIR?.trim() ||
@@ -203,6 +205,48 @@ try {
   // Column already exists
 }
 
+try {
+  db.exec(`ALTER TABLE automation_settings ADD COLUMN scheduled_product_id INTEGER`);
+} catch {
+  // Column already exists
+}
+
+try {
+  db.exec(`ALTER TABLE automation_settings ADD COLUMN auto_quality_check INTEGER NOT NULL DEFAULT 1`);
+} catch {
+  // Column already exists
+}
+
+try {
+  db.exec(`ALTER TABLE automation_settings ADD COLUMN rotation_cycle_used_ids_json TEXT NOT NULL DEFAULT '[]'`);
+} catch {
+  // Column already exists
+}
+
+try {
+  db.exec(`ALTER TABLE automation_settings ADD COLUMN last_rotated_product_id INTEGER`);
+} catch {
+  // Column already exists
+}
+
+try {
+  db.exec(`ALTER TABLE automation_settings ADD COLUMN schedule_timing_mode TEXT NOT NULL DEFAULT 'single_batch'`);
+} catch {
+  // Column already exists
+}
+
+try {
+  db.exec(`ALTER TABLE automation_settings ADD COLUMN run_times_pkt_json TEXT NOT NULL DEFAULT '["11:00","16:00","21:00"]'`);
+} catch {
+  // Column already exists
+}
+
+try {
+  db.exec(`ALTER TABLE automation_settings ADD COLUMN last_run_slots_json TEXT NOT NULL DEFAULT '{}'`);
+} catch {
+  // Column already exists
+}
+
 // Ensure singleton rows exist (default 19:00 PKT = 14:00 UTC)
 db.prepare(`
   INSERT OR IGNORE INTO automation_settings (id, enabled, pins_per_day, run_time_utc, timezone_label, publishing_mode, auto_publish_confirmed, preferred_image_mode)
@@ -323,15 +367,95 @@ export function getProductById(id: number): EtsyProduct | null {
   return row ? mapProductRow(row) : null;
 }
 
-export function getRotationQueue(): EtsyProduct[] {
+export function getActiveProductsOrdered(): EtsyProduct[] {
   const rows = db
-    .prepare(
-      `SELECT * FROM products
-       WHERE is_active = 1
-       ORDER BY promotion_count ASC, COALESCE(last_promoted_at, '1970-01-01 00:00:00') ASC, id ASC`
-    )
+    .prepare(`SELECT * FROM products WHERE is_active = 1 ORDER BY id ASC`)
     .all() as Record<string, unknown>[];
   return rows.map(mapProductRow);
+}
+
+export function getRotationCycleState(): {
+  usedInCycleIds: number[];
+  lastRotatedProductId: number | null;
+  activeProducts: EtsyProduct[];
+} {
+  const activeProducts = getActiveProductsOrdered();
+  const row = db
+    .prepare(`SELECT rotation_cycle_used_ids_json, last_rotated_product_id FROM automation_settings WHERE id = 1`)
+    .get() as { rotation_cycle_used_ids_json?: string; last_rotated_product_id?: number | null } | undefined;
+
+  const parsedUsed = safeJsonParse<unknown[]>(row?.rotation_cycle_used_ids_json, [])
+    .map((id) => Number(id))
+    .filter((id) => Number.isFinite(id) && id > 0);
+
+  let lastRotatedProductId =
+    row?.last_rotated_product_id !== null &&
+    row?.last_rotated_product_id !== undefined &&
+    Number(row.last_rotated_product_id) > 0
+      ? Number(row.last_rotated_product_id)
+      : null;
+
+  // Bootstrap from existing history once if rotation columns were just added
+  if (lastRotatedProductId === null && activeProducts.length > 0) {
+    const recent = db
+      .prepare(
+        `SELECT id FROM products
+         WHERE is_active = 1 AND last_promoted_at IS NOT NULL
+         ORDER BY last_promoted_at DESC, id DESC
+         LIMIT 1`
+      )
+      .get() as { id?: number } | undefined;
+    if (recent?.id) {
+      lastRotatedProductId = Number(recent.id);
+    }
+  }
+
+  return {
+    usedInCycleIds: parsedUsed,
+    lastRotatedProductId,
+    activeProducts,
+  };
+}
+
+export function recordPdfRotationAdvance(productId: number): {
+  usedInCycleIds: number[];
+  cycleRepeated: boolean;
+} {
+  const state = getRotationCycleState();
+  const comp = computeNextCycleCandidates(
+    state.activeProducts,
+    state.usedInCycleIds,
+    state.lastRotatedProductId
+  );
+  const usedBefore = comp ? comp.usedBefore : [];
+  const nextUsed = Array.from(new Set([...usedBefore, productId]));
+  const cycleRepeated = Boolean(comp?.cycleRepeated);
+
+  db.prepare(
+    `UPDATE automation_settings
+     SET rotation_cycle_used_ids_json = ?,
+         last_rotated_product_id = ?
+     WHERE id = 1`
+  ).run(JSON.stringify(nextUsed), productId);
+
+  return {
+    usedInCycleIds: nextUsed,
+    cycleRepeated,
+  };
+}
+
+export function resetPdfRotationCycle(): void {
+  db.prepare(
+    `UPDATE automation_settings
+     SET rotation_cycle_used_ids_json = '[]',
+         last_rotated_product_id = NULL
+     WHERE id = 1`
+  ).run();
+}
+
+export function getRotationQueue(): EtsyProduct[] {
+  const state = getRotationCycleState();
+  return getOrderedCycleQueue(state.activeProducts, state.usedInCycleIds, state.lastRotatedProductId).queue;
 }
 
 export function selectNextFairProduct(): EtsyProduct | null {
@@ -457,6 +581,33 @@ export function getPktNowParts(now = new Date()): {
   };
 }
 
+const DEFAULT_SPREAD_TIMES_PKT = ['11:00', '16:00', '21:00'];
+
+export function normalizeRunTimesPkt(raw?: unknown): string[] {
+  const arr = Array.isArray(raw) ? raw : [];
+  return [0, 1, 2].map((idx) => {
+    const val = typeof arr[idx] === 'string' ? arr[idx].trim() : '';
+    return /^\d{2}:\d{2}$/.test(val) ? val : DEFAULT_SPREAD_TIMES_PKT[idx];
+  });
+}
+
+function parseSlotRecord(raw: unknown, todayStr: string): number[] {
+  if (!raw || typeof raw !== 'string') return [];
+  try {
+    const parsed = JSON.parse(raw) as { dateStr?: string; completedSlots?: unknown[] };
+    if (parsed.dateStr !== todayStr || !Array.isArray(parsed.completedSlots)) return [];
+    return Array.from(
+      new Set(
+        parsed.completedSlots
+          .map((n) => Number(n))
+          .filter((n) => Number.isInteger(n) && n >= 0 && n <= 2)
+      )
+    );
+  } catch {
+    return [];
+  }
+}
+
 export function computeNextScheduledAt(runTimePkt: string, lastRunDate: string | null, enabled: boolean): string | null {
   if (!enabled) return null;
   const parts = runTimePkt.split(':');
@@ -475,12 +626,72 @@ export function computeNextScheduledAt(runTimePkt: string, lastRunDate: string |
   return candidate.toISOString();
 }
 
+export function computeNextScheduledAtForSettings(params: {
+  enabled: boolean;
+  scheduleTimingMode: ScheduleTimingMode;
+  runTimePkt: string;
+  runTimesPkt: string[];
+  pinsPerDay: 2 | 3;
+  lastRunDate: string | null;
+  todayCompletedSlots: number[];
+}): string | null {
+  if (!params.enabled) return null;
+  if (params.scheduleTimingMode !== 'spread_times') {
+    return computeNextScheduledAt(params.runTimePkt, params.lastRunDate, params.enabled);
+  }
+
+  const now = new Date();
+  const pktNow = getPktNowParts(now);
+  const completedSet = new Set(params.todayCompletedSlots);
+  const activeSlots = params.runTimesPkt.slice(0, params.pinsPerDay);
+
+  const parsedSlots = activeSlots
+    .map((timeStr, idx) => {
+      const [hStr, mStr] = timeStr.split(':');
+      const h = Number(hStr);
+      const m = Number(mStr);
+      if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
+      const todayTs = Date.UTC(pktNow.year, pktNow.monthIndex, pktNow.day, h - 5, m, 0);
+      return { idx, h, m, todayTs };
+    })
+    .filter((s): s is { idx: number; h: number; m: number; todayTs: number } => Boolean(s))
+    .sort((a, b) => a.todayTs - b.todayTs);
+
+  if (parsedSlots.length === 0) return null;
+
+  // Next uncompleted slot today (either still upcoming or waiting due now)
+  const nextRemainingToday = parsedSlots.find(
+    (s) => !completedSet.has(s.idx) && s.todayTs > now.getTime()
+  );
+  if (nextRemainingToday) {
+    return new Date(nextRemainingToday.todayTs).toISOString();
+  }
+
+  const earliest = parsedSlots[0];
+  const tomorrow = new Date(Date.UTC(pktNow.year, pktNow.monthIndex, pktNow.day + 1, earliest.h - 5, earliest.m, 0));
+  return tomorrow.toISOString();
+}
+
 export function getAutomationSettings(): AutomationSettings {
   const row = db.prepare(`SELECT * FROM automation_settings WHERE id = 1`).get() as Record<string, unknown>;
   const enabled = Boolean(row.enabled);
+  const pinsPerDay: 2 | 3 = Number(row.pins_per_day) === 3 ? 3 : 2;
   const runTimeUtc = String(row.run_time_utc || '19:00');
+  const scheduleTimingMode: ScheduleTimingMode =
+    String(row.schedule_timing_mode || '') === 'spread_times' ? 'spread_times' : 'single_batch';
+  const runTimesPkt = normalizeRunTimesPkt(safeJsonParse<unknown[]>(row.run_times_pkt_json as string, DEFAULT_SPREAD_TIMES_PKT));
+  const pktNow = getPktNowParts();
+  const todayCompletedSlots = parseSlotRecord(row.last_run_slots_json as string | undefined, pktNow.dateStr);
   const lastRunDate = row.last_run_date ? String(row.last_run_date) : null;
-  const nextScheduledAt = computeNextScheduledAt(runTimeUtc, lastRunDate, enabled);
+  const nextScheduledAt = computeNextScheduledAtForSettings({
+    enabled,
+    scheduleTimingMode,
+    runTimePkt: runTimeUtc,
+    runTimesPkt,
+    pinsPerDay,
+    lastRunDate,
+    todayCompletedSlots,
+  });
 
   const rawPreferred = String(row.preferred_image_mode || '');
   const preferredImageMode: ImageSourceMode =
@@ -502,13 +713,17 @@ export function getAutomationSettings(): AutomationSettings {
 
   return {
     enabled,
-    pinsPerDay: Number(row.pins_per_day) === 3 ? 3 : 2,
+    pinsPerDay,
+    scheduleTimingMode,
     runTimeUtc,
+    runTimesPkt,
+    todayCompletedSlots,
     timezoneLabel: String(row.timezone_label || 'PKT'),
     publishingMode: (row.publishing_mode as PublishingMode) === 'auto' ? 'auto' : 'manual',
     autoPublishConfirmed: Boolean(row.auto_publish_confirmed),
     preferredImageMode,
     boardSelectionMode,
+    autoQualityCheck: row.auto_quality_check === undefined ? true : Boolean(row.auto_quality_check),
     lastRunAt: row.last_run_at ? String(row.last_run_at) : null,
     lastRunDate,
     lastRunSummary: row.last_run_summary ? String(row.last_run_summary) : null,
@@ -520,25 +735,92 @@ export function getAutomationSettings(): AutomationSettings {
     pollinationsConfigured: Boolean(process.env.POLLINATIONS_API_KEY?.trim()),
     cloudflareModel: row.cloudflare_model ? String(row.cloudflare_model) : '',
     pollinationsModel: row.pollinations_model ? String(row.pollinations_model) : '',
+    scheduledProductId:
+      row.scheduled_product_id !== null && row.scheduled_product_id !== undefined && Number(row.scheduled_product_id) > 0
+        ? Number(row.scheduled_product_id)
+        : null,
+    rotationCycleUsedIds: safeJsonParse<unknown[]>(row.rotation_cycle_used_ids_json as string, [])
+      .map((id) => Number(id))
+      .filter((id) => Number.isFinite(id) && id > 0),
+    lastRotatedProductId:
+      row.last_rotated_product_id !== null &&
+      row.last_rotated_product_id !== undefined &&
+      Number(row.last_rotated_product_id) > 0
+        ? Number(row.last_rotated_product_id)
+        : null,
   };
+}
+
+export function recordScheduleSlotCompletion(
+  slotIndex: number,
+  pinsPerDay: 2 | 3,
+  summary: string
+): AutomationSettings {
+  const current = getAutomationSettings();
+  const pktNow = getPktNowParts();
+  const existing = current.todayCompletedSlots ?? [];
+  const completedSlots = Array.from(new Set([...existing, slotIndex])).sort((a, b) => a - b);
+  const allDoneToday = completedSlots.length >= pinsPerDay;
+  const nextLastRunDate = allDoneToday ? pktNow.dateStr : current.lastRunDate;
+
+  const nextScheduledAt = computeNextScheduledAtForSettings({
+    enabled: current.enabled,
+    scheduleTimingMode: current.scheduleTimingMode ?? 'single_batch',
+    runTimePkt: current.runTimeUtc,
+    runTimesPkt: current.runTimesPkt ?? DEFAULT_SPREAD_TIMES_PKT,
+    pinsPerDay,
+    lastRunDate: nextLastRunDate,
+    todayCompletedSlots: completedSlots,
+  });
+
+  db.prepare(
+    `UPDATE automation_settings
+     SET last_run_at = datetime('now'),
+         last_run_date = ?,
+         last_run_summary = ?,
+         last_run_slots_json = ?,
+         next_scheduled_at = ?
+     WHERE id = 1`
+  ).run(
+    nextLastRunDate,
+    summary,
+    JSON.stringify({ dateStr: pktNow.dateStr, completedSlots }),
+    nextScheduledAt
+  );
+
+  return getAutomationSettings();
 }
 
 export function updateAutomationSettings(patch: Partial<{
   enabled: boolean;
   pinsPerDay: 2 | 3;
+  scheduleTimingMode: ScheduleTimingMode;
   runTimeUtc: string;
+  runTimesPkt: string[];
   timezoneLabel: string;
   publishingMode: PublishingMode;
   autoPublishConfirmed: boolean;
   preferredImageMode: ImageSourceMode;
   boardSelectionMode: BoardSelectionMode;
+  autoQualityCheck: boolean;
   cloudflareModel: string;
   pollinationsModel: string;
+  scheduledProductId: number | null;
 }>): AutomationSettings {
   const current = getAutomationSettings();
   const nextEnabled = patch.enabled !== undefined ? patch.enabled : current.enabled;
   const nextPinsPerDay = patch.pinsPerDay === 3 ? 3 : patch.pinsPerDay === 2 ? 2 : current.pinsPerDay;
+  const nextTimingMode: ScheduleTimingMode =
+    patch.scheduleTimingMode === 'spread_times'
+      ? 'spread_times'
+      : patch.scheduleTimingMode === 'single_batch'
+      ? 'single_batch'
+      : current.scheduleTimingMode ?? 'single_batch';
   const nextRunTime = patch.runTimeUtc && /^\d{2}:\d{2}$/.test(patch.runTimeUtc) ? patch.runTimeUtc : current.runTimeUtc;
+  const nextRunTimesPkt =
+    patch.runTimesPkt !== undefined
+      ? normalizeRunTimesPkt(patch.runTimesPkt)
+      : normalizeRunTimesPkt(current.runTimesPkt);
   const nextTz = patch.timezoneLabel ? patch.timezoneLabel.slice(0, 60) : current.timezoneLabel;
   const nextConfirmed = patch.autoPublishConfirmed !== undefined ? patch.autoPublishConfirmed : current.autoPublishConfirmed;
   const nextMode: PublishingMode =
@@ -575,34 +857,90 @@ export function updateAutomationSettings(patch: Partial<{
     typeof patch.pollinationsModel === 'string'
       ? patch.pollinationsModel.trim().slice(0, 120)
       : current.pollinationsModel ?? '';
+  const nextScheduledProductId =
+    patch.scheduledProductId === null
+      ? null
+      : typeof patch.scheduledProductId === 'number' && Number.isFinite(patch.scheduledProductId) && patch.scheduledProductId > 0
+      ? Math.trunc(patch.scheduledProductId)
+      : current.scheduledProductId ?? null;
+  const nextAutoQualityCheck =
+    patch.autoQualityCheck !== undefined ? Boolean(patch.autoQualityCheck) : (current.autoQualityCheck ?? true);
 
-  const nextScheduledAt = computeNextScheduledAt(nextRunTime, current.lastRunDate, nextEnabled);
+  const pktNow = getPktNowParts();
+  let nextCompletedSlots = (current.todayCompletedSlots ?? []).filter((idx) => idx < nextPinsPerDay);
+
+  // If spread_times config just changed/enabled, skip slots already > 20 mins past today so they don't burst retroactively
+  const timingEdited =
+    patch.scheduleTimingMode !== undefined ||
+    patch.runTimesPkt !== undefined ||
+    patch.pinsPerDay !== undefined ||
+    (patch.enabled === true && !current.enabled);
+
+  let nextLastRunDate = current.lastRunDate;
+  if (nextTimingMode === 'spread_times' && timingEdited) {
+    const kept = new Set<number>(
+      patch.runTimesPkt !== undefined || patch.scheduleTimingMode === 'spread_times' ? [] : nextCompletedSlots
+    );
+    nextRunTimesPkt.slice(0, nextPinsPerDay).forEach((timeStr, idx) => {
+      const [hStr, mStr] = timeStr.split(':');
+      const slotMinutes = Number(hStr) * 60 + Number(mStr);
+      if (Number.isFinite(slotMinutes) && slotMinutes < pktNow.totalMinutes - 20) {
+        kept.add(idx);
+      }
+    });
+    nextCompletedSlots = Array.from(kept).sort((a, b) => a - b);
+    if (nextCompletedSlots.length < nextPinsPerDay && nextLastRunDate === pktNow.dateStr) {
+      nextLastRunDate = null;
+    }
+  }
+
+  const nextScheduledAt = computeNextScheduledAtForSettings({
+    enabled: nextEnabled,
+    scheduleTimingMode: nextTimingMode,
+    runTimePkt: nextRunTime,
+    runTimesPkt: nextRunTimesPkt,
+    pinsPerDay: nextPinsPerDay,
+    lastRunDate: nextLastRunDate,
+    todayCompletedSlots: nextCompletedSlots,
+  });
 
   db.prepare(
     `UPDATE automation_settings
      SET enabled = ?,
          pins_per_day = ?,
+         schedule_timing_mode = ?,
          run_time_utc = ?,
+         run_times_pkt_json = ?,
+         last_run_date = ?,
+         last_run_slots_json = ?,
          timezone_label = ?,
          publishing_mode = ?,
          auto_publish_confirmed = ?,
          preferred_image_mode = ?,
          board_selection_mode = ?,
+         auto_quality_check = ?,
          cloudflare_model = ?,
          pollinations_model = ?,
+         scheduled_product_id = ?,
          next_scheduled_at = ?
      WHERE id = 1`
   ).run(
     nextEnabled ? 1 : 0,
     nextPinsPerDay,
+    nextTimingMode,
     nextRunTime,
+    JSON.stringify(nextRunTimesPkt),
+    nextLastRunDate,
+    JSON.stringify({ dateStr: pktNow.dateStr, completedSlots: nextCompletedSlots }),
     nextTz,
     nextMode,
     nextConfirmed ? 1 : 0,
     nextImageMode,
     nextBoardMode,
+    nextAutoQualityCheck ? 1 : 0,
     nextCloudflareModel,
     nextPollinationsModel,
+    nextScheduledProductId,
     nextScheduledAt
   );
 
@@ -617,12 +955,21 @@ export function getDashboardSummary(): DashboardSummary {
   const publishedPinsRow = db.prepare(`SELECT COUNT(*) AS count FROM pins WHERE status = 'published'`).get() as { count: number };
   const awaitingPinsRow = db.prepare(`SELECT COUNT(*) AS count FROM pins WHERE status = 'pending_approval'`).get() as { count: number };
 
-  const rotationQueue = getRotationQueue();
+  const cycleState = getRotationCycleState();
+  const cycleView = getOrderedCycleQueue(
+    cycleState.activeProducts,
+    cycleState.usedInCycleIds,
+    cycleState.lastRotatedProductId
+  );
+  const rotationQueue = cycleView.queue;
   const settings = getAutomationSettings();
   const authRow = db.prepare(`SELECT access_token, selected_board_name FROM pinterest_auth WHERE id = 1`).get() as {
     access_token: string | null;
     selected_board_name: string | null;
   };
+
+  const scheduledProduct = settings.scheduledProductId ? getProductById(settings.scheduledProductId) : null;
+  const nextProduct = scheduledProduct ?? (rotationQueue.length > 0 ? rotationQueue[0] : null);
 
   return {
     totalProducts: Number(totalProductsRow.count),
@@ -636,9 +983,11 @@ export function getDashboardSummary(): DashboardSummary {
       enabled: settings.enabled,
       pinsPerDay: settings.pinsPerDay,
       publishingMode: settings.publishingMode,
-      nextProduct: rotationQueue.length > 0 ? rotationQueue[0] : null,
+      nextProduct,
     },
     rotationQueue,
+    rotationCycleUsedIds: cycleView.usedInCycleIds,
+    lastRotatedProductId: cycleState.lastRotatedProductId,
     recentActivity: listHistory(10),
     pinterestConnected: Boolean(authRow?.access_token),
     selectedBoardName: authRow?.selected_board_name || null,
