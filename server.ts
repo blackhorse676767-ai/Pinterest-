@@ -461,6 +461,9 @@ async function startServer() {
     const allowedStatuses: PinStatus[] = ['pending_approval', 'approved', 'rejected'];
     const nextStatus = status && allowedStatuses.includes(status) ? status : pin.status;
 
+    const cleanedEditTitle = typeof seoTitle === 'string' ? seoTitle.replace(/\s+/g, ' ').trim() : '';
+    const nextSeoTitle = (cleanedEditTitle || pin.seoTitle || pin.headlineOverlay || pin.productName || 'Instant Digital PDF Printable').slice(0, 100);
+
     db.prepare(
       `UPDATE pins
        SET seo_title = ?,
@@ -473,7 +476,7 @@ async function startServer() {
            status = ?
        WHERE id = ?`
     ).run(
-      (seoTitle ?? pin.seoTitle).trim().slice(0, 100),
+      nextSeoTitle,
       (seoDescription ?? pin.seoDescription).trim(),
       JSON.stringify(hashtags ?? pin.hashtags),
       JSON.stringify(keywords ?? pin.keywords),
@@ -651,6 +654,7 @@ async function startServer() {
       success: true,
       pinterestPinId: result.pinterestPinId,
       pinterestUrl: result.pinterestUrl,
+      publishedTitle: result.publishedTitle,
       pin: updatedPin,
       autoFixed,
       qualityReport,

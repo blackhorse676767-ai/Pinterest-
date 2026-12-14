@@ -189,6 +189,7 @@ export const api = {
       success: boolean;
       pinterestPinId: string;
       pinterestUrl: string;
+      publishedTitle?: string;
       pin: GeneratedPin;
       autoFixed?: boolean;
       qualityReport?: PinQualityReport | null;

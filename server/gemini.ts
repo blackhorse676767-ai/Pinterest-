@@ -108,9 +108,9 @@ Requirements:
    - conceptName: Short 2-4 word internal name reflecting the specific page & style (e.g., "Sage Weekly Spread" or "Oak Cafe Habit Page").
    - conceptAngle: 1 sentence explaining the marketing angle and audience hook for this specific page.
    - visualPrompt: Detailed prompt describing ONLY the physical desk/table surface, natural lighting, optional hands holding the outer edges (strictly no face), and fresh props matching the assigned style & color palette. Strictly NEVER mention typography, text overlays, headlines, banners, or graphic space.
-   - headlineOverlay: Punchy 4-8 word pin headline tailored to this specific page. Strictly NEVER add "Pic 1", "Pic 2", "Photo 1", "Page 1", or "#1" numbering.
+   - headlineOverlay: Punchy 4-8 word pin headline tailored to this specific page. Always non-empty. Strictly NEVER add "Pic 1", "Pic 2", "Photo 1", "Page 1", or "#1" numbering.
    - subheadlineOverlay: Clear, descriptive 10-18 word product description for the pin graphic explaining what is on this page and its benefit. No URLs, hashtags, or pic/page numbers.
-   - seoTitle: High-converting Pinterest SEO title, max 95 characters, natural English. Strictly NEVER include "Pic 1", "Pic 2", "Photo 1", "Image 2", "Page 1", "#1", or any index/numbering suffix.
+   - seoTitle: REQUIRED non-empty high-converting Pinterest SEO title (35-90 characters, max 95 characters, natural English describing this specific printable page). Strictly NEVER include "Pic 1", "Pic 2", "Photo 1", "Image 2", "Page 1", "#1", or any index/numbering suffix.
    - seoDescription: 240-420 character Pinterest SEO description incorporating main keywords naturally, clear call-to-action to shop the product, and mentioning the instant digital PDF download. Do NOT include any URLs, website links, domain names, or hashtags (#) in seoDescription.
    - keywords: 6 high-intent Pinterest search keywords.
    - hashtags: 6 relevant Pinterest topic keywords (used internally only, never inside seoDescription).
@@ -225,21 +225,41 @@ Requirements:
     throw new Error('Gemini did not return any pin concepts.');
   }
 
+  const sanitizeTitleCandidate = (value: unknown): string => {
+    const cleaned = String(value ?? '')
+      .replace(/[\u0000-\u001F\u007F\u200B-\u200D\uFEFF]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleaned || /^(?:null|undefined|none|n\/a)$/i.test(cleaned)) {
+      return '';
+    }
+    return cleaned;
+  };
+
+  const wordSafeSlice = (text: string, maxLen: number): string => {
+    if (text.length <= maxLen) return text;
+    const cut = text.slice(0, maxLen).replace(/\s+\S*$/, '').replace(/[-—–·|,:;]+$/, '').trim();
+    return cut.length >= 12 ? cut : text.slice(0, maxLen).trim();
+  };
+
   return {
     sellingPoints: (parsed.sellingPoints || []).slice(0, 5),
-    concepts: parsed.concepts.slice(0, count).map((c) => {
-      const rawHeadline = String(c.headlineOverlay || '').replace(/\s+/g, ' ').trim();
-      const rawSeo = String(c.seoTitle || '').replace(/\s+/g, ' ').trim();
+    concepts: parsed.concepts.slice(0, count).map((c, idx) => {
+      const planPage = conceptPlans?.[idx]?.pageLabel;
+      const fallbackTopic = sanitizeTitleCandidate(c.conceptName) || (planPage && !/^page\s*\d+$/i.test(planPage) ? planPage : '');
+      const rawHeadline = sanitizeTitleCandidate(c.headlineOverlay);
+      const rawSeo = sanitizeTitleCandidate(c.seoTitle);
       const cleanHeadline =
         stripPinNumberingSuffix(rawHeadline) ||
         stripPinNumberingSuffix(rawSeo) ||
         rawHeadline ||
-        `${product.name} Guide`;
-      const cleanSeoTitle = (
+        (fallbackTopic ? `${product.name} · ${fallbackTopic}` : `${product.name} Guide`);
+      const resolvedSeoBase =
         stripPinNumberingSuffix(rawSeo) ||
         cleanHeadline ||
-        `${product.name} · Printable PDF`
-      ).slice(0, 100);
+        (fallbackTopic ? `${product.name} — ${fallbackTopic}` : `${product.name} · Printable PDF`) ||
+        'Instant Digital PDF Printable';
+      const cleanSeoTitle = wordSafeSlice(resolvedSeoBase, 95) || `${product.name} Printable`.slice(0, 95);
       return {
         ...c,
         headlineOverlay: cleanHeadline,

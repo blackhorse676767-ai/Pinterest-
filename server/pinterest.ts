@@ -437,11 +437,40 @@ export function disconnectPinterest(): void {
   ).run();
 }
 
+function buildPinterestSafeTitle(pin: GeneratedPin): string {
+  const cleanCandidate = (val: string | null | undefined): string => {
+    const cleaned = String(val || '')
+      .replace(/[\u0000-\u001F\u007F\u200B-\u200D\uFEFF]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleaned || /^(?:null|undefined|none|n\/a)$/i.test(cleaned)) {
+      return '';
+    }
+    return stripPinNumberingSuffix(cleaned) || cleaned;
+  };
+
+  const rawTitle =
+    cleanCandidate(pin.seoTitle) ||
+    cleanCandidate(pin.headlineOverlay) ||
+    cleanCandidate(pin.productName) ||
+    'Instant Digital PDF Printable';
+
+  if (rawTitle.length <= 95) {
+    return rawTitle;
+  }
+  const wordSafe = rawTitle
+    .slice(0, 95)
+    .replace(/\s+\S*$/, '')
+    .replace(/[-—–·|,:;]+$/, '')
+    .trim();
+  return wordSafe.length >= 12 ? wordSafe : rawTitle.slice(0, 95).trim();
+}
+
 export async function publishPinToPinterest(
   pin: GeneratedPin,
   overrideBoardId?: string | null,
   overrideBoardName?: string | null
-): Promise<{ success: boolean; pinterestPinId?: string; pinterestUrl?: string; error?: string }> {
+): Promise<{ success: boolean; pinterestPinId?: string; pinterestUrl?: string; publishedTitle?: string; error?: string }> {
   const auth = getAuthRow();
   const targetBoardId = overrideBoardId || pin.boardId || auth.selected_board_id;
   const targetBoardName = overrideBoardName || pin.boardName || auth.selected_board_name || 'Selected Board';
@@ -479,15 +508,7 @@ export async function publishPinToPinterest(
       .trim()
       .slice(0, 800);
 
-    const rawTitle = (
-      String(pin.seoTitle || '').trim() ||
-      String(pin.headlineOverlay || '').trim() ||
-      String(pin.productName || '').trim() ||
-      'Digital PDF Printable'
-    )
-      .replace(/\s+/g, ' ')
-      .trim();
-    const cleanTitle = (stripPinNumberingSuffix(rawTitle) || rawTitle).slice(0, 100);
+    const cleanTitle = buildPinterestSafeTitle(pin);
 
     const payload = {
       board_id: targetBoardId,
@@ -507,6 +528,7 @@ export async function publishPinToPinterest(
       headers: {
         Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
+        Accept: 'application/json',
       },
       body: JSON.stringify(payload),
     });
@@ -523,7 +545,7 @@ export async function publishPinToPinterest(
         productId: pin.productId,
         productName: pin.productName,
         designConcept: pin.conceptName,
-        seoTitle: pin.seoTitle,
+        seoTitle: cleanTitle,
         eventType: 'publish_failed',
         details: apiErr,
       });
@@ -533,10 +555,46 @@ export async function publishPinToPinterest(
 
     const pinterestPinId = String(data.id);
     const pinterestUrl = `https://www.pinterest.com/pin/${pinterestPinId}/`;
+    let confirmedTitle = typeof data.title === 'string' ? data.title.trim() : '';
+
+    // Verify Pinterest actually saved the Pin title; if Pinterest returned null/blank, enforce it via PATCH /v5/pins/{id}
+    if (!confirmedTitle) {
+      try {
+        const patchRes = await fetch(`${apiBase}/v5/pins/${encodeURIComponent(pinterestPinId)}`, {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({
+            title: cleanTitle,
+            ...(fullDescription ? { description: fullDescription } : {}),
+          }),
+        });
+        const patchData = (await patchRes.json().catch(() => ({}))) as Record<string, unknown>;
+        if (patchRes.ok && typeof patchData.title === 'string' && patchData.title.trim()) {
+          confirmedTitle = patchData.title.trim();
+        } else {
+          console.warn(
+            `[pinterest] PATCH /v5/pins/${pinterestPinId} title check status=${patchRes.status} title=${String(patchData.title ?? '')}`
+          );
+        }
+      } catch (patchErr) {
+        console.warn(
+          `[pinterest] Follow-up PATCH title check failed for pin ${pinterestPinId}:`,
+          patchErr instanceof Error ? patchErr.message : patchErr
+        );
+      }
+    }
+
+    const effectiveSavedTitle = confirmedTitle || cleanTitle;
+    const shouldBackfillTitle = !String(pin.seoTitle || '').trim();
 
     db.prepare(
       `UPDATE pins
        SET status = 'published',
+           seo_title = ?,
            board_id = ?,
            board_name = ?,
            pinterest_pin_id = ?,
@@ -544,20 +602,27 @@ export async function publishPinToPinterest(
            publish_error = NULL,
            published_at = datetime('now')
        WHERE id = ?`
-    ).run(targetBoardId, targetBoardName, pinterestPinId, pinterestUrl, pin.id);
+    ).run(
+      shouldBackfillTitle ? cleanTitle : pin.seoTitle,
+      targetBoardId,
+      targetBoardName,
+      pinterestPinId,
+      pinterestUrl,
+      pin.id
+    );
 
     addHistoryEntry({
       pinId: pin.id,
       productId: pin.productId,
       productName: pin.productName,
       designConcept: pin.conceptName,
-      seoTitle: pin.seoTitle,
+      seoTitle: effectiveSavedTitle,
       eventType: 'published',
-      details: `Published to board "${targetBoardName}" via Pinterest API v5`,
+      details: `Published to board "${targetBoardName}" with title "${effectiveSavedTitle}" via Pinterest API v5`,
       pinterestUrl,
     });
 
-    return { success: true, pinterestPinId, pinterestUrl };
+    return { success: true, pinterestPinId, pinterestUrl, publishedTitle: effectiveSavedTitle };
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : 'Unexpected Pinterest publishing error.';
     db.prepare(`UPDATE pins SET status = 'failed', publish_error = ? WHERE id = ?`).run(errMsg, pin.id);
@@ -566,7 +631,7 @@ export async function publishPinToPinterest(
       productId: pin.productId,
       productName: pin.productName,
       designConcept: pin.conceptName,
-      seoTitle: pin.seoTitle,
+      seoTitle: pin.seoTitle || pin.productName,
       eventType: 'publish_failed',
       details: errMsg,
     });

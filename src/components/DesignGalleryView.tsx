@@ -115,14 +115,16 @@ export function DesignGalleryView({
     setFeedback(null);
     try {
       const boardObj = boards.find((b) => b.id === editBoardId);
+      const safeTitle = editTitle.trim() || selectedPin.seoTitle;
       const { pin: updated } = await api.updatePin(selectedPin.id, {
-        seoTitle: editTitle,
+        seoTitle: safeTitle,
         seoDescription: editDesc,
         hashtags: [],
         etsyUrl: editEtsyUrl,
         boardId: editBoardId || null,
         boardName: boardObj ? boardObj.name : selectedPin.boardName || defaultBoardName,
       });
+      setEditTitle(updated.seoTitle);
       setSelectedPin(updated);
       setFeedback({ type: 'success', message: 'Pin metadata saved.' });
       await onRefresh();
@@ -198,11 +200,12 @@ export function DesignGalleryView({
 
       const res = await api.publishPin(pin.id, targetBoardId, targetBoardName);
       if (selectedPin?.id === pin.id) setSelectedPin(res.pin);
+      const titleNote = res.publishedTitle ? ` with title "${res.publishedTitle}"` : '';
       setFeedback({
         type: 'success',
         message: res.autoFixed
-          ? `AI Quality Guard auto-fixed the image, then published to Pinterest! Pin URL: ${res.pinterestUrl}`
-          : `Published to Pinterest! Pin URL: ${res.pinterestUrl}`,
+          ? `AI Quality Guard auto-fixed the image, then published to Pinterest${titleNote}! Pin URL: ${res.pinterestUrl}`
+          : `Published to Pinterest${titleNote}! Pin URL: ${res.pinterestUrl}`,
       });
       await onRefresh();
     } catch (err) {

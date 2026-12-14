@@ -249,7 +249,16 @@ export async function runPinGenerationForProduct(options: {
   for (let i = 0; i < analysis.concepts.length; i++) {
     const concept = analysis.concepts[i];
     const plan = conceptPlans[i] ?? conceptPlans[0];
-    let candidateTitle = stripPinNumberingSuffix(concept.seoTitle) || concept.seoTitle;
+    const rawCandidate =
+      stripPinNumberingSuffix(concept.seoTitle) ||
+      concept.seoTitle ||
+      stripPinNumberingSuffix(concept.headlineOverlay) ||
+      concept.headlineOverlay ||
+      `${product.name} · Printable PDF`;
+    let candidateTitle = rawCandidate.replace(/\s+/g, ' ').trim().slice(0, 95);
+    if (!candidateTitle || /^(?:null|undefined)$/i.test(candidateTitle)) {
+      candidateTitle = `${product.name} Printable`.slice(0, 95);
+    }
     let contentHash = normalizeContentHash(product.id, candidateTitle, concept.conceptName);
 
     // Duplicate & near-duplicate prevention without adding ugly "Pic 1" / "Photo 1" / "Page 1" suffixes
@@ -268,11 +277,12 @@ export async function runPinGenerationForProduct(options: {
         naturalTags.find(
           (tag) =>
             !candidateTitle.toLowerCase().includes(tag.toLowerCase()) &&
-            !existingTitles.some((prev) => areTitlesNearDuplicate(prev, `${candidateTitle.slice(0, 72)} — ${tag}`))
+            !existingTitles.some((prev) => areTitlesNearDuplicate(prev, `${candidateTitle.slice(0, 70)} — ${tag}`))
         ) ?? naturalTags[i % naturalTags.length];
 
       if (chosenTag && !candidateTitle.toLowerCase().includes(chosenTag.toLowerCase())) {
-        candidateTitle = `${candidateTitle.slice(0, 74)} — ${chosenTag}`.slice(0, 100);
+        const prefix = candidateTitle.slice(0, 70).replace(/\s+\S*$/, '').trim() || candidateTitle.slice(0, 70).trim();
+        candidateTitle = `${prefix} — ${chosenTag}`.slice(0, 95).trim();
       }
       contentHash = normalizeContentHash(product.id, candidateTitle, `${concept.conceptName}-${Date.now()}-${i}`);
     }
