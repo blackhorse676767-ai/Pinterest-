@@ -2,7 +2,6 @@ import crypto from 'node:crypto';
 import type { EtsyProduct, GeneratedPin, ImageSourceMode } from '../src/types.ts';
 import {
   addHistoryEntry,
-  computeNextScheduledAt,
   computeNextScheduledAtForSettings,
   db,
   getAutomationSettings,
@@ -443,8 +442,14 @@ export async function runDailyAutomationCycle(
       triggerSource,
     });
 
+    const isSingleDateDone =
+      !slotInfo &&
+      settings.scheduleDateMode === 'single_date' &&
+      Boolean(settings.scheduledDate) &&
+      settings.scheduledDate === todayStr;
+
     const boardSuffix = result.boardName ? ` → Board: "${result.boardName}"` : '';
-    const summary = slotInfo
+    const baseSummary = slotInfo
       ? `Time ${slotInfo.slotIndex + 1}/${slotInfo.totalSlots} (${slotInfo.slotTimePkt} PKT): Generated 1 pin for "${result.product.name}" (${
           result.publishedCount > 0 ? 'published via schedule' : 'awaiting approval'
         }${boardSuffix}).`
@@ -453,28 +458,35 @@ export async function runDailyAutomationCycle(
             ? `${result.publishedCount} published via schedule`
             : 'awaiting approval'
         }${boardSuffix}).`;
+    const summary = isSingleDateDone
+      ? `${baseSummary} (One-time scheduled date ${settings.scheduledDate} completed — scheduler paused.)`
+      : baseSummary;
 
     if (slotInfo) {
       recordScheduleSlotCompletion(slotInfo.slotIndex, settings.pinsPerDay, summary);
     } else {
+      const nextEnabled = isSingleDateDone ? false : settings.enabled;
       const nextAt = computeNextScheduledAtForSettings({
-        enabled: settings.enabled,
+        enabled: nextEnabled,
         scheduleTimingMode: settings.scheduleTimingMode ?? 'single_batch',
+        scheduledDate: settings.scheduledDate,
+        scheduleDateMode: settings.scheduleDateMode,
         runTimePkt: settings.runTimeUtc,
         runTimesPkt: settings.runTimesPkt ?? ['11:00', '16:00', '21:00'],
         pinsPerDay: settings.pinsPerDay,
         lastRunDate: todayStr,
         todayCompletedSlots: settings.todayCompletedSlots ?? [],
-      }) ?? computeNextScheduledAt(settings.runTimeUtc, todayStr, settings.enabled);
+      });
 
       db.prepare(
         `UPDATE automation_settings
-         SET last_run_at = datetime('now'),
+         SET enabled = ?,
+             last_run_at = datetime('now'),
              last_run_date = ?,
              last_run_summary = ?,
              next_scheduled_at = ?
          WHERE id = 1`
-      ).run(todayStr, summary, nextAt);
+      ).run(nextEnabled ? 1 : 0, todayStr, summary, nextAt);
     }
 
     addHistoryEntry({
@@ -515,6 +527,22 @@ export async function checkAndRunDueSchedule(): Promise<{
 
   const now = new Date();
   const pktNow = getPktNowParts(now);
+
+  if (settings.scheduledDate && pktNow.dateStr < settings.scheduledDate) {
+    return { ran: false, reason: `Waiting until scheduled date ${settings.scheduledDate} (PKT).` };
+  }
+
+  if (
+    settings.scheduledDate &&
+    settings.scheduleDateMode === 'single_date' &&
+    pktNow.dateStr > settings.scheduledDate
+  ) {
+    db.prepare(`UPDATE automation_settings SET enabled = 0, next_scheduled_at = NULL WHERE id = 1`).run();
+    return {
+      ran: false,
+      reason: `One-time scheduled date (${settings.scheduledDate}) passed — scheduler paused.`,
+    };
+  }
 
   if (settings.scheduleTimingMode === 'spread_times') {
     const activeSlots = (settings.runTimesPkt ?? ['11:00', '16:00', '21:00'])

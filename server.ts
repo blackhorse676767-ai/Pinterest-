@@ -52,7 +52,7 @@ import {
   verifyOwnerLogin,
   verifyOwnerSessionToken,
 } from './server/auth.ts';
-import type { BoardSelectionMode, ImageSourceMode, PinStatus, ScheduleTimingMode } from './src/types.ts';
+import type { BoardSelectionMode, ImageSourceMode, PinStatus, ScheduleDateMode, ScheduleTimingMode } from './src/types.ts';
 
 function isValidHttpUrl(input: string): boolean {
   try {
@@ -851,6 +851,8 @@ async function startServer() {
       enabled: boolean;
       pinsPerDay: 2 | 3;
       scheduleTimingMode: ScheduleTimingMode;
+      scheduledDate: string | null;
+      scheduleDateMode: ScheduleDateMode;
       runTimeUtc: string;
       runTimesPkt: string[];
       timezoneLabel: string;

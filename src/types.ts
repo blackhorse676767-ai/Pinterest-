@@ -79,6 +79,7 @@ export interface PinterestStatus {
 export type PublishingMode = 'manual' | 'auto';
 export type BoardSelectionMode = 'smart' | 'product_then_default' | 'default_only';
 export type ScheduleTimingMode = 'single_batch' | 'spread_times';
+export type ScheduleDateMode = 'daily_from_date' | 'single_date';
 
 export interface AuthStatus {
   authenticated: boolean;
@@ -98,6 +99,8 @@ export interface AutomationSettings {
   enabled: boolean;
   pinsPerDay: 2 | 3;
   scheduleTimingMode?: ScheduleTimingMode;
+  scheduledDate?: string | null; // Optional YYYY-MM-DD in PKT
+  scheduleDateMode?: ScheduleDateMode;
   runTimeUtc: string; // HH:mm in 24h PKT format (single batch time)
   runTimesPkt?: string[]; // 2 or 3 HH:mm slots in PKT (spread times mode)
   todayCompletedSlots?: number[];

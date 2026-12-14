@@ -9,6 +9,7 @@ import type {
   ImageSourceMode,
   PinterestBoard,
   PublishingMode,
+  ScheduleDateMode,
   ScheduleTimingMode,
 } from '../types';
 
@@ -55,6 +56,10 @@ export function AutomationSettingsView({
   const [scheduleTimingMode, setScheduleTimingMode] = useState<ScheduleTimingMode>(
     settings?.scheduleTimingMode ?? 'single_batch'
   );
+  const [scheduledDate, setScheduledDate] = useState<string>(settings?.scheduledDate ?? '');
+  const [scheduleDateMode, setScheduleDateMode] = useState<ScheduleDateMode>(
+    settings?.scheduleDateMode ?? 'daily_from_date'
+  );
   const [runTimeUtc, setRunTimeUtc] = useState(settings?.runTimeUtc ?? '19:00');
   const [runTimesPkt, setRunTimesPkt] = useState<string[]>(
     settings?.runTimesPkt && settings.runTimesPkt.length >= 3
@@ -98,6 +103,8 @@ export function AutomationSettingsView({
       setEnabled(settings.enabled);
       setPinsPerDay(settings.pinsPerDay);
       setScheduleTimingMode(settings.scheduleTimingMode ?? 'single_batch');
+      setScheduledDate(settings.scheduledDate ?? '');
+      setScheduleDateMode(settings.scheduleDateMode ?? 'daily_from_date');
       setRunTimeUtc(settings.runTimeUtc);
       if (settings.runTimesPkt && settings.runTimesPkt.length >= 3) {
         setRunTimesPkt(settings.runTimesPkt);
@@ -160,10 +167,13 @@ export function AutomationSettingsView({
     setSaving(true);
     setFeedback(null);
     try {
+      const normalizedDate = scheduledDate.trim() || null;
       await api.updateAutomation({
         enabled,
         pinsPerDay,
         scheduleTimingMode,
+        scheduledDate: normalizedDate,
+        scheduleDateMode,
         runTimeUtc,
         runTimesPkt,
         timezoneLabel: 'PKT',
@@ -199,14 +209,19 @@ export function AutomationSettingsView({
         scheduleTimingMode === 'spread_times'
           ? `${pinsPerDay} separate times (${runTimesPkt.slice(0, pinsPerDay).join(', ')} PKT)`
           : `${runTimeUtc} PKT`;
+      const dateNote = scheduledDate.trim()
+        ? scheduleDateMode === 'single_date'
+          ? ` on ${scheduledDate.trim()} (one-time)`
+          : ` starting ${scheduledDate.trim()}`
+        : '';
       setFeedback({
         type: 'success',
         message:
           publishingMode === 'auto' && !enabled
             ? 'Auto-Publish saved. Turn on "Server-Side Daily Scheduler" above so it runs automatically on schedule.'
             : publishingMode === 'auto'
-            ? `Auto-Publish active! Daily pins will generate and publish automatically at ${activeTimingSummary}.`
-            : 'Daily schedule and board settings saved.',
+            ? `Auto-Publish active! Pins will generate and publish automatically at ${activeTimingSummary}${dateNote}.`
+            : `Daily schedule${dateNote ? ` (${dateNote.trim()})` : ''} and board settings saved.`,
       });
     } catch (err) {
       setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Unable to save settings.' });
@@ -246,6 +261,7 @@ export function AutomationSettingsView({
     }
   };
 
+  const todayPkt = new Date(Date.now() + 5 * 3600 * 1000).toISOString().slice(0, 10);
   const allProducts = products.length > 0 ? products : rotationQueue;
   const activeDefaultBoardName =
     boards.find((b) => b.id === defaultBoardId)?.name || selectedBoardName || null;
@@ -497,6 +513,66 @@ export function AutomationSettingsView({
                 </div>
               </div>
             )}
+
+            <div className="rounded-xl border border-[#EAE0D8] bg-[#FAF6F2] p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor="schedule-date-input" className="text-xs font-semibold text-[#22181C]">
+                  Schedule Date (Optional · PKT)
+                </label>
+                {scheduledDate && (
+                  <button
+                    type="button"
+                    onClick={() => setScheduledDate('')}
+                    className="text-[11px] font-semibold text-[#C83E6B] hover:underline"
+                  >
+                    Use Every Day (Clear)
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <input
+                  id="schedule-date-input"
+                  type="date"
+                  min={todayPkt}
+                  value={scheduledDate}
+                  onChange={(e) => setScheduledDate(e.target.value)}
+                  className="w-44 rounded-lg border border-[#DFD2C8] bg-white px-3.5 py-2 font-mono text-sm text-[#22181C] focus:border-[#C83E6B] focus:outline-none"
+                />
+                <span className="text-xs text-[#6B5860]">
+                  {scheduledDate
+                    ? scheduleDateMode === 'single_date'
+                      ? `One-time run only on ${scheduledDate} PKT (pauses after posting).`
+                      : `Starts on ${scheduledDate} PKT, then repeats every day.`
+                    : 'No date locked — runs daily automatically.'}
+                </span>
+              </div>
+              {scheduledDate && (
+                <div className="flex items-center gap-1 rounded-lg bg-[#EFE6DE] p-1">
+                  <button
+                    type="button"
+                    onClick={() => setScheduleDateMode('daily_from_date')}
+                    className={`flex-1 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      scheduleDateMode === 'daily_from_date'
+                        ? 'bg-white text-[#22181C] shadow-xs'
+                        : 'text-[#6B5860]'
+                    }`}
+                  >
+                    Start Daily From Date
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setScheduleDateMode('single_date')}
+                    className={`flex-1 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      scheduleDateMode === 'single_date'
+                        ? 'bg-white text-[#22181C] shadow-xs'
+                        : 'text-[#6B5860]'
+                    }`}
+                  >
+                    Run Only On This Date
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Product Queue Selection */}
@@ -829,9 +905,19 @@ export function AutomationSettingsView({
                     Daily Scheduler:{' '}
                     <strong className={enabled ? 'text-[#15803D]' : 'text-[#B45309]'}>
                       {enabled
-                        ? scheduleTimingMode === 'spread_times'
-                          ? `Active (${runTimesPkt.slice(0, pinsPerDay).join(', ')} PKT)`
-                          : `Active (${runTimeUtc} PKT)`
+                        ? `${
+                            scheduleTimingMode === 'spread_times'
+                              ? `${runTimesPkt.slice(0, pinsPerDay).join(', ')} PKT`
+                              : `${runTimeUtc} PKT`
+                          }${
+                            scheduledDate
+                              ? ` · ${
+                                  scheduleDateMode === 'single_date'
+                                    ? `Once on ${scheduledDate}`
+                                    : `From ${scheduledDate}`
+                                }`
+                              : ''
+                          }`
                         : 'Paused'}
                     </strong>
                   </span>
@@ -886,6 +972,15 @@ export function AutomationSettingsView({
                   {formatPktDateTime(settings?.nextScheduledAt, 'Paused')}
                 </dd>
               </div>
+              {settings?.scheduledDate && (
+                <div className="flex justify-between gap-2 py-2">
+                  <dt className="text-[#6B5860] shrink-0">Schedule Date</dt>
+                  <dd className="font-mono text-[11px] tabular-nums text-[#22181C] text-right">
+                    {settings.scheduledDate} (
+                    {settings.scheduleDateMode === 'single_date' ? 'One-time' : 'Daily start'})
+                  </dd>
+                </div>
+              )}
               {scheduleTimingMode === 'spread_times' && (
                 <div className="flex justify-between gap-2 py-2">
                   <dt className="text-[#6B5860] shrink-0">Daily Time Slots</dt>

@@ -12,6 +12,7 @@ import type {
   ImageSourceMode,
   PinStatus,
   PublishingMode,
+  ScheduleDateMode,
   ScheduleTimingMode,
 } from '../src/types.ts';
 import { getEffectiveCronKey, signMediaUrl } from './auth.ts';
@@ -243,6 +244,18 @@ try {
 
 try {
   db.exec(`ALTER TABLE automation_settings ADD COLUMN last_run_slots_json TEXT NOT NULL DEFAULT '{}'`);
+} catch {
+  // Column already exists
+}
+
+try {
+  db.exec(`ALTER TABLE automation_settings ADD COLUMN scheduled_date TEXT`);
+} catch {
+  // Column already exists
+}
+
+try {
+  db.exec(`ALTER TABLE automation_settings ADD COLUMN schedule_date_mode TEXT NOT NULL DEFAULT 'daily_from_date'`);
 } catch {
   // Column already exists
 }
@@ -608,6 +621,23 @@ function parseSlotRecord(raw: unknown, todayStr: string): number[] {
   }
 }
 
+export function normalizeScheduledDate(raw?: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return null;
+  const [y, m, d] = trimmed.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
+    return null;
+  }
+  return trimmed;
+}
+
+function parseDateParts(dateStr: string): { year: number; monthIndex: number; day: number } {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return { year: y, monthIndex: m - 1, day: d };
+}
+
 export function computeNextScheduledAt(runTimePkt: string, lastRunDate: string | null, enabled: boolean): string | null {
   if (!enabled) return null;
   const parts = runTimePkt.split(':');
@@ -629,6 +659,8 @@ export function computeNextScheduledAt(runTimePkt: string, lastRunDate: string |
 export function computeNextScheduledAtForSettings(params: {
   enabled: boolean;
   scheduleTimingMode: ScheduleTimingMode;
+  scheduledDate?: string | null;
+  scheduleDateMode?: ScheduleDateMode;
   runTimePkt: string;
   runTimesPkt: string[];
   pinsPerDay: 2 | 3;
@@ -636,12 +668,42 @@ export function computeNextScheduledAtForSettings(params: {
   todayCompletedSlots: number[];
 }): string | null {
   if (!params.enabled) return null;
-  if (params.scheduleTimingMode !== 'spread_times') {
-    return computeNextScheduledAt(params.runTimePkt, params.lastRunDate, params.enabled);
-  }
 
   const now = new Date();
   const pktNow = getPktNowParts(now);
+  const scheduledDate = params.scheduledDate || null;
+  const dateMode: ScheduleDateMode = params.scheduleDateMode === 'single_date' ? 'single_date' : 'daily_from_date';
+
+  if (scheduledDate && dateMode === 'single_date') {
+    if (scheduledDate < pktNow.dateStr || params.lastRunDate === scheduledDate) {
+      return null;
+    }
+  }
+
+  const effectiveStartDate = scheduledDate && scheduledDate > pktNow.dateStr ? scheduledDate : pktNow.dateStr;
+  const startParts = parseDateParts(effectiveStartDate);
+
+  if (params.scheduleTimingMode !== 'spread_times') {
+    const parts = params.runTimePkt.split(':');
+    const hour = Number(parts[0] ?? 19);
+    const minute = Number(parts[1] ?? 0);
+    if (!Number.isFinite(hour) || !Number.isFinite(minute)) return null;
+
+    const candidate = new Date(
+      Date.UTC(startParts.year, startParts.monthIndex, startParts.day, hour - 5, minute, 0)
+    );
+    if (effectiveStartDate > pktNow.dateStr) {
+      return candidate.toISOString();
+    }
+    if (params.lastRunDate === pktNow.dateStr || candidate.getTime() <= now.getTime()) {
+      if (scheduledDate && dateMode === 'single_date') {
+        return null;
+      }
+      candidate.setUTCDate(candidate.getUTCDate() + 1);
+    }
+    return candidate.toISOString();
+  }
+
   const completedSet = new Set(params.todayCompletedSlots);
   const activeSlots = params.runTimesPkt.slice(0, params.pinsPerDay);
 
@@ -651,20 +713,27 @@ export function computeNextScheduledAtForSettings(params: {
       const h = Number(hStr);
       const m = Number(mStr);
       if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
-      const todayTs = Date.UTC(pktNow.year, pktNow.monthIndex, pktNow.day, h - 5, m, 0);
-      return { idx, h, m, todayTs };
+      const startTs = Date.UTC(startParts.year, startParts.monthIndex, startParts.day, h - 5, m, 0);
+      return { idx, h, m, startTs };
     })
-    .filter((s): s is { idx: number; h: number; m: number; todayTs: number } => Boolean(s))
-    .sort((a, b) => a.todayTs - b.todayTs);
+    .filter((s): s is { idx: number; h: number; m: number; startTs: number } => Boolean(s))
+    .sort((a, b) => a.startTs - b.startTs);
 
   if (parsedSlots.length === 0) return null;
 
-  // Next uncompleted slot today (either still upcoming or waiting due now)
+  if (effectiveStartDate > pktNow.dateStr) {
+    return new Date(parsedSlots[0].startTs).toISOString();
+  }
+
   const nextRemainingToday = parsedSlots.find(
-    (s) => !completedSet.has(s.idx) && s.todayTs > now.getTime()
+    (s) => !completedSet.has(s.idx) && s.startTs > now.getTime()
   );
   if (nextRemainingToday) {
-    return new Date(nextRemainingToday.todayTs).toISOString();
+    return new Date(nextRemainingToday.startTs).toISOString();
+  }
+
+  if (scheduledDate && dateMode === 'single_date') {
+    return null;
   }
 
   const earliest = parsedSlots[0];
@@ -679,6 +748,9 @@ export function getAutomationSettings(): AutomationSettings {
   const runTimeUtc = String(row.run_time_utc || '19:00');
   const scheduleTimingMode: ScheduleTimingMode =
     String(row.schedule_timing_mode || '') === 'spread_times' ? 'spread_times' : 'single_batch';
+  const scheduledDate = normalizeScheduledDate(row.scheduled_date);
+  const scheduleDateMode: ScheduleDateMode =
+    String(row.schedule_date_mode || '') === 'single_date' ? 'single_date' : 'daily_from_date';
   const runTimesPkt = normalizeRunTimesPkt(safeJsonParse<unknown[]>(row.run_times_pkt_json as string, DEFAULT_SPREAD_TIMES_PKT));
   const pktNow = getPktNowParts();
   const todayCompletedSlots = parseSlotRecord(row.last_run_slots_json as string | undefined, pktNow.dateStr);
@@ -686,6 +758,8 @@ export function getAutomationSettings(): AutomationSettings {
   const nextScheduledAt = computeNextScheduledAtForSettings({
     enabled,
     scheduleTimingMode,
+    scheduledDate,
+    scheduleDateMode,
     runTimePkt: runTimeUtc,
     runTimesPkt,
     pinsPerDay,
@@ -715,6 +789,8 @@ export function getAutomationSettings(): AutomationSettings {
     enabled,
     pinsPerDay,
     scheduleTimingMode,
+    scheduledDate,
+    scheduleDateMode,
     runTimeUtc,
     runTimesPkt,
     todayCompletedSlots,
@@ -763,9 +839,21 @@ export function recordScheduleSlotCompletion(
   const allDoneToday = completedSlots.length >= pinsPerDay;
   const nextLastRunDate = allDoneToday ? pktNow.dateStr : current.lastRunDate;
 
+  const isSingleDateDone =
+    allDoneToday &&
+    current.scheduleDateMode === 'single_date' &&
+    Boolean(current.scheduledDate) &&
+    current.scheduledDate === pktNow.dateStr;
+  const nextEnabled = isSingleDateDone ? false : current.enabled;
+  const finalSummary = isSingleDateDone
+    ? `${summary} (One-time scheduled date ${current.scheduledDate} completed — scheduler paused.)`
+    : summary;
+
   const nextScheduledAt = computeNextScheduledAtForSettings({
-    enabled: current.enabled,
+    enabled: nextEnabled,
     scheduleTimingMode: current.scheduleTimingMode ?? 'single_batch',
+    scheduledDate: current.scheduledDate,
+    scheduleDateMode: current.scheduleDateMode,
     runTimePkt: current.runTimeUtc,
     runTimesPkt: current.runTimesPkt ?? DEFAULT_SPREAD_TIMES_PKT,
     pinsPerDay,
@@ -775,15 +863,17 @@ export function recordScheduleSlotCompletion(
 
   db.prepare(
     `UPDATE automation_settings
-     SET last_run_at = datetime('now'),
+     SET enabled = ?,
+         last_run_at = datetime('now'),
          last_run_date = ?,
          last_run_summary = ?,
          last_run_slots_json = ?,
          next_scheduled_at = ?
      WHERE id = 1`
   ).run(
+    nextEnabled ? 1 : 0,
     nextLastRunDate,
-    summary,
+    finalSummary,
     JSON.stringify({ dateStr: pktNow.dateStr, completedSlots }),
     nextScheduledAt
   );
@@ -795,6 +885,8 @@ export function updateAutomationSettings(patch: Partial<{
   enabled: boolean;
   pinsPerDay: 2 | 3;
   scheduleTimingMode: ScheduleTimingMode;
+  scheduledDate: string | null;
+  scheduleDateMode: ScheduleDateMode;
   runTimeUtc: string;
   runTimesPkt: string[];
   timezoneLabel: string;
@@ -816,6 +908,18 @@ export function updateAutomationSettings(patch: Partial<{
       : patch.scheduleTimingMode === 'single_batch'
       ? 'single_batch'
       : current.scheduleTimingMode ?? 'single_batch';
+  const nextScheduledDate =
+    patch.scheduledDate === null || patch.scheduledDate === ''
+      ? null
+      : patch.scheduledDate !== undefined
+      ? normalizeScheduledDate(patch.scheduledDate)
+      : current.scheduledDate ?? null;
+  const nextDateMode: ScheduleDateMode =
+    patch.scheduleDateMode === 'single_date'
+      ? 'single_date'
+      : patch.scheduleDateMode === 'daily_from_date'
+      ? 'daily_from_date'
+      : current.scheduleDateMode ?? 'daily_from_date';
   const nextRunTime = patch.runTimeUtc && /^\d{2}:\d{2}$/.test(patch.runTimeUtc) ? patch.runTimeUtc : current.runTimeUtc;
   const nextRunTimesPkt =
     patch.runTimesPkt !== undefined
@@ -869,15 +973,17 @@ export function updateAutomationSettings(patch: Partial<{
   const pktNow = getPktNowParts();
   let nextCompletedSlots = (current.todayCompletedSlots ?? []).filter((idx) => idx < nextPinsPerDay);
 
-  // If spread_times config just changed/enabled, skip slots already > 20 mins past today so they don't burst retroactively
   const timingEdited =
     patch.scheduleTimingMode !== undefined ||
     patch.runTimesPkt !== undefined ||
     patch.pinsPerDay !== undefined ||
+    patch.scheduledDate !== undefined ||
     (patch.enabled === true && !current.enabled);
 
   let nextLastRunDate = current.lastRunDate;
-  if (nextTimingMode === 'spread_times' && timingEdited) {
+  if (nextScheduledDate && nextScheduledDate > pktNow.dateStr) {
+    nextCompletedSlots = [];
+  } else if (nextTimingMode === 'spread_times' && timingEdited) {
     const kept = new Set<number>(
       patch.runTimesPkt !== undefined || patch.scheduleTimingMode === 'spread_times' ? [] : nextCompletedSlots
     );
@@ -897,6 +1003,8 @@ export function updateAutomationSettings(patch: Partial<{
   const nextScheduledAt = computeNextScheduledAtForSettings({
     enabled: nextEnabled,
     scheduleTimingMode: nextTimingMode,
+    scheduledDate: nextScheduledDate,
+    scheduleDateMode: nextDateMode,
     runTimePkt: nextRunTime,
     runTimesPkt: nextRunTimesPkt,
     pinsPerDay: nextPinsPerDay,
@@ -909,6 +1017,8 @@ export function updateAutomationSettings(patch: Partial<{
      SET enabled = ?,
          pins_per_day = ?,
          schedule_timing_mode = ?,
+         scheduled_date = ?,
+         schedule_date_mode = ?,
          run_time_utc = ?,
          run_times_pkt_json = ?,
          last_run_date = ?,
@@ -928,6 +1038,8 @@ export function updateAutomationSettings(patch: Partial<{
     nextEnabled ? 1 : 0,
     nextPinsPerDay,
     nextTimingMode,
+    nextScheduledDate,
+    nextDateMode,
     nextRunTime,
     JSON.stringify(nextRunTimesPkt),
     nextLastRunDate,
