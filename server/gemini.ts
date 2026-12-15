@@ -10,6 +10,7 @@ import { extractSharpScreenContent, restoreSharpScreenOntoScene, type ExtractedS
 import { formatReadableAiError, generateGeminiWithFallback } from './geminiRetry.ts';
 import { CURATED_PIN_STYLES, getStyleByNameOrId, type PinPresentationMedium, type PinVisualStyle } from './pinStyles.ts';
 import { inspectPinImageQuality, type PinQualityReport } from './pinQualityCheck.ts';
+import { clampCustomImagePrompt } from '../src/promptLimits.ts';
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -153,7 +154,7 @@ export async function analyzeProductAndCreateConcepts(
           .join('\n')
       : '';
 
-  const trimmedCustomPrompt = typeof customImagePrompt === 'string' ? customImagePrompt.trim().slice(0, 500) : '';
+  const trimmedCustomPrompt = typeof customImagePrompt === 'string' ? clampCustomImagePrompt(customImagePrompt) : '';
   const customDirectionNote = trimmedCustomPrompt
     ? `User Custom Image Prompt (HIGH PRIORITY — reflect this requested background, lighting, colors, and props in every concept's visualPrompt while keeping the image clean and free of hands/faces/text overlays):\n"${trimmedCustomPrompt}"\n\n`
     : '';
@@ -915,7 +916,9 @@ export async function generatePinImageWithQuality(params: {
       .replace(/\s{2,}/g, ' ')
       .trim();
 
-    const cleanCustomImagePrompt = (typeof customImagePrompt === 'string' ? customImagePrompt.trim().slice(0, 500) : '')
+    const cleanCustomImagePrompt = (
+      typeof customImagePrompt === 'string' ? clampCustomImagePrompt(customImagePrompt) : ''
+    )
       .replace(
         /\b(typography|text\s+overlay|watermark|watermarks|hand|hands|finger|fingers|wrist|sleeve|face|faces)\b/gi,
         ''
@@ -948,7 +951,7 @@ export async function generatePinImageWithQuality(params: {
 
       return `${userCustomClause}Photorealistic 50mm f/1.8 DSLR vertical 2:3 overhead editorial studio photograph showcasing "${product.name}": ${sceneVariation} ${cleanSceneMood}. The ${subjectOrientationHint} is ${refContentDesc}. Color palette: ${targetStyle.paletteName}. ${framingGuard} Extend one continuous uniform tabletop surface smoothly all the way to the bottom edge (${forbiddenList}). Full-bleed edge-to-edge photograph.`.slice(
         0,
-        1500
+        8000
       );
     };
 
@@ -1023,7 +1026,7 @@ export async function generatePinImageWithQuality(params: {
           .replace(/^["']|["']$/g, '')
           .trim();
 
-      const backdropPrompt = buildScenePrompt(targetStyle, extraStrictFraming).slice(0, 950);
+      const backdropPrompt = buildScenePrompt(targetStyle, extraStrictFraming).slice(0, 1800);
 
       const callPollinations = async (
         modelId: string,
@@ -1265,9 +1268,9 @@ export async function generatePinImageWithQuality(params: {
         const effectivePrompt = refSourceBuf
           ? `Reference image 0 shows the exact product layout — faithfully place that exact page design in the scene. ${promptText}`.slice(
               0,
-              1500
+              8000
             )
-          : promptText;
+          : promptText.slice(0, 8000);
         form.append('prompt', effectivePrompt);
         form.append('width', '1024');
         form.append('height', '1536');

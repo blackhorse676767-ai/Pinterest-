@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { EtsyProduct, GeneratedPin, ImageSourceMode } from '../src/types.ts';
+import { clampCustomImagePrompt } from '../src/promptLimits.ts';
 import {
   addHistoryEntry,
   computeNextScheduledAtForSettings,
@@ -165,8 +166,8 @@ export async function runPinGenerationForProduct(options: {
   const resolvedCloudflareModel = options.cloudflareModel ?? settings.cloudflareModel ?? '';
   const resolvedPollinationsModel = options.pollinationsModel ?? settings.pollinationsModel ?? '';
   const cleanCustomImagePrompt =
-    typeof options.customImagePrompt === 'string' && options.customImagePrompt.trim()
-      ? options.customImagePrompt.trim().slice(0, 500)
+    typeof options.customImagePrompt === 'string'
+      ? clampCustomImagePrompt(options.customImagePrompt) || null
       : null;
 
   let rotationDecision: RotationSelectionDecision | null = null;

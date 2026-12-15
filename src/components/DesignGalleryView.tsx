@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import { CLOUDFLARE_MODEL_OPTIONS, POLLINATIONS_MODEL_OPTIONS } from '../modelCatalog';
+import { countPromptWords, enforceWordLimitWhileTyping, MAX_CUSTOM_IMAGE_PROMPT_WORDS } from '../promptLimits';
 import type { EtsyProduct, GeneratedPin, ImageSourceMode, PinStatus, PinterestBoard } from '../types';
 
 interface DesignGalleryViewProps {
@@ -559,16 +560,20 @@ export function DesignGalleryView({
                   </div>
                 </div>
                 <div>
-                  <label className="block text-[10px] font-semibold text-[#6B5860]">
-                    Custom AI Image Prompt (Optional)
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={500}
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-[10px] font-semibold text-[#6B5860]">
+                      Custom AI Image Prompt (Optional)
+                    </label>
+                    <span className="text-[10px] text-[#7D6A72]">
+                      {countPromptWords(regenPrompt)} / {MAX_CUSTOM_IMAGE_PROMPT_WORDS.toLocaleString()} words
+                    </span>
+                  </div>
+                  <textarea
+                    rows={2}
                     value={regenPrompt}
-                    onChange={(e) => setRegenPrompt(e.target.value)}
+                    onChange={(e) => setRegenPrompt(enforceWordLimitWhileTyping(e.target.value))}
                     disabled={regenerating || checkingQuality}
-                    placeholder="Optional: describe desk, lighting, colors, props..."
+                    placeholder="Optional: describe desk, lighting, colors, props (up to 1,000 words)..."
                     className="mt-1 w-full rounded-lg border border-[#DFD2C8] bg-white px-2.5 py-1.5 text-[11px] text-[#22181C] placeholder:text-[#9A8890] focus:border-[#C83E6B] focus:outline-none"
                   />
                 </div>

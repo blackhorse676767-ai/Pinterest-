@@ -1,7 +1,13 @@
 import { useState, useEffect, type ChangeEvent } from 'react';
-import { AlertCircle, CheckCircle2, Dices, ExternalLink, ImagePlus, Layers, RefreshCw, Sparkles, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Dices, ExternalLink, ImagePlus, Layers, RefreshCw, Save, Sparkles, Trash2, X } from 'lucide-react';
 import { api } from '../api';
 import { CLOUDFLARE_MODEL_OPTIONS, POLLINATIONS_MODEL_OPTIONS } from '../modelCatalog';
+import {
+  clampCustomImagePrompt,
+  countPromptWords,
+  enforceWordLimitWhileTyping,
+  MAX_CUSTOM_IMAGE_PROMPT_WORDS,
+} from '../promptLimits';
 import type { EtsyProduct, GeneratedPin, ImageSourceMode } from '../types';
 
 interface PinGeneratorViewProps {
@@ -16,6 +22,7 @@ interface PinGeneratorViewProps {
   pinterestConnected?: boolean;
   defaultBoardName?: string | null;
   autoPublishDefault?: boolean;
+  savedCustomImagePrompt?: string;
   onClearPreselect: () => void;
   onGenerated: () => Promise<void>;
   onOpenGallery: () => void;
@@ -58,6 +65,7 @@ export function PinGeneratorView({
   pinterestConnected = false,
   defaultBoardName = null,
   autoPublishDefault = false,
+  savedCustomImagePrompt = '',
   onClearPreselect,
   onGenerated,
   onOpenGallery,
@@ -135,8 +143,47 @@ export function PinGeneratorView({
   const [autoPublish, setAutoPublish] = useState<boolean>(Boolean(autoPublishDefault && pinterestConnected));
   const [uploadingRef, setUploadingRef] = useState(false);
   const [referenceImageUrl, setReferenceImageUrl] = useState<string | null>(null);
-  const [customImagePrompt, setCustomImagePrompt] = useState('');
+  const [customImagePrompt, setCustomImagePrompt] = useState(savedCustomImagePrompt);
+  const [savingPrompt, setSavingPrompt] = useState(false);
+  const [promptFeedback, setPromptFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setCustomImagePrompt(savedCustomImagePrompt);
+  }, [savedCustomImagePrompt]);
+
+  const handleSaveCustomPrompt = async () => {
+    const clamped = clampCustomImagePrompt(customImagePrompt);
+    setSavingPrompt(true);
+    setPromptFeedback(null);
+    try {
+      await api.updateAutomation({ generatorCustomImagePrompt: clamped });
+      setCustomImagePrompt(clamped);
+      await onGenerated();
+      setPromptFeedback(clamped ? 'Prompt saved.' : 'Prompt cleared.');
+      setTimeout(() => setPromptFeedback(null), 2500);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save prompt.');
+    } finally {
+      setSavingPrompt(false);
+    }
+  };
+
+  const handleDeleteCustomPrompt = async () => {
+    setSavingPrompt(true);
+    setPromptFeedback(null);
+    try {
+      await api.updateAutomation({ generatorCustomImagePrompt: '' });
+      setCustomImagePrompt('');
+      await onGenerated();
+      setPromptFeedback('Prompt deleted.');
+      setTimeout(() => setPromptFeedback(null), 2500);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to delete prompt.');
+    } finally {
+      setSavingPrompt(false);
+    }
+  };
   const [result, setResult] = useState<{
     product: EtsyProduct;
     sellingPoints: string[];
@@ -537,34 +584,52 @@ export function PinGeneratorView({
 
               {/* Custom AI Image Prompt (Optional) */}
               <div className="rounded-xl border border-[#EAE0D8] bg-[#FCF9F6] p-3.5 space-y-2">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
-                    <label htmlFor="custom-image-prompt" className="block text-xs font-semibold text-[#22181C]">
-                      Custom AI Image Prompt (Optional)
-                    </label>
+                    <div className="flex items-center gap-2">
+                      <label htmlFor="custom-image-prompt" className="block text-xs font-semibold text-[#22181C]">
+                        Custom AI Image Prompt (Optional)
+                      </label>
+                      <span className="text-[10px] font-medium text-[#7D6A72]">
+                        {countPromptWords(customImagePrompt)} / {MAX_CUSTOM_IMAGE_PROMPT_WORDS.toLocaleString()} words
+                      </span>
+                    </div>
                     <p className="text-[11px] text-[#6B5860]">
-                      Tell the AI how you want the desk, lighting, colors, or props to look. Leave empty to keep your existing automatic styles.
+                      Tell the AI how you want the desk, lighting, colors, or props to look (up to 1,000 words). Leave empty for automatic styles.
                     </p>
                   </div>
-                  {customImagePrompt.trim() && (
+                  <div className="flex items-center gap-1.5">
+                    {promptFeedback && (
+                      <span className="text-[11px] font-semibold text-[#15803D]">{promptFeedback}</span>
+                    )}
                     <button
                       type="button"
-                      onClick={() => setCustomImagePrompt('')}
-                      disabled={generating}
-                      className="inline-flex items-center gap-1 rounded-lg border border-[#DFD2C8] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#6B5860] hover:text-[#B91C1C]"
+                      onClick={handleSaveCustomPrompt}
+                      disabled={generating || savingPrompt || !customImagePrompt.trim()}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#DFD2C8] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#22181C] hover:bg-[#FAF6F2] disabled:opacity-45"
                     >
-                      <X className="h-3 w-3" />
-                      Clear
+                      <Save className="h-3 w-3 text-[#C83E6B]" />
+                      Save
                     </button>
-                  )}
+                    {(customImagePrompt.trim() || savedCustomImagePrompt.trim()) && (
+                      <button
+                        type="button"
+                        onClick={handleDeleteCustomPrompt}
+                        disabled={generating || savingPrompt}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#F3D0DC] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#B91C1C] hover:bg-[#FDF2F6] disabled:opacity-45"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        Delete
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <textarea
                   id="custom-image-prompt"
-                  rows={2}
-                  maxLength={500}
+                  rows={3}
                   value={customImagePrompt}
-                  onChange={(e) => setCustomImagePrompt(e.target.value)}
-                  disabled={generating}
+                  onChange={(e) => setCustomImagePrompt(enforceWordLimitWhileTyping(e.target.value))}
+                  disabled={generating || savingPrompt}
                   placeholder="e.g., Warm oak desk with soft morning sunlight, iced matcha latte, fresh eucalyptus leaves, cozy minimalist aesthetic"
                   className="w-full rounded-lg border border-[#DFD2C8] bg-white px-3 py-2 text-xs text-[#22181C] placeholder:text-[#9A8890] focus:border-[#C83E6B] focus:outline-none disabled:opacity-60"
                 />

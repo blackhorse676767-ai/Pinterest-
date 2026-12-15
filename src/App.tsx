@@ -585,6 +585,7 @@ export default function App() {
               pinterestConnected={Boolean(pinterest?.connected)}
               defaultBoardName={pinterest?.selectedBoardName ?? null}
               autoPublishDefault={false}
+              savedCustomImagePrompt={automation?.generatorCustomImagePrompt ?? ''}
               onClearPreselect={() => setPreselectedProductId(null)}
               onGenerated={() => refreshAll(false)}
               onOpenGallery={() => handleNavigate('gallery')}

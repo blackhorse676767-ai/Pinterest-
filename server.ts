@@ -23,6 +23,7 @@ import {
 } from './server/db.ts';
 import { generatePinImageWithQuality, tryGetGeminiClient } from './server/gemini.ts';
 import { pickRandomPagesForProduct, pickVariedStyles } from './server/pinStyles.ts';
+import { clampCustomImagePrompt } from './src/promptLimits.ts';
 import { formatReadableAiError } from './server/geminiRetry.ts';
 import { inspectPinImageQuality, readPinFileBuffer } from './server/pinQualityCheck.ts';
 import {
@@ -429,7 +430,7 @@ async function startServer() {
         referenceImageUrl: cleanReferenceUrl,
         cloudflareModel: typeof cloudflareModel === 'string' ? cloudflareModel.trim().slice(0, 120) : undefined,
         pollinationsModel: typeof pollinationsModel === 'string' ? pollinationsModel.trim().slice(0, 120) : undefined,
-        customImagePrompt: typeof customImagePrompt === 'string' ? customImagePrompt.trim().slice(0, 500) || null : null,
+        customImagePrompt: typeof customImagePrompt === 'string' ? clampCustomImagePrompt(customImagePrompt) || null : null,
         autoPublishIfEnabled: false,
         forceAutoPublish: autoPublish === true,
         triggerSource: 'manual',
@@ -572,7 +573,7 @@ async function startServer() {
         visualStyle: freshStyle,
         cloudflareModel: typeof cloudflareModel === 'string' ? cloudflareModel.trim().slice(0, 120) : settings.cloudflareModel,
         pollinationsModel: typeof pollinationsModel === 'string' ? pollinationsModel.trim().slice(0, 120) : settings.pollinationsModel,
-        customImagePrompt: typeof customImagePrompt === 'string' ? customImagePrompt.trim().slice(0, 500) || null : null,
+        customImagePrompt: typeof customImagePrompt === 'string' ? clampCustomImagePrompt(customImagePrompt) || null : null,
         skipQualityCheck: settings.autoQualityCheck === false,
       });
 
@@ -886,6 +887,7 @@ async function startServer() {
       cloudflareModel: string;
       pollinationsModel: string;
       customImagePrompt: string | null;
+      generatorCustomImagePrompt: string | null;
       scheduledProductId: number | null;
     }>;
 

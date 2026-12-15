@@ -16,6 +16,7 @@ import type {
   ScheduleDateMode,
   ScheduleTimingMode,
 } from '../src/types.ts';
+import { clampCustomImagePrompt } from '../src/promptLimits.ts';
 import { getEffectiveCronKey, signMediaUrl } from './auth.ts';
 import { computeNextCycleCandidates, getOrderedCycleQueue } from './pdfRotationGuard.ts';
 
@@ -269,6 +270,12 @@ try {
 
 try {
   db.exec(`ALTER TABLE automation_settings ADD COLUMN custom_image_prompt TEXT NOT NULL DEFAULT ''`);
+} catch {
+  // Column already exists
+}
+
+try {
+  db.exec(`ALTER TABLE automation_settings ADD COLUMN generator_custom_image_prompt TEXT NOT NULL DEFAULT ''`);
 } catch {
   // Column already exists
 }
@@ -829,6 +836,7 @@ export function getAutomationSettings(): AutomationSettings {
     cloudflareModel: row.cloudflare_model ? String(row.cloudflare_model) : '',
     pollinationsModel: row.pollinations_model ? String(row.pollinations_model) : '',
     customImagePrompt: row.custom_image_prompt ? String(row.custom_image_prompt) : '',
+    generatorCustomImagePrompt: row.generator_custom_image_prompt ? String(row.generator_custom_image_prompt) : '',
     scheduledProductId:
       row.scheduled_product_id !== null && row.scheduled_product_id !== undefined && Number(row.scheduled_product_id) > 0
         ? Number(row.scheduled_product_id)
@@ -916,6 +924,7 @@ export function updateAutomationSettings(patch: Partial<{
   cloudflareModel: string;
   pollinationsModel: string;
   customImagePrompt: string | null;
+  generatorCustomImagePrompt: string | null;
   scheduledProductId: number | null;
 }>): AutomationSettings {
   const current = getAutomationSettings();
@@ -984,8 +993,14 @@ export function updateAutomationSettings(patch: Partial<{
     patch.customImagePrompt === null
       ? ''
       : typeof patch.customImagePrompt === 'string'
-      ? patch.customImagePrompt.trim().slice(0, 500)
+      ? clampCustomImagePrompt(patch.customImagePrompt)
       : current.customImagePrompt ?? '';
+  const nextGeneratorCustomImagePrompt =
+    patch.generatorCustomImagePrompt === null
+      ? ''
+      : typeof patch.generatorCustomImagePrompt === 'string'
+      ? clampCustomImagePrompt(patch.generatorCustomImagePrompt)
+      : current.generatorCustomImagePrompt ?? '';
   const nextScheduledProductId =
     patch.scheduledProductId === null
       ? null
@@ -1075,6 +1090,7 @@ export function updateAutomationSettings(patch: Partial<{
          cloudflare_model = ?,
          pollinations_model = ?,
          custom_image_prompt = ?,
+         generator_custom_image_prompt = ?,
          scheduled_product_id = ?,
          next_scheduled_at = ?
      WHERE id = 1`
@@ -1097,6 +1113,7 @@ export function updateAutomationSettings(patch: Partial<{
     nextCloudflareModel,
     nextPollinationsModel,
     nextCustomImagePrompt,
+    nextGeneratorCustomImagePrompt,
     nextScheduledProductId,
     nextScheduledAt
   );
