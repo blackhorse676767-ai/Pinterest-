@@ -584,7 +584,7 @@ export default function App() {
               preferredPollinationsModel={automation?.pollinationsModel ?? ''}
               pinterestConnected={Boolean(pinterest?.connected)}
               defaultBoardName={pinterest?.selectedBoardName ?? null}
-              autoPublishDefault={Boolean(automation?.publishingMode === 'auto' && automation?.autoPublishConfirmed)}
+              autoPublishDefault={false}
               onClearPreselect={() => setPreselectedProductId(null)}
               onGenerated={() => refreshAll(false)}
               onOpenGallery={() => handleNavigate('gallery')}

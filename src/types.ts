@@ -1,3 +1,5 @@
+export type PdfPresentationFormat = 'auto' | 'hyperlinked_tablet' | 'printable_paper';
+
 export interface EtsyProduct {
   id: number;
   name: string;
@@ -6,6 +8,7 @@ export interface EtsyProduct {
   images: string[];
   pdfPages: string[];
   pdfFileName: string | null;
+  pdfFormat?: PdfPresentationFormat;
   targetAudience: string;
   keywords: string[];
   boardId: string | null;

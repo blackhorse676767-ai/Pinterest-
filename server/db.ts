@@ -10,6 +10,7 @@ import type {
   GeneratedPin,
   HistoryEntry,
   ImageSourceMode,
+  PdfPresentationFormat,
   PinStatus,
   PublishingMode,
   ScheduleDateMode,
@@ -260,6 +261,12 @@ try {
   // Column already exists
 }
 
+try {
+  db.exec(`ALTER TABLE products ADD COLUMN pdf_format TEXT NOT NULL DEFAULT 'auto'`);
+} catch {
+  // Column already exists
+}
+
 // Ensure singleton rows exist (default 19:00 PKT = 14:00 UTC)
 db.prepare(`
   INSERT OR IGNORE INTO automation_settings (id, enabled, pins_per_day, run_time_utc, timezone_label, publishing_mode, auto_publish_confirmed, preferred_image_mode)
@@ -302,6 +309,9 @@ export function normalizeContentHash(productId: number, title: string, conceptNa
 export function mapProductRow(row: Record<string, unknown>): EtsyProduct {
   const rawImages = safeJsonParse<string[]>(row.images_json as string, []);
   const rawPdfPages = safeJsonParse<string[]>(row.pdf_pages_json as string, []);
+  const rawFormat = String(row.pdf_format || 'auto');
+  const pdfFormat: PdfPresentationFormat =
+    rawFormat === 'hyperlinked_tablet' || rawFormat === 'printable_paper' ? rawFormat : 'auto';
   return {
     id: Number(row.id),
     name: String(row.name),
@@ -310,6 +320,7 @@ export function mapProductRow(row: Record<string, unknown>): EtsyProduct {
     images: rawImages.map((img) => (img.startsWith('/media/') ? signMediaUrl(img) : img)),
     pdfPages: rawPdfPages.map((img) => (img.startsWith('/media/') ? signMediaUrl(img) : img)),
     pdfFileName: row.pdf_file_name ? String(row.pdf_file_name) : null,
+    pdfFormat,
     targetAudience: String(row.target_audience),
     keywords: safeJsonParse<string[]>(row.keywords_json as string, []),
     boardId: row.board_id ? String(row.board_id) : null,

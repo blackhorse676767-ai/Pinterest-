@@ -53,7 +53,7 @@ import {
   verifyOwnerLogin,
   verifyOwnerSessionToken,
 } from './server/auth.ts';
-import type { BoardSelectionMode, ImageSourceMode, PinStatus, ScheduleDateMode, ScheduleTimingMode } from './src/types.ts';
+import type { BoardSelectionMode, ImageSourceMode, PdfPresentationFormat, PinStatus, ScheduleDateMode, ScheduleTimingMode } from './src/types.ts';
 
 function isValidHttpUrl(input: string): boolean {
   try {
@@ -186,7 +186,7 @@ async function startServer() {
   });
 
   app.post('/api/products', requireOwnerAuth, (req, res) => {
-    const { name, etsyUrl, description, images, pdfPages, pdfFileName, targetAudience, keywords, boardId, boardName, isActive } =
+    const { name, etsyUrl, description, images, pdfPages, pdfFileName, pdfFormat, targetAudience, keywords, boardId, boardName, isActive } =
       req.body as {
         name?: string;
         etsyUrl?: string;
@@ -194,6 +194,7 @@ async function startServer() {
         images?: string[];
         pdfPages?: string[];
         pdfFileName?: string | null;
+        pdfFormat?: PdfPresentationFormat;
         targetAudience?: string;
         keywords?: string[];
         boardId?: string | null;
@@ -224,6 +225,8 @@ async function startServer() {
           .slice(0, 60)
       : [];
     const cleanPdfFileName = typeof pdfFileName === 'string' && pdfFileName.trim() ? pdfFileName.trim().slice(0, 140) : null;
+    const cleanPdfFormat: PdfPresentationFormat =
+      pdfFormat === 'hyperlinked_tablet' || pdfFormat === 'printable_paper' ? pdfFormat : 'auto';
     const cleanKeywords = Array.isArray(keywords)
       ? keywords.map((k) => String(k).trim()).filter(Boolean).slice(0, 20)
       : [];
@@ -234,8 +237,8 @@ async function startServer() {
 
     const info = db
       .prepare(
-        `INSERT INTO products (name, etsy_url, description, images_json, pdf_pages_json, pdf_file_name, target_audience, keywords_json, board_id, board_name, is_active)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO products (name, etsy_url, description, images_json, pdf_pages_json, pdf_file_name, pdf_format, target_audience, keywords_json, board_id, board_name, is_active)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         name.trim(),
@@ -244,6 +247,7 @@ async function startServer() {
         JSON.stringify(cleanImages),
         JSON.stringify(cleanPdfPages),
         cleanPdfFileName,
+        cleanPdfFormat,
         (targetAudience || 'Digital planners & printable buyers').trim(),
         JSON.stringify(cleanKeywords),
         cleanBoardId,
@@ -263,7 +267,7 @@ async function startServer() {
       return;
     }
 
-    const { name, etsyUrl, description, images, pdfPages, pdfFileName, targetAudience, keywords, boardId, boardName, isActive } =
+    const { name, etsyUrl, description, images, pdfPages, pdfFileName, pdfFormat, targetAudience, keywords, boardId, boardName, isActive } =
       req.body as {
         name?: string;
         etsyUrl?: string;
@@ -271,6 +275,7 @@ async function startServer() {
         images?: string[];
         pdfPages?: string[];
         pdfFileName?: string | null;
+        pdfFormat?: PdfPresentationFormat;
         targetAudience?: string;
         keywords?: string[];
         boardId?: string | null;
@@ -304,6 +309,12 @@ async function startServer() {
           ? pdfFileName.trim().slice(0, 140)
           : null
         : existing.pdfFileName;
+    const cleanPdfFormat: PdfPresentationFormat =
+      pdfFormat !== undefined
+        ? pdfFormat === 'hyperlinked_tablet' || pdfFormat === 'printable_paper'
+          ? pdfFormat
+          : 'auto'
+        : existing.pdfFormat ?? 'auto';
     const cleanKeywords =
       keywords !== undefined ? keywords.map((k) => String(k).trim()).filter(Boolean).slice(0, 20) : existing.keywords;
     const cleanBoardId =
@@ -327,6 +338,7 @@ async function startServer() {
            images_json = ?,
            pdf_pages_json = ?,
            pdf_file_name = ?,
+           pdf_format = ?,
            target_audience = ?,
            keywords_json = ?,
            board_id = ?,
@@ -341,6 +353,7 @@ async function startServer() {
       JSON.stringify(cleanImages),
       JSON.stringify(cleanPdfPages),
       cleanPdfFileName,
+      cleanPdfFormat,
       (targetAudience ?? existing.targetAudience).trim(),
       JSON.stringify(cleanKeywords),
       cleanBoardId,
@@ -415,8 +428,8 @@ async function startServer() {
         referenceImageUrl: cleanReferenceUrl,
         cloudflareModel: typeof cloudflareModel === 'string' ? cloudflareModel.trim().slice(0, 120) : undefined,
         pollinationsModel: typeof pollinationsModel === 'string' ? pollinationsModel.trim().slice(0, 120) : undefined,
-        autoPublishIfEnabled: true,
-        forceAutoPublish: Boolean(autoPublish),
+        autoPublishIfEnabled: false,
+        forceAutoPublish: autoPublish === true,
         triggerSource: 'manual',
       });
 

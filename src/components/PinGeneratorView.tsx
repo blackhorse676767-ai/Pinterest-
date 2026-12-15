@@ -427,7 +427,7 @@ export function PinGeneratorView({
                     ))}
                   </select>
                   <p className="text-[11px] text-[#6B5860]">
-                    Free tier (10,000 Neurons/day): pick FLUX.1 Schnell, Leonardo Phoenix 1.0, or Lucid Origin. Workers Paid plan unlocks FLUX.2 native reference input.
+                    Free tier (10,000 Neurons/day): FLUX.2 Klein 4B (klein) supports native reference images (~162 Neurons/img, ~60 imgs/day), or use FLUX.1 Schnell, Leonardo Phoenix 1.0, or Lucid Origin.
                   </p>
                 </div>
               )}
@@ -538,11 +538,13 @@ export function PinGeneratorView({
                 <div>
                   <div className="text-xs font-semibold text-[#22181C]">Auto-Publish to Pinterest</div>
                   <p className="text-[11px] text-[#6B5860]">
-                    {pinterestConnected
+                    {!pinterestConnected
+                      ? 'Connect your Pinterest account first to enable automatic publishing.'
+                      : autoPublish
                       ? `Immediately publish generated pins to ${
                           activeProduct?.boardName || defaultBoardName || 'your selected board'
                         } without waiting for approval.`
-                      : 'Connect your Pinterest account first to enable automatic publishing.'}
+                      : 'Off by default — generated pins go to Awaiting Approval unless you turn this on.'}
                   </p>
                 </div>
                 <button

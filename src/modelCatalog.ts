@@ -8,9 +8,15 @@ export interface ImageModelOption {
 export const CLOUDFLARE_MODEL_OPTIONS: ImageModelOption[] = [
   {
     id: '',
-    label: 'Auto (Env var or FLUX.2 Klein → FLUX.1 Schnell fallback)',
-    supportsReferenceImage: false,
+    label: 'Auto (Env var or FLUX.2 Klein 4B → FLUX.1 Schnell fallback)',
+    supportsReferenceImage: true,
     tierNote: 'Auto',
+  },
+  {
+    id: '@cf/black-forest-labs/flux-2-klein-4b',
+    label: 'FLUX.2 Klein 4B (klein) — Free Tier + Reference Image (~162 Neurons/img)',
+    supportsReferenceImage: true,
+    tierNote: 'Free + Ref',
   },
   {
     id: '@cf/black-forest-labs/flux-1-schnell',
@@ -29,12 +35,6 @@ export const CLOUDFLARE_MODEL_OPTIONS: ImageModelOption[] = [
     label: 'Leonardo Lucid Origin — Free Tier (High Detail)',
     supportsReferenceImage: false,
     tierNote: 'Free Tier',
-  },
-  {
-    id: '@cf/black-forest-labs/flux-2-klein-4b',
-    label: 'FLUX.2 Klein 4B — Workers Paid Plan (Native Ref Image)',
-    supportsReferenceImage: true,
-    tierNote: 'Paid Plan',
   },
   {
     id: '@cf/black-forest-labs/flux-2-klein-9b',

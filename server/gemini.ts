@@ -8,7 +8,7 @@ import type { EtsyProduct, ImageSourceMode } from '../src/types.ts';
 import { PINS_DIR, UPLOADS_DIR } from './db.ts';
 import { extractSharpScreenContent, restoreSharpScreenOntoScene, type ExtractedScreen } from './screenRestore.ts';
 import { formatReadableAiError, generateGeminiWithFallback } from './geminiRetry.ts';
-import { CURATED_PIN_STYLES, getStyleByNameOrId, type PinVisualStyle } from './pinStyles.ts';
+import { CURATED_PIN_STYLES, getStyleByNameOrId, type PinPresentationMedium, type PinVisualStyle } from './pinStyles.ts';
 import { inspectPinImageQuality, type PinQualityReport } from './pinQualityCheck.ts';
 
 function getGeminiClient(): GoogleGenAI {
@@ -57,6 +57,68 @@ export interface ConceptGenerationPlan {
   pageLabel: string | null;
   sourceUrl: string | null;
   style: PinVisualStyle;
+  medium?: PinPresentationMedium;
+}
+
+export function resolvePresentationMedium(
+  product: Pick<EtsyProduct, 'pdfFormat' | 'name' | 'description' | 'targetAudience' | 'keywords' | 'pdfFileName'>,
+  extractedScreen?: Pick<ExtractedScreen, 'orientation' | 'aspectRatio' | 'isDeviceMockup'> | null,
+  conceptIndex = 1
+): PinPresentationMedium {
+  if (product.pdfFormat === 'hyperlinked_tablet') {
+    return 'tablet';
+  }
+  if (product.pdfFormat === 'printable_paper') {
+    return 'paper';
+  }
+
+  if (extractedScreen?.isDeviceMockup) {
+    return 'tablet';
+  }
+
+  const searchText = [
+    product.name,
+    product.description,
+    product.targetAudience,
+    product.pdfFileName,
+    ...(product.keywords || []),
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const hasHyperlinkedSignal =
+    /\b(hyperlinked|hyperlink|goodnotes|notability|noteshelf|xodo|ipad|digital\s*notebook|clickable\s*tabs)\b/i.test(
+      searchText
+    );
+  const hasPaperSignal =
+    /\b(a4|a5|us\s*letter|letter\s*size|8\.5\s*x\s*11|printable|print\s*at\s*home|worksheet|binder\s*insert|wall\s*art|checklist|coloring\s*page)\b/i.test(
+      searchText
+    );
+
+  if (hasHyperlinkedSignal && !hasPaperSignal) {
+    return 'tablet';
+  }
+  if (hasPaperSignal && !hasHyperlinkedSignal) {
+    return 'paper';
+  }
+  if (hasHyperlinkedSignal && hasPaperSignal) {
+    return conceptIndex % 2 === 1 ? 'tablet' : 'paper';
+  }
+
+  if (extractedScreen) {
+    if (extractedScreen.orientation === 'landscape') {
+      return 'tablet';
+    }
+    if (
+      extractedScreen.orientation === 'portrait' &&
+      extractedScreen.aspectRatio >= 0.65 &&
+      extractedScreen.aspectRatio <= 0.85
+    ) {
+      return 'paper';
+    }
+  }
+
+  return 'tablet';
 }
 
 export async function analyzeProductAndCreateConcepts(
@@ -80,7 +142,12 @@ export async function analyzeProductAndCreateConcepts(
       ? conceptPlans
           .map((plan, idx) => {
             const pageNote = plan.pageLabel ? `Selected Page: ${plan.pageLabel}` : 'Selected Page: Product overview';
-            return `- Concept ${idx + 1}: ${pageNote} | Visual Style: "${plan.style.name}" (${plan.style.paletteName}) | Palette hexes: accent ${plan.style.accentHex}, bgTint ${plan.style.bgTintHex} | Art direction: ${plan.style.geminiArtDirection}`;
+            const medium = plan.medium ?? resolvePresentationMedium(product, undefined, idx + 1);
+            const mediumNote =
+              medium === 'paper'
+                ? 'Presentation: Printed A4/US Letter Paper Sheet Flatlay (NO tablet/iPad)'
+                : 'Presentation: Hyperlinked Digital Tablet Mockup';
+            return `- Concept ${idx + 1}: ${pageNote} | ${mediumNote} | Visual Style: "${plan.style.name}" (${plan.style.paletteName}) | Palette hexes: accent ${plan.style.accentHex}, bgTint ${plan.style.bgTintHex} | Art direction: ${plan.style.getArtDirection(medium)}`;
           })
           .join('\n')
       : '';
@@ -107,7 +174,7 @@ Requirements:
 3. For each concept:
    - conceptName: Short 2-4 word internal name reflecting the specific page & style (e.g., "Sage Weekly Spread" or "Oak Cafe Habit Page").
    - conceptAngle: 1 sentence explaining the marketing angle and audience hook for this specific page.
-   - visualPrompt: Detailed prompt describing ONLY the physical desk/table surface, natural lighting, optional hands holding the outer edges (strictly no face), and fresh props matching the assigned style & color palette. Strictly NEVER mention typography, text overlays, headlines, banners, or graphic space.
+   - visualPrompt: Detailed prompt describing ONLY the physical desk/table surface, natural lighting, and fresh props matching the assigned style, presentation medium (printed paper flatlay vs digital tablet), and color palette. Strictly NEVER include human hands, faces, typography, text overlays, headlines, banners, or graphic space.
    - headlineOverlay: Punchy 4-8 word pin headline tailored to this specific page. Always non-empty. Strictly NEVER add "Pic 1", "Pic 2", "Photo 1", "Page 1", or "#1" numbering.
    - subheadlineOverlay: Clear, descriptive 10-18 word product description for the pin graphic explaining what is on this page and its benefit. No URLs, hashtags, or pic/page numbers.
    - seoTitle: REQUIRED non-empty high-converting Pinterest SEO title (35-90 characters, max 95 characters, natural English describing this specific printable page). Strictly NEVER include "Pic 1", "Pic 2", "Photo 1", "Image 2", "Page 1", "#1", or any index/numbering suffix.
@@ -596,6 +663,59 @@ async function compositeStudioTabletOntoBackdrop(
     .toBuffer();
 }
 
+export async function compositeStudioPaperSheetOntoBackdrop(
+  backdropBuf: Buffer,
+  extracted: ExtractedScreen
+): Promise<Buffer> {
+  const isLandscape = extracted.orientation === 'landscape';
+  const maxW = isLandscape ? 790 : 610;
+  const maxH = isLandscape ? 580 : 810;
+  const rawFitPage = await sharp(extracted.screenBuf)
+    .resize(maxW, maxH, { fit: 'inside', withoutEnlargement: false })
+    .sharpen({ sigma: 0.55 })
+    .png()
+    .toBuffer();
+  const pMeta = await sharp(rawFitPage).metadata();
+  const pw = pMeta.width || (isLandscape ? 760 : 590);
+  const ph = pMeta.height || (isLandscape ? 560 : 790);
+
+  const sheetLeft = Math.round((1000 - pw) / 2);
+  const sheetTop = isLandscape
+    ? Math.round(135 + (680 - ph) / 2)
+    : Math.max(82, Math.round(80 + (855 - ph) / 2));
+
+  const paperShadowSvg = `
+  <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <filter id="studioPaperShadow" x="-18%" y="-18%" width="140%" height="140%">
+        <feDropShadow dx="6" dy="18" stdDeviation="16" flood-color="#140D0A" flood-opacity="0.26" />
+        <feDropShadow dx="1" dy="5" stdDeviation="5" flood-color="#140D0A" flood-opacity="0.16" />
+      </filter>
+    </defs>
+    <rect x="${sheetLeft - 1}" y="${sheetTop - 1}" width="${pw + 2}" height="${ph + 2}" rx="2" fill="#FFFFFF" stroke="#DCD6CE" stroke-width="1" filter="url(#studioPaperShadow)" />
+  </svg>`;
+
+  const subtlePaperSheenSvg = `
+  <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <linearGradient id="paperSheen" x1="0" y1="0" x2="0.8" y2="0.9">
+        <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.03" />
+        <stop offset="100%" stop-color="#1A1410" stop-opacity="0.03" />
+      </linearGradient>
+    </defs>
+    <rect x="${sheetLeft}" y="${sheetTop}" width="${pw}" height="${ph}" rx="1.5" fill="url(#paperSheen)" />
+  </svg>`;
+
+  return sharp(backdropBuf)
+    .composite([
+      { input: Buffer.from(paperShadowSvg), top: 0, left: 0 },
+      { input: rawFitPage, top: sheetTop, left: sheetLeft },
+      { input: Buffer.from(subtlePaperSheenSvg), top: 0, left: 0 },
+    ])
+    .png()
+    .toBuffer();
+}
+
 export async function generatePinImageWithQuality(params: {
   product: EtsyProduct;
   concept: GeneratedPinConcept;
@@ -763,28 +883,50 @@ export async function generatePinImageWithQuality(params: {
       }
     }
 
-    const tabletOrientationHint =
-      extractedScreen?.orientation === 'landscape'
-        ? 'horizontal landscape-oriented sleek dark-bezel tablet'
-        : 'vertical portrait-oriented sleek dark-bezel tablet';
+    const presentationMedium = resolvePresentationMedium(product, extractedScreen, conceptIndex);
+    const isPaperMedium = presentationMedium === 'paper';
+
+    const subjectOrientationHint = isPaperMedium
+      ? extractedScreen?.orientation === 'landscape'
+        ? 'horizontal landscape printed A4/US Letter planner paper sheet'
+        : 'vertical portrait A4/US Letter printed planner paper sheet'
+      : extractedScreen?.orientation === 'landscape'
+      ? 'horizontal landscape-oriented sleek dark-bezel tablet'
+      : 'vertical portrait-oriented sleek dark-bezel tablet';
 
     const cleanSceneMood = (concept.visualPrompt || '')
       .replace(
         /\b(typography|text|copy|headline|subheadline|overlay|caption|banner|lettering|words|font|title|quote|watermark|watermarks|dark\s+box(?:es)?|graphic\s+space|space\s+for\s+\w+|hand|hands|finger|fingers|wrist|sleeve|face|faces|head)\b/gi,
         ''
       )
+      .replace(
+        isPaperMedium ? /\b(tablet|tablets|ipad|ipads|e-reader|ereader|stylus|apple\s*pencil|screen|bezel)\b/gi : /$^/g,
+        ''
+      )
       .replace(/\s{2,}/g, ' ')
       .trim();
 
     const buildScenePrompt = (targetStyle: PinVisualStyle, extraStrictFraming = false): string => {
-      const sceneVariation = targetStyle.buildSceneDescription(tabletOrientationHint);
-      const refScreenDesc = visionReferenceSummary
-        ? `displaying ${visionReferenceSummary}`
+      const sceneVariation = targetStyle.buildSceneDescription(subjectOrientationHint, presentationMedium);
+      const refContentDesc = visionReferenceSummary
+        ? isPaperMedium
+          ? `printed clearly on matte bright white A4/US Letter paper showing ${visionReferenceSummary}`
+          : `displaying ${visionReferenceSummary}`
+        : isPaperMedium
+        ? 'printed cleanly on bright white A4/US Letter planner paper'
         : 'displaying a clean minimalist bright cream digital planner layout';
-      const framingGuard = extraStrictFraming
+      const framingGuard = isPaperMedium
+        ? extraStrictFraming
+          ? 'CRITICAL FRAMING: Lay the single flat rectangular printed paper sheet cleanly inside the upper 65% of the frame with ~12% top and side margins, all 4 paper corners crisp and visible, ZERO tablets/screens, and ZERO props touching or overlapping the paper.'
+          : 'Keep the flat printed A4/US Letter paper sheet cleanly framed in the upper 65% of the frame with ~12% top and side margins and all 4 paper corners completely unobstructed so props never touch the sheet.'
+        : extraStrictFraming
         ? 'CRITICAL FRAMING: Keep the entire dark-bezel tablet completely unobstructed inside the upper 65% of the frame with ~12% top and side margins, all 4 screen corners cleanly visible, and ZERO props touching or overlapping the tablet.'
         : 'Keep the entire dark-bezel tablet cleanly framed in the upper 65% of the frame with ~12% top and side margins and all 4 screen corners completely unobstructed so props never touch the screen.';
-      return `Photorealistic 50mm f/1.8 DSLR vertical 2:3 overhead editorial studio photograph showcasing "${product.name}": ${sceneVariation} ${cleanSceneMood}. The ${tabletOrientationHint} is ${refScreenDesc}. Color palette: ${targetStyle.paletteName}. ${framingGuard} Extend one continuous uniform tabletop surface smoothly all the way to the bottom edge (strictly NO human hands, NO fingers, NO wrists, NO faces, NO second tablet, NO open notebooks with text, NO overlay typography, and NO watermarks). Full-bleed edge-to-edge photograph.`.slice(
+      const forbiddenList = isPaperMedium
+        ? 'strictly NO tablets, NO iPads, NO laptops, NO phones, NO stylus, NO binder clips covering the page, NO human hands, NO fingers, NO wrists, NO faces, NO second open notebook with text, NO overlay typography, and NO watermarks'
+        : 'strictly NO human hands, NO fingers, NO wrists, NO faces, NO second tablet, NO open notebooks with text, NO overlay typography, and NO watermarks';
+
+      return `Photorealistic 50mm f/1.8 DSLR vertical 2:3 overhead editorial studio photograph showcasing "${product.name}": ${sceneVariation} ${cleanSceneMood}. The ${subjectOrientationHint} is ${refContentDesc}. Color palette: ${targetStyle.paletteName}. ${framingGuard} Extend one continuous uniform tabletop surface smoothly all the way to the bottom edge (${forbiddenList}). Full-bleed edge-to-edge photograph.`.slice(
         0,
         1500
       );
@@ -1092,14 +1234,32 @@ export async function generatePinImageWithQuality(params: {
         return new Error(errMsg);
       };
 
-      const runFlux2Multipart = async (modelId: string, promptText: string): Promise<Buffer> => {
+      const runFlux2Multipart = async (
+        modelId: string,
+        promptText: string,
+        includeRefImage = true
+      ): Promise<Buffer> => {
         const isDev = modelId.includes('flux-2-dev');
+        const refSourceBuf = includeRefImage ? extractedScreen?.screenBuf ?? productImgBuf : null;
         const form = new FormData();
-        form.append('prompt', promptText);
+        const effectivePrompt = refSourceBuf
+          ? `Reference image 0 shows the exact product layout — faithfully place that exact page design in the scene. ${promptText}`.slice(
+              0,
+              1500
+            )
+          : promptText;
+        form.append('prompt', effectivePrompt);
         form.append('width', '1024');
         form.append('height', '1536');
         if (isDev) {
           form.append('steps', '25');
+        }
+        if (refSourceBuf) {
+          const refPng = await sharp(refSourceBuf)
+            .resize(512, 512, { fit: 'inside', withoutEnlargement: false })
+            .png()
+            .toBuffer();
+          form.append('input_image_0', new Blob([new Uint8Array(refPng)], { type: 'image/png' }), 'reference.png');
         }
 
         const res = await fetch(
@@ -1113,6 +1273,9 @@ export async function generatePinImageWithQuality(params: {
             signal: AbortSignal.timeout(70000),
           }
         );
+        if (!res.ok && res.status === 400 && refSourceBuf) {
+          return runFlux2Multipart(modelId, promptText, false);
+        }
         return parseCloudflareResponse(res);
       };
 
@@ -1253,29 +1416,42 @@ export async function generatePinImageWithQuality(params: {
 
       let screenRestoredOk = !extractedScreen;
       if (geminiAi && extractedScreen) {
-        const restoreResult = await restoreSharpScreenOntoScene(geminiAi, fullBleedBg, extractedScreen);
+        const restoreResult = await restoreSharpScreenOntoScene(
+          geminiAi,
+          fullBleedBg,
+          extractedScreen,
+          presentationMedium
+        );
         if (restoreResult.restored) {
           fullBleedBg = restoreResult.buf;
           screenRestoredOk = true;
         } else {
           console.warn(
-            `[screenRestore] ${mode} attempt ${attempt + 1}/${maxQaAttempts} could not project clean screen (${restoreResult.reason ?? 'unknown'}); retrying.`
+            `[screenRestore] ${mode} attempt ${attempt + 1}/${maxQaAttempts} could not project clean ${presentationMedium} (${restoreResult.reason ?? 'unknown'}); retrying.`
           );
           if (attempt < maxQaAttempts - 1) {
             continue;
           }
-          // Last resort if all AI tablet frames were occluded/clipped: composite crisp studio tablet over softly blurred scene
-          fullBleedBg = await compositeStudioTabletOntoBackdrop(
-            await sharp(fullBleedBg).blur(14).modulate({ brightness: 0.78, saturation: 0.92 }).png().toBuffer(),
-            extractedScreen
-          );
+          // Last resort if all AI frames were occluded/clipped: composite crisp studio paper or tablet over softly blurred scene
+          const blurredBg = await sharp(fullBleedBg)
+            .blur(14)
+            .modulate({ brightness: 0.78, saturation: 0.92 })
+            .png()
+            .toBuffer();
+          fullBleedBg = isPaperMedium
+            ? await compositeStudioPaperSheetOntoBackdrop(blurredBg, extractedScreen)
+            : await compositeStudioTabletOntoBackdrop(blurredBg, extractedScreen);
           screenRestoredOk = true;
         }
       } else if (extractedScreen && !geminiAi) {
-        fullBleedBg = await compositeStudioTabletOntoBackdrop(
-          await sharp(fullBleedBg).blur(12).modulate({ brightness: 0.82, saturation: 0.94 }).png().toBuffer(),
-          extractedScreen
-        );
+        const blurredBg = await sharp(fullBleedBg)
+          .blur(12)
+          .modulate({ brightness: 0.82, saturation: 0.94 })
+          .png()
+          .toBuffer();
+        fullBleedBg = isPaperMedium
+          ? await compositeStudioPaperSheetOntoBackdrop(blurredBg, extractedScreen)
+          : await compositeStudioTabletOntoBackdrop(blurredBg, extractedScreen);
         screenRestoredOk = true;
       }
 
@@ -1298,7 +1474,13 @@ export async function generatePinImageWithQuality(params: {
         };
       }
 
-      const qa = await inspectPinImageQuality(geminiAi, candidatePinBuf, product.name, effectiveHeadline);
+      const qa = await inspectPinImageQuality(
+        geminiAi,
+        candidatePinBuf,
+        product.name,
+        effectiveHeadline,
+        presentationMedium
+      );
       if (qa.score > bestScore) {
         bestScore = qa.score;
         bestPinBuf = candidatePinBuf;

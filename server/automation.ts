@@ -26,6 +26,7 @@ import {
 import {
   analyzeProductAndCreateConcepts,
   generatePinImageWithQuality,
+  resolvePresentationMedium,
   stripPinNumberingSuffix,
   tryGetGeminiClient,
   type ConceptGenerationPlan,
@@ -41,10 +42,12 @@ export async function ensurePinPassesQualityCheck(pin: GeneratedPin): Promise<{
   regenerated: boolean;
 }> {
   const ai = tryGetGeminiClient();
+  const product = getProductById(pin.productId);
+  const medium = product ? resolvePresentationMedium(product, undefined, pin.conceptIndex) : 'tablet';
   const pinBuf = readPinFileBuffer(pin.imagePath);
 
   const report: PinQualityReport = pinBuf
-    ? await inspectPinImageQuality(ai, pinBuf, pin.productName, pin.headlineOverlay)
+    ? await inspectPinImageQuality(ai, pinBuf, pin.productName, pin.headlineOverlay, medium)
     : {
         approved: false,
         score: 1,
@@ -57,7 +60,6 @@ export async function ensurePinPassesQualityCheck(pin: GeneratedPin): Promise<{
     return { pin, report, regenerated: false };
   }
 
-  const product = getProductById(pin.productId);
   if (!product) {
     return { pin, report, regenerated: false };
   }
@@ -119,7 +121,7 @@ export async function ensurePinPassesQualityCheck(pin: GeneratedPin): Promise<{
   if (!finalReport) {
     const updatedBuf = readPinFileBuffer(updatedPin.imagePath);
     finalReport = updatedBuf
-      ? await inspectPinImageQuality(ai, updatedBuf, updatedPin.productName, updatedPin.headlineOverlay)
+      ? await inspectPinImageQuality(ai, updatedBuf, updatedPin.productName, updatedPin.headlineOverlay, medium)
       : {
           approved: true,
           score: 8,
@@ -210,6 +212,7 @@ export async function runPinGenerationForProduct(options: {
     pageLabel: customRefUrl ? 'Custom Reference Image' : pickedPages[idx]?.pageLabel ?? null,
     sourceUrl: customRefUrl || (pickedPages[idx]?.sourceUrl ?? null),
     style: pickedStyles[idx % pickedStyles.length],
+    medium: resolvePresentationMedium(product, undefined, idx + 1),
   }));
 
   const analysis = await analyzeProductAndCreateConcepts(product, count, existingSignatures, conceptPlans);
@@ -361,8 +364,10 @@ export async function runPinGenerationForProduct(options: {
       const qaNote = imageOutcome.qualityReport
         ? `QA ${imageOutcome.qualityReport.score}/10`
         : null;
+      const mediumLabel = plan?.medium === 'paper' ? 'Printed Paper' : 'Tablet Mockup';
       const metaParts = [
         modeLabel,
+        mediumLabel,
         plan?.pageLabel,
         resolvedStyleLabel,
         qaNote,

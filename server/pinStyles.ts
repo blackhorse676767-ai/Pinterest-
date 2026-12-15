@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import type { EtsyProduct } from '../src/types.ts';
 
+export type PinPresentationMedium = 'tablet' | 'paper';
+
 export interface PinVisualStyle {
   id: string;
   name: string;
@@ -14,12 +16,32 @@ export interface PinVisualStyle {
   textHex: string;
   mutedTextHex: string;
   geminiArtDirection: string;
-  buildSceneDescription: (tabletOrientationHint: string) => string;
+  getArtDirection: (medium?: PinPresentationMedium) => string;
+  buildSceneDescription: (subjectHint: string, medium?: PinPresentationMedium) => string;
 }
 
 export interface PickedProductPage {
   sourceUrl: string | null;
   pageLabel: string | null;
+}
+
+function buildMediumScene(
+  surfaceDesc: string,
+  lightingDesc: string,
+  propsDesc: string,
+  lowerQuarterDesc: string,
+  subjectHint: string,
+  medium: PinPresentationMedium = 'tablet',
+  extraForbidden = ''
+): string {
+  const isPaper = medium === 'paper';
+  const placement = isPaper
+    ? `Center a single crisp flat matte white ${subjectHint} resting cleanly on the surface in the upper 65% of the frame with ~12% margin from the top and side edges and all four paper corners completely flat, sharp, and unobstructed`
+    : `Center a ${subjectHint} cleanly in the upper 65% of the frame with ~12% margin from the top and side edges and all four screen corners completely unobstructed`;
+  const noDeviceClutter = isPaper
+    ? 'Strictly NO tablets, NO iPads, NO laptops, NO phones, NO stylus, NO binder clips covering text, NO human hands, NO fingers, NO faces, and NO clutter touching the paper sheet.'
+    : 'Strictly NO human hands, NO fingers, NO faces, and NO clutter touching the tablet.';
+  return `Overhead 2:3 editorial studio photograph on ${surfaceDesc} ${lightingDesc}. ${placement}, styled delicately in the upper outer margin beside ${propsDesc}. Keep the lower quarter ${lowerQuarterDesc}. ${noDeviceClutter}${extraForbidden ? ` ${extraForbidden}` : ''}`;
 }
 
 export const CURATED_PIN_STYLES: PinVisualStyle[] = [
@@ -36,9 +58,20 @@ export const CURATED_PIN_STYLES: PinVisualStyle[] = [
     textHex: '#251A16',
     mutedTextHex: '#634D44',
     geminiArtDirection:
-      'Sunlit warm honey-oak desk flatlay with soft diagonal morning window shadows, sleek tablet centered in upper frame beside a solid matte cream ceramic latte cup and slim brass pen (no hands, no faces).',
-    buildSceneDescription: (tabletHint) =>
-      `Overhead 2:3 editorial studio photograph on continuous warm sunlit honey-oak wood bathed in soft diagonal morning window light. Center a ${tabletHint} cleanly in the upper 65% of the frame with ~12% margin from the top and side edges and all four screen corners completely unobstructed, styled delicately in the upper-right margin beside a solid matte cream ceramic espresso cup and slim brass pen. Keep the lower quarter continuous uncluttered honey-oak wood grain. Strictly NO human hands, NO fingers, NO faces, and NO clutter touching the tablet.`,
+      'Sunlit warm honey-oak desk flatlay with soft diagonal morning window shadows, centered hero product in upper frame beside a solid matte cream ceramic latte cup and slim brass pen (no hands, no faces).',
+    getArtDirection: (medium = 'tablet') =>
+      medium === 'paper'
+        ? 'Sunlit warm honey-oak desk flatlay with soft diagonal morning window shadows, crisp printed A4/US Letter sheet resting flat in upper frame beside a solid matte cream ceramic latte cup and slim brass ballpoint pen (no tablet, no hands, no faces).'
+        : 'Sunlit warm honey-oak desk flatlay with soft diagonal morning window shadows, sleek tablet centered in upper frame beside a solid matte cream ceramic latte cup and slim brass pen (no hands, no faces).',
+    buildSceneDescription: (hint, medium = 'tablet') =>
+      buildMediumScene(
+        'continuous warm sunlit honey-oak wood',
+        'bathed in soft diagonal morning window light',
+        'a solid matte cream ceramic espresso cup and slim brass pen',
+        'continuous uncluttered honey-oak wood grain',
+        hint,
+        medium
+      ),
   },
   {
     id: 'sage_botanical_desk',
@@ -53,9 +86,21 @@ export const CURATED_PIN_STYLES: PinVisualStyle[] = [
     textHex: '#15251E',
     mutedTextHex: '#4B6357',
     geminiArtDirection:
-      'Serene natural morning daylight flatlay on soft sage-green washed linen over pale travertine stone, sleek tablet beside a matte olive ceramic matcha mug and fresh eucalyptus sprigs (no hands, no faces).',
-    buildSceneDescription: (tabletHint) =>
-      `Overhead 2:3 editorial studio photograph on soft muted sage-green washed linen draped smoothly over pale travertine marble in crisp morning daylight. Center a ${tabletHint} cleanly in the upper 65% of the frame with ~12% margin from the top and side edges and all four screen corners completely visible, styled in the upper corner beside a solid matte olive ceramic mug and fresh eucalyptus sprigs. Keep the lower quarter continuous uncluttered sage linen and stone. Strictly NO human hands, NO fingers, NO faces, and NO leaves overlapping the screen.`,
+      'Serene natural morning daylight flatlay on soft sage-green washed linen over pale travertine stone beside a matte olive ceramic matcha mug and fresh eucalyptus sprigs (no hands, no faces).',
+    getArtDirection: (medium = 'tablet') =>
+      medium === 'paper'
+        ? 'Serene natural morning daylight flatlay on soft sage-green washed linen over pale travertine stone, crisp printed paper page resting flat beside a matte olive ceramic matcha mug and fresh eucalyptus sprigs in the upper corner (no tablet, no hands, no faces).'
+        : 'Serene natural morning daylight flatlay on soft sage-green washed linen over pale travertine stone, sleek tablet beside a matte olive ceramic matcha mug and fresh eucalyptus sprigs (no hands, no faces).',
+    buildSceneDescription: (hint, medium = 'tablet') =>
+      buildMediumScene(
+        'soft muted sage-green washed linen draped smoothly over pale travertine marble',
+        'in crisp morning daylight',
+        'a solid matte olive ceramic mug and fresh eucalyptus sprigs in the upper outer corner',
+        'continuous uncluttered sage linen and stone',
+        hint,
+        medium,
+        'Keep leaves completely away from the hero edges.'
+      ),
   },
   {
     id: 'dusty_rose_champagne',
@@ -70,9 +115,20 @@ export const CURATED_PIN_STYLES: PinVisualStyle[] = [
     textHex: '#26141C',
     mutedTextHex: '#6C4F5B',
     geminiArtDirection:
-      'Minimalist blush champagne travertine flatlay in soft golden morning window light, sleek tablet flanked by a rose-gold pen, matte blush ceramic teacup, and delicate peony stem (no hands, no faces).',
-    buildSceneDescription: (tabletHint) =>
-      `Overhead 2:3 luxury lifestyle photograph on smooth blush-toned champagne travertine stone bathed in soft morning window light. Center a ${tabletHint} cleanly in the upper 65% of the frame with ~12% top and side margins and all four screen corners completely unobstructed, styled minimally in the upper margin with a sleek rose-gold pen, solid matte blush ceramic teacup, and soft peony stem. Keep the lower quarter continuous uncluttered warm stone. Strictly NO human hands, NO fingers, and NO faces.`,
+      'Minimalist blush champagne travertine flatlay in soft golden morning window light flanked by a rose-gold pen, matte blush ceramic teacup, and delicate peony stem (no hands, no faces).',
+    getArtDirection: (medium = 'tablet') =>
+      medium === 'paper'
+        ? 'Minimalist blush champagne travertine flatlay in soft golden morning window light, crisp printed A4/Letter sheet flanked in the outer margin by a rose-gold pen, matte blush ceramic teacup, and delicate peony stem (no tablet, no hands, no faces).'
+        : 'Minimalist blush champagne travertine flatlay in soft golden morning window light, sleek tablet flanked by a rose-gold pen, matte blush ceramic teacup, and delicate peony stem (no hands, no faces).',
+    buildSceneDescription: (hint, medium = 'tablet') =>
+      buildMediumScene(
+        'smooth blush-toned champagne travertine stone',
+        'bathed in soft morning window light',
+        'a sleek rose-gold pen, solid matte blush ceramic teacup, and soft peony stem in the upper outer margin',
+        'continuous uncluttered warm stone',
+        hint,
+        medium
+      ),
   },
   {
     id: 'oatmeal_linen_clay',
@@ -87,9 +143,22 @@ export const CURATED_PIN_STYLES: PinVisualStyle[] = [
     textHex: '#261813',
     mutedTextHex: '#6A5147',
     geminiArtDirection:
-      'Warm sunlit oatmeal woven linen flatlay with a sleek tablet beside a speckled terracotta mug, sleek white digital stylus resting cleanly beside the bezel, and soft window shadows (no hands, no faces).',
-    buildSceneDescription: (tabletHint) =>
-      `Realistic overhead 2:3 editorial photograph on sunlit warm oatmeal woven natural linen. Center a ${tabletHint} cleanly in the upper 65% of the frame with ~12% top and side margins and all four screen corners completely unobstructed. Rest a sleek white digital stylus neatly on the linen beside the tablet bezel and place a solid speckled terracotta ceramic mug in the upper-left corner. Keep the lower quarter continuous uncluttered linen. Strictly NO human hands, NO fingers, and NO faces.`,
+      'Warm sunlit oatmeal woven linen flatlay beside a speckled terracotta ceramic mug and writing pen in soft window shadows (no hands, no faces).',
+    getArtDirection: (medium = 'tablet') =>
+      medium === 'paper'
+        ? 'Warm sunlit oatmeal woven linen flatlay with a crisp printed A4/Letter paper sheet beside a speckled terracotta ceramic mug, fine-liner ink pen, and soft window shadows (no tablet, no hands, no faces).'
+        : 'Warm sunlit oatmeal woven linen flatlay with a sleek tablet beside a speckled terracotta mug, sleek white digital stylus resting cleanly beside the bezel, and soft window shadows (no hands, no faces).',
+    buildSceneDescription: (hint, medium = 'tablet') =>
+      buildMediumScene(
+        'sunlit warm oatmeal woven natural linen',
+        'with gentle diagonal morning window light',
+        medium === 'paper'
+          ? 'a solid speckled terracotta ceramic mug in the upper-left corner and a slim terracotta-toned fine-liner pen resting neatly beside the paper'
+          : 'a solid speckled terracotta ceramic mug in the upper-left corner and a sleek white digital stylus resting neatly beside the bezel',
+        'continuous uncluttered linen',
+        hint,
+        medium
+      ),
   },
   {
     id: 'coastal_sky_rattan',
@@ -104,9 +173,20 @@ export const CURATED_PIN_STYLES: PinVisualStyle[] = [
     textHex: '#14202B',
     mutedTextHex: '#4B5F70',
     geminiArtDirection:
-      'Breezy sunlit coastal flatlay on pale sand limestone and woven natural rattan coaster, sleek tablet beside a misty sky-blue stoneware mug and slim silver pen (no hands, no faces).',
-    buildSceneDescription: (tabletHint) =>
-      `Crisp overhead 2:3 coastal lifestyle photograph on sun-washed warm sand limestone beside a woven natural rattan coaster in bright airy morning daylight. Center a ${tabletHint} cleanly in the upper 65% of the frame with ~12% top and side margins and all four screen corners completely visible, styled lightly in the upper margin with a solid misty sky-blue glazed ceramic mug and slim silver pen. Keep the lower quarter continuous uncluttered pale sand stone. Strictly NO human hands, NO fingers, and NO faces.`,
+      'Breezy sunlit coastal flatlay on pale sand limestone and woven natural rattan coaster beside a misty sky-blue stoneware mug and slim silver pen (no hands, no faces).',
+    getArtDirection: (medium = 'tablet') =>
+      medium === 'paper'
+        ? 'Breezy sunlit coastal flatlay on pale sand limestone and woven natural rattan coaster, crisp printed sheet resting flat beside a misty sky-blue stoneware mug and slim silver fountain pen (no tablet, no hands, no faces).'
+        : 'Breezy sunlit coastal flatlay on pale sand limestone and woven natural rattan coaster, sleek tablet beside a misty sky-blue stoneware mug and slim silver pen (no hands, no faces).',
+    buildSceneDescription: (hint, medium = 'tablet') =>
+      buildMediumScene(
+        'sun-washed warm sand limestone beside a woven natural rattan coaster',
+        'in bright airy morning daylight',
+        'a solid misty sky-blue glazed ceramic mug and slim silver pen in the upper outer margin',
+        'continuous uncluttered pale sand stone',
+        hint,
+        medium
+      ),
   },
   {
     id: 'nordic_birch_minimal',
@@ -121,9 +201,22 @@ export const CURATED_PIN_STYLES: PinVisualStyle[] = [
     textHex: '#181E27',
     mutedTextHex: '#556070',
     geminiArtDirection:
-      'Scandinavian minimalist pale birch wood desk with soft northern window shadows, sleek tablet beside a matte white ceramic tumbler and closed slate-grey linen notebook (no hands, no faces).',
-    buildSceneDescription: (tabletHint) =>
-      `Minimalist Scandinavian overhead 2:3 editorial photograph on pale birch wood in crisp northern window light with soft dappled architectural shadows. Center a ${tabletHint} cleanly in the upper 65% of the frame with ~12% top and side margins and all four screen corners unobstructed, styled minimally in the upper margin beside a matte white ceramic tumbler and slim charcoal stylus. Keep the lower quarter continuous uncluttered birch wood. Strictly NO human hands, NO fingers, and NO faces.`,
+      'Scandinavian minimalist pale birch wood desk with soft northern window shadows beside a matte white ceramic tumbler and slim charcoal pen (no hands, no faces).',
+    getArtDirection: (medium = 'tablet') =>
+      medium === 'paper'
+        ? 'Scandinavian minimalist pale birch wood desk with soft northern window shadows, crisp printed paper planner page resting cleanly beside a matte slate tumbler, brass paperclip, and slim charcoal gel pen (no tablet, no hands, no faces).'
+        : 'Scandinavian minimalist pale birch wood desk with soft northern window shadows, sleek tablet beside a matte white ceramic tumbler and slim charcoal stylus (no hands, no faces).',
+    buildSceneDescription: (hint, medium = 'tablet') =>
+      buildMediumScene(
+        'pale birch wood',
+        'in crisp northern window light with soft dappled architectural shadows',
+        medium === 'paper'
+          ? 'a matte charcoal ceramic tumbler, small brass paperclip, and slim gel pen in the upper outer margin'
+          : 'a matte white ceramic tumbler and slim charcoal stylus in the upper outer margin',
+        'continuous uncluttered birch wood',
+        hint,
+        medium
+      ),
   },
   {
     id: 'terracotta_golden_hour',
@@ -138,9 +231,20 @@ export const CURATED_PIN_STYLES: PinVisualStyle[] = [
     textHex: '#2B170F',
     mutedTextHex: '#6F4E3F',
     geminiArtDirection:
-      'Warm golden-hour walnut wood desk bathed in diagonal amber sunlight and soft window blind shadows, sleek tablet with a slim brass pen and warm terracotta dish (no hands, no faces).',
-    buildSceneDescription: (tabletHint) =>
-      `Clean overhead 2:3 editorial photograph bathed in warm golden-hour sunlight casting soft diagonal window-blind shadows across rich natural walnut wood. Center a ${tabletHint} cleanly in the upper 65% of the frame with ~12% top and side margins and all four screen corners completely visible, styled minimally with a slim brass pen resting beside it. Keep the lower quarter continuous sunlit walnut tabletop. Strictly NO human hands, NO fingers, and NO faces.`,
+      'Warm golden-hour walnut wood desk bathed in diagonal amber sunlight and soft window blind shadows with a slim brass pen and warm terracotta dish (no hands, no faces).',
+    getArtDirection: (medium = 'tablet') =>
+      medium === 'paper'
+        ? 'Warm golden-hour walnut wood desk bathed in diagonal amber sunlight and soft window blind shadows, crisp printed A4/Letter sheet resting cleanly beside a slim brass pen and warm terracotta dish (no tablet, no hands, no faces).'
+        : 'Warm golden-hour walnut wood desk bathed in diagonal amber sunlight and soft window blind shadows, sleek tablet with a slim brass pen and warm terracotta dish (no hands, no faces).',
+    buildSceneDescription: (hint, medium = 'tablet') =>
+      buildMediumScene(
+        'rich natural walnut wood',
+        'bathed in warm golden-hour sunlight casting soft diagonal window-blind shadows',
+        'a slim brass pen and small matte terracotta tray resting neatly in the upper outer margin',
+        'continuous sunlit walnut tabletop',
+        hint,
+        medium
+      ),
   },
   {
     id: 'lavender_dusk_studio',
@@ -155,9 +259,22 @@ export const CURATED_PIN_STYLES: PinVisualStyle[] = [
     textHex: '#1F172E',
     mutedTextHex: '#5E5078',
     geminiArtDirection:
-      'Dreamy pale dusty-lavender linen and smooth cream marble flatlay in soft studio light, sleek tablet beside a pearl ceramic teacup and silver stylus (no hands, no faces).',
-    buildSceneDescription: (tabletHint) =>
-      `Overhead 2:3 editorial flatlay on pale dusty-lavender woven linen beside smooth cream marble in soft diffused morning studio light. Center a ${tabletHint} cleanly in the upper 65% of the frame with ~12% top and side margins and all four screen corners completely unobstructed, styled lightly with a pearl-white ceramic teacup and sleek silver stylus in the upper margin. Keep the lower quarter continuous uncluttered lavender linen. Strictly NO human hands, NO fingers, and NO faces.`,
+      'Dreamy pale dusty-lavender linen and smooth cream marble flatlay in soft studio light beside a pearl ceramic teacup and silver pen (no hands, no faces).',
+    getArtDirection: (medium = 'tablet') =>
+      medium === 'paper'
+        ? 'Dreamy pale dusty-lavender linen and smooth cream marble flatlay in soft studio light, crisp printed planner sheet resting flat beside a pearl ceramic teacup and silver rollerball pen (no tablet, no hands, no faces).'
+        : 'Dreamy pale dusty-lavender linen and smooth cream marble flatlay in soft studio light, sleek tablet beside a pearl ceramic teacup and silver stylus (no hands, no faces).',
+    buildSceneDescription: (hint, medium = 'tablet') =>
+      buildMediumScene(
+        'pale dusty-lavender woven linen beside smooth cream marble',
+        'in soft diffused morning studio light',
+        medium === 'paper'
+          ? 'a pearl-white ceramic teacup and sleek silver rollerball pen in the upper outer margin'
+          : 'a pearl-white ceramic teacup and sleek silver stylus in the upper outer margin',
+        'continuous uncluttered lavender linen',
+        hint,
+        medium
+      ),
   },
   {
     id: 'moody_walnut_amber',
@@ -172,9 +289,20 @@ export const CURATED_PIN_STYLES: PinVisualStyle[] = [
     textHex: '#201812',
     mutedTextHex: '#645242',
     geminiArtDirection:
-      'Rich moody dark walnut study desk in warm golden afternoon light, sleek tablet with a dark stoneware espresso cup and warm amber glass candle in the upper corner (no hands, no faces).',
-    buildSceneDescription: (tabletHint) =>
-      `Clean overhead 2:3 editorial photograph on continuous rich dark walnut wood in warm golden afternoon window light. Center a ${tabletHint} cleanly in the upper 65% of the frame with ~12% top and side margins and all four screen corners visible, lightly styled in the upper outer corner with a solid dark stoneware espresso cup and warm amber glass candle. Keep the lower quarter continuous natural walnut wood. Strictly NO human hands, NO fingers, and NO faces.`,
+      'Rich moody dark walnut study desk in warm golden afternoon light with a dark stoneware espresso cup and warm amber glass candle in the upper corner (no hands, no faces).',
+    getArtDirection: (medium = 'tablet') =>
+      medium === 'paper'
+        ? 'Rich moody dark walnut study desk in warm golden afternoon light, crisp white printed paper sheet resting flat with a dark stoneware espresso cup, brass pen, and warm amber glass candle in the upper outer corner (no tablet, no hands, no faces).'
+        : 'Rich moody dark walnut study desk in warm golden afternoon light, sleek tablet with a dark stoneware espresso cup and warm amber glass candle in the upper corner (no hands, no faces).',
+    buildSceneDescription: (hint, medium = 'tablet') =>
+      buildMediumScene(
+        'continuous rich dark walnut wood',
+        'in warm golden afternoon window light',
+        'a solid dark stoneware espresso cup and warm amber glass candle in the upper outer corner',
+        'continuous natural walnut wood',
+        hint,
+        medium
+      ),
   },
   {
     id: 'greenhouse_sunroom',
@@ -189,9 +317,21 @@ export const CURATED_PIN_STYLES: PinVisualStyle[] = [
     textHex: '#16241B',
     mutedTextHex: '#4B6353',
     geminiArtDirection:
-      'Sun-drenched natural cedar table in an airy botanical sunroom with soft leaf shadows, sleek tablet beside a solid ceramic mug and green pothos leaves at the top corner (no hands, no faces).',
-    buildSceneDescription: (tabletHint) =>
-      `Crisp overhead 2:3 lifestyle photograph on a sun-drenched natural cedar table inside an airy botanical sunroom with soft dappled leaf shadows. Center a ${tabletHint} cleanly in the upper 65% of the frame with ~12% top and side margins and all four screen corners completely visible, accented lightly in the upper-left corner with green pothos leaves and a solid ceramic mug. Keep the lower quarter continuous sunlit cedar tabletop. Strictly NO human hands, NO fingers, and NO leaves touching the tablet.`,
+      'Sun-drenched natural cedar table in an airy botanical sunroom with soft leaf shadows beside a solid ceramic mug and green pothos leaves at the top corner (no hands, no faces).',
+    getArtDirection: (medium = 'tablet') =>
+      medium === 'paper'
+        ? 'Sun-drenched natural cedar table in an airy botanical sunroom with soft leaf shadows, crisp printed paper page resting flat beside a solid ceramic mug, fountain pen, and green pothos leaves at the top corner (no tablet, no hands, no faces).'
+        : 'Sun-drenched natural cedar table in an airy botanical sunroom with soft leaf shadows, sleek tablet beside a solid ceramic mug and green pothos leaves at the top corner (no hands, no faces).',
+    buildSceneDescription: (hint, medium = 'tablet') =>
+      buildMediumScene(
+        'a sun-drenched natural cedar table inside an airy botanical sunroom',
+        'with soft dappled leaf shadows',
+        'green pothos leaves and a solid ceramic mug in the upper-left corner',
+        'continuous sunlit cedar tabletop',
+        hint,
+        medium,
+        'Keep leaves completely away from the hero edges.'
+      ),
   },
 ];
 

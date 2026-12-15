@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PINS_DIR } from './db.ts';
 import { generateGeminiWithFallback } from './geminiRetry.ts';
+import type { PinPresentationMedium } from './pinStyles.ts';
 
 export interface PinQualityReport {
   approved: boolean;
@@ -50,7 +51,8 @@ export async function inspectPinImageQuality(
   ai: GoogleGenAI | null,
   pinBuffer: Buffer,
   productName: string,
-  expectedHeadline?: string
+  expectedHeadline?: string,
+  medium: PinPresentationMedium = 'tablet'
 ): Promise<PinQualityReport> {
   const integrity = await checkBasicImageIntegrity(pinBuffer);
   if (!integrity.ok) {
@@ -73,6 +75,13 @@ export async function inspectPinImageQuality(
     };
   }
 
+  const isPaper = medium === 'paper';
+  const defectRules = isPaper
+    ? `2. EXTRA TABLETS, EXTRA PAGES, OR BIZARRE PROPS: ANY tablet, iPad, phone, laptop, or stylus visible in the scene (this is a PRINTED PAPER printable pin, NOT a tablet mockup!), a second open notebook/paper with AI gibberish text, strange hallucinated food/lumps in a cup, broken/warped pens, awkward wall/counter seams, or props overlapping the main printed sheet.
+3. CLIPPED PAPER CONTENT OR CORRUPTED PRINT: Duplicated or garbled words inside the printed page (e.g. "Daily Daily"), page headings/margins cut off at the paper edge, stretched aspect ratio, messy creases/tears, or the printed sheet colliding with the bottom headline text.`
+    : `2. EXTRA TABLETS, PRINTED PAGES, OR BIZARRE PROPS: A second tablet/phone/screen visible behind the main tablet, an open notebook or paper sheet with AI gibberish text, strange hallucinated food/lumps in a cup, broken/warped pens, awkward wall/counter seams, or props overlapping the main tablet.
+3. CLIPPED TABLET SCREEN CONTENT OR BROKEN DEVICE: Duplicated or garbled words inside the screen (e.g. "Daily Daily"), planner headings/tabs cut off at the bezel edge, stretched aspect ratio, or the tablet colliding with the bottom headline text.`;
+
   try {
     const thumb = await sharp(pinBuffer).resize(840, 1260, { fit: 'inside' }).png().toBuffer();
     const res = await generateGeminiWithFallback(ai, {
@@ -86,8 +95,7 @@ export async function inspectPinImageQuality(
 
 FAIL this image immediately (approved = false, score <= 5) if you spot ANY of these visual defects:
 1. ANY HUMAN HANDS, FINGERS, WRISTS, OR FACES: Reject immediately if any human hand, finger, arm, sleeve, or face appears anywhere in the photo.
-2. EXTRA TABLETS, PRINTED PAGES, OR BIZARRE PROPS: A second tablet/phone/screen visible behind the main tablet, an open notebook or paper sheet with AI gibberish text, strange hallucinated food/lumps in a cup, broken/warped pens, awkward wall/counter seams, or props overlapping the main tablet.
-3. CLIPPED TABLET SCREEN CONTENT OR BROKEN DEVICE: Duplicated or garbled words inside the screen (e.g. "Daily Daily"), planner headings/tabs cut off at the bezel edge, stretched aspect ratio, or the tablet colliding with the bottom headline text.
+${defectRules}
 4. MISSING TITLE, TEXT CUTOFF, GIBBERISH, OR BOTTOM-RIGHT COLLISION: Any missing headline title (no clear readable headline visible when expectedHeadline is provided), bottom white headline or subtitle text cut off mid-word, extending into the far bottom-right corner (rightmost 18% of bottom 15%, where Pinterest's visual search button covers text), OR any AI gibberish letters anywhere in the scene.
 
 Only score 8-10 and set approved = true if the photograph looks clean, editorial-magazine quality, properly framed, clearly shows the sharp real product page and headline title, has zero hands and zero stray artifacts, and is 100% ready to publish on Pinterest. Return strictly valid JSON.`,

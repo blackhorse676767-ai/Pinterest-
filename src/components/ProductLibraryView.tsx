@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'r
 import { Check, ExternalLink, FileText, ImagePlus, Loader2, Pencil, Plus, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import { api } from '../api';
 import { openPdfFile, renderPdfPageToDataUrl, type PdfSession } from '../utils/pdfImport';
-import type { EtsyProduct, PinterestBoard } from '../types';
+import type { EtsyProduct, PdfPresentationFormat, PinterestBoard } from '../types';
 
 interface ProductLibraryViewProps {
   products: EtsyProduct[];
@@ -22,6 +22,7 @@ interface ProductFormState {
   images: string[];
   pdfPages: string[];
   pdfFileName: string | null;
+  pdfFormat: PdfPresentationFormat;
   imageUrlInput: string;
   isActive: boolean;
 }
@@ -37,6 +38,7 @@ const emptyForm: ProductFormState = {
   images: [],
   pdfPages: [],
   pdfFileName: null,
+  pdfFormat: 'auto',
   imageUrlInput: '',
   isActive: true,
 };
@@ -119,6 +121,7 @@ export function ProductLibraryView({ products, boards = [], onRefresh, onGenerat
       images: product.images,
       pdfPages: product.pdfPages || [],
       pdfFileName: product.pdfFileName || null,
+      pdfFormat: product.pdfFormat || 'auto',
       imageUrlInput: '',
       isActive: product.isActive,
     });
@@ -346,6 +349,7 @@ export function ProductLibraryView({ products, boards = [], onRefresh, onGenerat
         images: form.images,
         pdfPages: form.pdfPages,
         pdfFileName: form.pdfFileName,
+        pdfFormat: form.pdfFormat,
         isActive: form.isActive,
       };
 
@@ -467,6 +471,11 @@ export function ProductLibraryView({ products, boards = [], onRefresh, onGenerat
                     <span>
                       {product.images.length} {product.images.length === 1 ? 'photo' : 'photos'}
                       {product.pdfPages.length > 0 ? ` · ${product.pdfPages.length} PDF pages` : ''}
+                      {product.pdfFormat === 'hyperlinked_tablet'
+                        ? ' · Hyperlinked Tablet'
+                        : product.pdfFormat === 'printable_paper'
+                        ? ' · A4 / Letter Paper'
+                        : ''}
                     </span>
                   </div>
 
@@ -612,6 +621,24 @@ export function ProductLibraryView({ products, boards = [], onRefresh, onGenerat
                     className="mt-1.5 w-full rounded-lg border border-[#DFD2C8] bg-[#FCF9F6] px-3.5 py-2 text-sm text-[#22181C] focus:border-[#C83E6B] focus:bg-white focus:outline-none"
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#22181C]">
+                  PDF Presentation Style
+                </label>
+                <p className="mt-0.5 text-[11px] text-[#6B5860]">
+                  Choose whether AI showcases this PDF on a tablet screen (for hyperlinked GoodNotes/iPad planners) or as a printed A4 / US Letter paper sheet on a desk.
+                </p>
+                <select
+                  value={form.pdfFormat}
+                  onChange={(e) => setForm({ ...form, pdfFormat: e.target.value as PdfPresentationFormat })}
+                  className="mt-1.5 w-full rounded-lg border border-[#DFD2C8] bg-[#FCF9F6] px-3.5 py-2 text-sm text-[#22181C] focus:border-[#C83E6B] focus:bg-white focus:outline-none"
+                >
+                  <option value="auto">Auto-Detect (Hyperlinked = Tablet, A4/US Letter = Printed Paper)</option>
+                  <option value="hyperlinked_tablet">Hyperlinked Digital Planner (Tablet / iPad Mockup)</option>
+                  <option value="printable_paper">A4 / US Letter Printable PDF (Printed Paper Flatlay)</option>
+                </select>
               </div>
 
               <div>

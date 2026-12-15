@@ -6,6 +6,7 @@ import type {
   GeneratedPin,
   HistoryEntry,
   ImageSourceMode,
+  PdfPresentationFormat,
   PinQualityReport,
   PinStatus,
   PinterestBoard,
@@ -90,6 +91,7 @@ export const api = {
     images: string[];
     pdfPages?: string[];
     pdfFileName?: string | null;
+    pdfFormat?: PdfPresentationFormat;
     targetAudience: string;
     keywords: string[];
     boardId?: string | null;
@@ -106,6 +108,7 @@ export const api = {
       images: string[];
       pdfPages: string[];
       pdfFileName: string | null;
+      pdfFormat: PdfPresentationFormat;
       targetAudience: string;
       keywords: string[];
       boardId: string | null;

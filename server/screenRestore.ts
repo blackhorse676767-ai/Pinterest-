@@ -1,6 +1,7 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import sharp from 'sharp';
 import { generateGeminiWithFallback } from './geminiRetry.ts';
+import type { PinPresentationMedium } from './pinStyles.ts';
 
 export interface Point2D {
   x: number;
@@ -222,6 +223,117 @@ function snapQuadToBezelEdges(
     const lCurr = edgeLines[i];
     const pt = intersectLines(lPrev, lCurr);
     if (pt && Math.hypot(pt.x - quad[i].x, pt.y - quad[i].y) < 48) {
+      snapped.push(pt);
+    } else {
+      snapped.push(quad[i]);
+    }
+  }
+
+  return snapped.map((p) => ({
+    x: (p.x / w) * 1000,
+    y: (p.y / h) * 1000,
+  }));
+}
+
+function snapQuadToPaperEdges(
+  rgbData: Buffer,
+  w: number,
+  h: number,
+  quadNorm: Point2D[]
+): Point2D[] {
+  const quad = quadNorm.map((p) => ({
+    x: (p.x / 1000) * w,
+    y: (p.y / 1000) * h,
+  }));
+  const cx = (quad[0].x + quad[1].x + quad[2].x + quad[3].x) / 4;
+  const cy = (quad[0].y + quad[1].y + quad[2].y + quad[3].y) / 4;
+
+  const lumaAt = (x: number, y: number): number => {
+    const ix = Math.round(x);
+    const iy = Math.round(y);
+    if (ix < 0 || ix >= w || iy < 0 || iy >= h) return -1;
+    const idx = (iy * w + ix) * 4;
+    return 0.299 * rgbData[idx] + 0.587 * rgbData[idx + 1] + 0.114 * rgbData[idx + 2];
+  };
+
+  const edgeLines: Array<{ a: number; b: number; c: number }> = [];
+
+  for (let e = 0; e < 4; e++) {
+    const p1 = quad[e];
+    const p2 = quad[(e + 1) % 4];
+    const ex = p2.x - p1.x;
+    const ey = p2.y - p1.y;
+    const len = Math.hypot(ex, ey) || 1;
+    let nx = ey / len;
+    let ny = -ex / len;
+    const midX = (p1.x + p2.x) / 2;
+    const midY = (p1.y + p2.y) / 2;
+    if ((midX - cx) * nx + (midY - cy) * ny < 0) {
+      nx = -nx;
+      ny = -ny;
+    }
+
+    const candidates: Array<{ pt: Point2D; offset: number }> = [];
+    for (let s = 0; s < 17; s++) {
+      const t = 0.14 + (0.72 * s) / 16;
+      const bx = p1.x + ex * t;
+      const by = p1.y + ey * t;
+      if (bx < 4 || bx > w - 5 || by < 4 || by > h - 5) continue;
+
+      let chosenOffset: number | null = null;
+      let bestDrop = 0;
+
+      // Scan around paper boundary for bright sheet (> 170) stepping down onto desk surface
+      for (let d = -14; d <= 16; d++) {
+        const lIn1 = lumaAt(bx + nx * (d - 3), by + ny * (d - 3));
+        const lIn2 = lumaAt(bx + nx * (d - 1), by + ny * (d - 1));
+        const lOut1 = lumaAt(bx + nx * (d + 1), by + ny * (d + 1));
+        const lOut2 = lumaAt(bx + nx * (d + 3), by + ny * (d + 3));
+        if (lIn1 < 0 || lOut2 < 0) continue;
+
+        const inner = (lIn1 + lIn2) / 2;
+        const outer = (lOut1 + lOut2) / 2;
+        const drop = inner - outer;
+        if (inner > 170 && drop > 36) {
+          if (chosenOffset === null || drop > bestDrop) {
+            bestDrop = drop;
+            chosenOffset = d;
+          }
+        }
+      }
+
+      if (chosenOffset !== null) {
+        candidates.push({
+          pt: { x: bx + nx * chosenOffset, y: by + ny * chosenOffset },
+          offset: chosenOffset,
+        });
+      }
+    }
+
+    let line: { a: number; b: number; c: number } | null = null;
+    if (candidates.length >= 6) {
+      const sortedOffsets = [...candidates].sort((a, b) => a.offset - b.offset);
+      const medianOffset = sortedOffsets[Math.floor(sortedOffsets.length / 2)].offset;
+      const inliers = candidates
+        .filter((c) => Math.abs(c.offset - medianOffset) <= 6)
+        .map((c) => c.pt);
+      line = fitLine(inliers);
+    }
+
+    if (!line) {
+      const a = -ey / len;
+      const b = ex / len;
+      line = { a, b, c: -(a * p1.x + b * p1.y) };
+    }
+    edgeLines.push(line);
+  }
+
+  const snapped: Point2D[] = [];
+  for (let i = 0; i < 4; i++) {
+    const lPrev = edgeLines[(i + 3) % 4];
+    const lCurr = edgeLines[i];
+    const pt = intersectLines(lPrev, lCurr);
+    if (pt && Math.hypot(pt.x - quad[i].x, pt.y - quad[i].y) < 24) {
       snapped.push(pt);
     } else {
       snapped.push(quad[i]);
@@ -457,8 +569,20 @@ export async function extractSharpScreenContent(
 export async function restoreSharpScreenOntoScene(
   ai: GoogleGenAI,
   targetSceneBuf: Buffer,
-  extracted: ExtractedScreen
+  extracted: ExtractedScreen,
+  medium: PinPresentationMedium = 'tablet'
 ): Promise<{ restored: boolean; buf: Buffer; reason?: string }> {
+  const isPaper = medium === 'paper';
+  const detectPrompt = isPaper
+    ? `Locate the primary crisp white/cream printed paper sheet (A4 / US Letter printable page) resting flat on the desk in this 2:3 studio photograph.
+- Set found = true ONLY if a single flat printed paper sheet is clearly visible (NOT a tablet or iPad screen).
+- Set occluded = true if a hand, finger, pen, cup, plant leaf, binder clip, or any object overlaps or covers ANY part of the paper sheet face or edges.
+- Return normalized 0..1000 coordinates (x: 0 left to 1000 right, y: 0 top to 1000 bottom) for the 4 EXACT outer corners of the paper sheet (topLeft, topRight, bottomRight, bottomLeft).`
+    : `Locate the primary digital tablet or e-reader screen in this 2:3 studio photograph.
+- Set found = true if a large tablet/e-reader screen is clearly visible.
+- Set occluded = true ONLY if a hand, finger, stylus, plant leaf, or cup physically sits IN FRONT OF and covers part of the screen face itself (a slim bottom stand holding only the bottom metal edge does NOT count as occluded).
+- Return normalized 0..1000 coordinates (x: 0 left to 1000 right, y: 0 top to 1000 bottom) for the 4 EXACT inner corners of the lit display area tightly INSIDE the dark bezel (topLeft, topRight, bottomRight, bottomLeft).`;
+
   try {
     const thumb = await sharp(targetSceneBuf).resize(1000, 1500, { fit: 'inside' }).png().toBuffer();
     const res = await generateGeminiWithFallback(ai, {
@@ -466,10 +590,7 @@ export async function restoreSharpScreenOntoScene(
         parts: [
           { inlineData: { data: thumb.toString('base64'), mimeType: 'image/png' } },
           {
-            text: `Locate the primary digital tablet or e-reader screen in this 2:3 studio photograph.
-- Set found = true if a large tablet/e-reader screen is clearly visible.
-- Set occluded = true ONLY if a hand, finger, stylus, plant leaf, or cup physically sits IN FRONT OF and covers part of the screen face itself (a slim bottom stand holding only the bottom metal edge does NOT count as occluded).
-- Return normalized 0..1000 coordinates (x: 0 left to 1000 right, y: 0 top to 1000 bottom) for the 4 EXACT inner corners of the lit display area tightly INSIDE the dark bezel (topLeft, topRight, bottomRight, bottomLeft).`,
+            text: detectPrompt,
           },
         ],
       },
@@ -538,7 +659,9 @@ export async function restoreSharpScreenOntoScene(
     const dw = dstRaw.info.width;
     const dh = dstRaw.info.height;
     const dstData = Buffer.from(dstRaw.data);
-    const snappedNorm = snapQuadToBezelEdges(dstRaw.data, dw, dh, rawQuad);
+    const snappedNorm = isPaper
+      ? snapQuadToPaperEdges(dstRaw.data, dw, dh, rawQuad)
+      : snapQuadToBezelEdges(dstRaw.data, dw, dh, rawQuad);
     const dstQuad = snappedNorm.map((p) => ({ x: (p.x / 1000) * dw, y: (p.y / 1000) * dh }));
 
     const targetW =
@@ -618,7 +741,11 @@ export async function restoreSharpScreenOntoScene(
     }
     const ambientBrightness =
       targetLumaSamples >= 5
-        ? Math.max(0.90, Math.min(0.98, (targetLumaSum / targetLumaSamples) / 235))
+        ? isPaper
+          ? Math.max(0.93, Math.min(1.0, (targetLumaSum / targetLumaSamples) / 238))
+          : Math.max(0.90, Math.min(0.98, (targetLumaSum / targetLumaSamples) / 235))
+        : isPaper
+        ? 0.97
         : 0.96;
 
     const srcRect: Point2D[] = [
@@ -633,7 +760,7 @@ export async function restoreSharpScreenOntoScene(
     const maxX = Math.min(dw - 1, Math.ceil(Math.max(...dstQuad.map((p) => p.x))) + 2);
     const minY = Math.max(0, Math.floor(Math.min(...dstQuad.map((p) => p.y))) - 2);
     const maxY = Math.min(dh - 1, Math.ceil(Math.max(...dstQuad.map((p) => p.y))) + 2);
-    const cornerR = Math.min(sw, sh) * 0.015;
+    const cornerR = isPaper ? Math.min(sw, sh) * 0.002 : Math.min(sw, sh) * 0.015;
 
     const isInsideRoundedSrc = (u: number, v: number): boolean => {
       if (u < 0 || u > sw - 1 || v < 0 || v > sh - 1) return false;
@@ -674,7 +801,7 @@ export async function restoreSharpScreenOntoScene(
           const vNorm = vAvg / insideCount / sh;
           const edgeDist = Math.min(uNorm, 1 - uNorm, vNorm, 1 - vNorm);
           const bezelShade =
-            edgeDist < 0.012
+            !isPaper && edgeDist < 0.012
               ? ambientBrightness * (0.91 + (edgeDist / 0.012) * 0.09)
               : ambientBrightness;
 
