@@ -263,7 +263,8 @@ export async function runPinGenerationForProduct(options: {
     count,
     existingSignatures,
     conceptPlans,
-    cleanCustomImagePrompt
+    cleanCustomImagePrompt,
+    { allowFallback: imageMode !== 'gemini_ai' }
   );
   const batchId = `batch_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
   let pinterestStatus = await getPinterestStatus(false);

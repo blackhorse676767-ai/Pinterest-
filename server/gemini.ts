@@ -138,9 +138,11 @@ export async function analyzeProductAndCreateConcepts(
   count: number,
   existingSignatures: { seoTitle: string; conceptName: string }[],
   conceptPlans?: ConceptGenerationPlan[],
-  customImagePrompt?: string | null
+  customImagePrompt?: string | null,
+  options?: { allowFallback?: boolean }
 ): Promise<ProductPinAnalysis> {
-  const ai = getGeminiClient();
+  const allowFallback = options?.allowFallback ?? true;
+  const ai = allowFallback ? tryGetGeminiClient() : getGeminiClient();
 
   const existingList =
     existingSignatures.length > 0
@@ -277,16 +279,111 @@ ${visualPromptRule}
       }
     }
   }
+  const buildFallbackAnalysis = (): ProductPinAnalysis => {
+    const cleanKeywords = (product.keywords || []).map((k) => String(k).trim()).filter(Boolean);
+    const shortName = stripPinNumberingSuffix(product.name).trim() || 'Digital PDF Planner';
+    const audience = (product.targetAudience || 'busy creatives and planners').trim();
+    const firstSentence =
+      (product.description || '')
+        .replace(/https?:\/\/\S+/gi, '')
+        .split(/(?<=[.!?])\s+/)[0]
+        ?.trim()
+        .slice(0, 140) || `Thoughtfully structured digital PDF layout for ${audience}.`;
+
+    const sellingPoints = [
+      cleanKeywords[0] ? `${cleanKeywords[0]} Ready` : 'Instant Digital PDF Download',
+      product.pdfPages.length > 0 ? `${product.pdfPages.length} Clean Printable Pages` : 'Clean Organized Page Layouts',
+      `Designed for ${audience}`.slice(0, 52),
+      'Reusable Any Time Across Devices',
+    ];
+
+    const styleCopyMap: Record<
+      PromotionalStyleMode,
+      { conceptPrefix: string; angle: string; visual: string; headlineSuffix: string }
+    > = {
+      lifestyle_mockup: {
+        conceptPrefix: 'Lifestyle Stylus Desk Spread',
+        angle: `Natural sunlit desk mockup helping ${audience} visualize daily planning in action.`,
+        visual: 'Angled natural daylight studio desk photography with hands using a stylus on a modern planner display, coffee cup, plants, and cozy stationery.',
+        headlineSuffix: 'Daily Planning In Real Life',
+      },
+      minimalist_ad: {
+        conceptPrefix: 'Minimalist Studio Showcase',
+        angle: `Clean stone-desk Etsy advertisement highlighting structure and clarity for ${audience}.`,
+        visual: 'Minimalist overhead stone and linen flatlay with natural morning shadows, coffee mug, and slim pen.',
+        headlineSuffix: 'Clean Organized Layout',
+      },
+      colourful_poster: {
+        conceptPrefix: 'Colourful Etsy Feature Poster',
+        angle: `Eye-catching pastel promotional graphic highlighting standout planner benefits for ${audience}.`,
+        visual: 'Vibrant pastel illustrated Etsy promotional poster with pink, purple, yellow, mint, and blue accents, hand-drawn stars, arrows, and paper texture.',
+        headlineSuffix: 'Everything Organized In One PDF',
+      },
+      page_transform: {
+        conceptPrefix: 'Enhanced Page Design',
+        angle: `Polished full-page visual upgrade showcasing the clean typography and structure of ${shortName}.`,
+        visual: 'Standalone professionally redesigned digital planner sheet with refined typography, clear sections, tasteful borders, and harmonious theme colors.',
+        headlineSuffix: 'Crisp Ready-To-Use Page',
+      },
+      custom_freeform: {
+        conceptPrefix: 'Custom Styled Showcase',
+        angle: `Custom-directed visual showcase crafted for ${audience} exploring ${shortName}.`,
+        visual: trimmedCustomPrompt.slice(0, 260) || `Clean studio visual presentation for ${shortName}.`,
+        headlineSuffix: 'Featured Planner Spread',
+      },
+    };
+
+    const concepts: GeneratedPinConcept[] = Array.from({ length: count }, (_, idx) => {
+      const plan = conceptPlans?.[idx];
+      const sMode: PromotionalStyleMode = plan?.styleMode ?? 'minimalist_ad';
+      const styleMeta = plan?.style ?? CURATED_PIN_STYLES[idx % CURATED_PIN_STYLES.length];
+      const tpl = styleCopyMap[sMode];
+      const pageHint = plan?.pageLabel && !/^page\s*\d+/i.test(plan.pageLabel) ? plan.pageLabel : '';
+      const seoTitle = `${shortName} — ${pageHint || tpl.headlineSuffix}`
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 95);
+      const seoDescription = `${firstSentence} Tailored for ${audience}, this instant digital PDF download keeps your goals, notes, and schedule clear and easy to follow. Explore the full listing today!`
+        .replace(/https?:\/\/\S+/gi, '')
+        .replace(/(?:^|\s)#[\w-]+/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 400);
+
+      return {
+        conceptName: `${tpl.conceptPrefix}${pageHint ? ` · ${pageHint}` : ''}`.slice(0, 60),
+        conceptAngle: tpl.angle,
+        visualPrompt: tpl.visual,
+        headlineOverlay: `${shortName.slice(0, 42)} · ${tpl.headlineSuffix}`.slice(0, 64),
+        subheadlineOverlay: firstSentence.slice(0, 120),
+        seoTitle,
+        seoDescription,
+        keywords: (cleanKeywords.length > 0 ? cleanKeywords : ['digital planner pdf', 'printable planner', 'etsy printable']).slice(0, 6),
+        hashtags: [],
+        accentHex: styleMeta.accentHex || '#C84B78',
+        bgTintHex: styleMeta.bgTintHex || '#FAF3EE',
+      };
+    });
+
+    return { sellingPoints, concepts };
+  };
+
+  if (!ai) {
+    return buildFallbackAnalysis();
+  }
+
   contentsParts.push({ text: prompt });
 
-  const response = await generateGeminiWithFallback(ai, {
-    contents: { parts: contentsParts },
-    config: {
-      systemInstruction:
-        'Return strictly valid JSON matching the schema. Keep titles crisp, human, and free of spammy all-caps shouting.',
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
+  let response;
+  try {
+    response = await generateGeminiWithFallback(ai, {
+      contents: { parts: contentsParts },
+      config: {
+        systemInstruction:
+          'Return strictly valid JSON matching the schema. Keep titles crisp, human, and free of spammy all-caps shouting.',
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
         properties: {
           sellingPoints: {
             type: Type.ARRAY,
@@ -330,6 +427,13 @@ ${visualPromptRule}
       },
     },
   });
+  } catch (err) {
+    if (allowFallback) {
+      console.warn('[analyzeProductAndCreateConcepts] Gemini unavailable, using structured local concept builder:', formatReadableAiError(err));
+      return buildFallbackAnalysis();
+    }
+    throw err;
+  }
 
   const rawText = (response.text ?? '')
     .trim()
@@ -337,11 +441,13 @@ ${visualPromptRule}
     .replace(/\s*```$/i, '')
     .trim();
   if (!rawText) {
+    if (allowFallback) return buildFallbackAnalysis();
     throw new Error('Gemini returned an empty response while analyzing the product.');
   }
 
   const parsed = JSON.parse(rawText) as ProductPinAnalysis;
   if (!Array.isArray(parsed.concepts) || parsed.concepts.length === 0) {
+    if (allowFallback) return buildFallbackAnalysis();
     throw new Error('Gemini did not return any pin concepts.');
   }
 
@@ -1093,6 +1199,63 @@ export async function generatePinImageWithQuality(params: {
       );
     };
 
+    const buildCompactScenePrompt = (targetStyle: PinVisualStyle, maxChars = 650): string => {
+      const clampWords = (text: string, limit: number): string => {
+        const clean = text.replace(/\s+/g, ' ').trim();
+        if (clean.length <= limit) return clean;
+        const cut = clean.slice(0, limit).replace(/\s+\S*$/, '').trim();
+        return cut || clean.slice(0, limit).trim();
+      };
+
+      const shortName = product.name.replace(/\s+/g, ' ').trim().slice(0, 75);
+      const shortMood = cleanSceneMood ? cleanSceneMood.slice(0, 140) : '';
+      const shortDirection = focusedUserDirection
+        ? focusedUserDirection.replace(/\b(?:STYLE\s*[ABC]:|STEP\s*\d+:)\s*/gi, '').slice(0, 220)
+        : '';
+
+      if (activeStyleMode === 'lifestyle_mockup') {
+        const angles = ['3/4 perspective desk photo', 'cozy angled studio shot', 'warm sunlit side-angle close-up'];
+        const angle = angles[(Math.max(1, conceptIndex) - 1) % angles.length];
+        const subject = isPaperMedium
+          ? 'printed A4 planner sheet resting on desk with a fine pen'
+          : 'sleek tablet displaying planner page with natural human hands holding a digital stylus';
+        return clampWords(
+          `Realistic Etsy lifestyle product photography, vertical 2:3 (${angle}) for "${shortName}". Show ${subject}, coffee cup, fresh plants, glasses, notebooks, natural daylight, realistic shadows. Palette: ${targetStyle.paletteName}. ${shortMood} Single photo.`,
+          maxChars
+        );
+      }
+
+      if (activeStyleMode === 'colourful_poster') {
+        const headlineShort = effectiveHeadline.slice(0, 56);
+        const tagText = sellingPoints.slice(0, 2).join(', ');
+        return clampWords(
+          `Vibrant illustrated Etsy bestseller promotional poster, vertical 2:3 for "${shortName}". Bold legible top title "${headlineShort}". Central crisp planner page on pastel paper-textured backdrop with pastel pink, purple, yellow, mint and blue accents, hand-drawn stars, arrows, hearts, sparkle illustrations${tagText ? `, labels: ${tagText}` : ''}. Single poster.`,
+          maxChars
+        );
+      }
+
+      if (activeStyleMode === 'page_transform') {
+        return clampWords(
+          `Polished commercially marketable digital planner page design, vertical 2:3 for "${shortName}". Recreate and upgrade the planner page layout with refined typography, clear sections, balanced spacing, theme colors (${targetStyle.paletteName}), tasteful borders and subtle decorative icons. Full-page standalone planner sheet, crisp legible layout, not inside a tablet.`,
+          maxChars
+        );
+      }
+
+      if (activeStyleMode === 'custom_freeform') {
+        return clampWords(
+          `${shortDirection ? `${shortDirection}. ` : ''}Vertical 2:3 high-resolution Etsy promotional visual for "${shortName}". Palette: ${targetStyle.paletteName}. ${shortMood} Single cohesive image.`,
+          maxChars
+        );
+      }
+
+      // minimalist_ad (Style B)
+      const coreLook = targetStyle.getArtDirection(presentationMedium);
+      return clampWords(
+        `Minimalist Etsy ad overhead 2:3 photo for "${shortName}": ${coreLook} Keep ${subjectOrientationHint} centered in upper 65% with 12% margins and all 4 corners unobstructed; lower quarter smooth empty surface. Palette: ${targetStyle.paletteName}. No hands, no text overlays.`,
+        maxChars
+      );
+    };
+
     const generateGeminiScene = async (
       targetStyle: PinVisualStyle,
       extraStrictFraming = false
@@ -1164,7 +1327,7 @@ export async function generatePinImageWithQuality(params: {
           .replace(/^["']|["']$/g, '')
           .trim();
 
-      const backdropPrompt = buildScenePrompt(targetStyle, extraStrictFraming).slice(0, 1800);
+      const backdropPrompt = buildCompactScenePrompt(targetStyle, 640);
 
       const callPollinations = async (
         modelId: string,
@@ -1304,8 +1467,20 @@ export async function generatePinImageWithQuality(params: {
                 `Pollinations rejected POLLINATIONS_API_KEY (${errMsg}). Verify your sk_ key from enter.pollinations.ai in Railway Variables.`
               );
             }
-            if (attempt === 0 && (errMsg.includes('HTTP 429') || errMsg.toLowerCase().includes('rate limit'))) {
-              await new Promise((r) => setTimeout(r, 2500));
+            if (attempt === 0 && candidate.refUrl && !isPollinationsQuotaOrRate(errMsg)) {
+              // Retry same model cleanly without reference image URL if image fetch/input failed
+              continue;
+            }
+            if (
+              attempt === 0 &&
+              (errMsg.includes('HTTP 429') ||
+                errMsg.includes('HTTP 500') ||
+                errMsg.includes('HTTP 502') ||
+                errMsg.includes('HTTP 503') ||
+                errMsg.toLowerCase().includes('timeout') ||
+                errMsg.toLowerCase().includes('rate limit'))
+            ) {
+              await new Promise((r) => setTimeout(r, 2200));
               continue;
             }
             if (isPollinationsQuotaOrRate(errMsg) && candidate === candidates[candidates.length - 1]) {
@@ -1526,8 +1701,8 @@ export async function generatePinImageWithQuality(params: {
         throw lastErr instanceof Error ? lastErr : new Error('Cloudflare AI image generation failed.');
       };
 
-      const flux2Prompt = buildScenePrompt(targetStyle, extraStrictFraming);
-      const textOnlyPrompt = buildScenePrompt(targetStyle, extraStrictFraming);
+      const flux2Prompt = buildCompactScenePrompt(targetStyle, 1100);
+      const textOnlyPrompt = buildCompactScenePrompt(targetStyle, 640);
 
       if (cfModel.includes('flux-2')) {
         try {
