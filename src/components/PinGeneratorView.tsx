@@ -268,7 +268,7 @@ export function PinGeneratorView({
         referenceImageUrl,
         cloudflareModel: imageMode === 'cloudflare_ai' ? cloudflareModel : undefined,
         pollinationsModel: imageMode === 'pollinations_ai' ? pollinationsModel : undefined,
-        customImagePrompt: customImagePrompt.trim() || undefined,
+        customImagePrompt: customImagePrompt.trim(),
         autoPublish,
       });
       setResult(data);

@@ -140,6 +140,7 @@ function createInMemoryDb(): AppDatabase {
     generator_custom_image_prompt: clampCustomImagePrompt(UNIVERSAL_PLANNER_IMAGE_PROMPT),
     universal_prompt_seeded: 1,
     universal_prompt_v2_seeded: 1,
+    universal_prompt_v3_seeded: 1,
   };
 
   const adminAuth: Record<string, unknown> = {
@@ -634,6 +635,7 @@ function initSqliteDb(): AppDatabase | null {
       `ALTER TABLE automation_settings ADD COLUMN generator_custom_image_prompt TEXT NOT NULL DEFAULT ''`,
       `ALTER TABLE automation_settings ADD COLUMN universal_prompt_seeded INTEGER NOT NULL DEFAULT 0`,
       `ALTER TABLE automation_settings ADD COLUMN universal_prompt_v2_seeded INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE automation_settings ADD COLUMN universal_prompt_v3_seeded INTEGER NOT NULL DEFAULT 0`,
     ];
 
     for (const stmt of alterStatements) {
@@ -680,6 +682,53 @@ function initSqliteDb(): AppDatabase | null {
       } else {
         sqlite.prepare(`UPDATE automation_settings SET universal_prompt_v2_seeded = 1 WHERE id = 1`).run();
       }
+    }
+
+    const seedV3Row = sqlite
+      .prepare(
+        `SELECT universal_prompt_v3_seeded, generator_custom_image_prompt, custom_image_prompt
+         FROM automation_settings WHERE id = 1`
+      )
+      .get() as {
+        universal_prompt_v3_seeded?: number;
+        generator_custom_image_prompt?: string;
+        custom_image_prompt?: string;
+      } | undefined;
+    if (seedV3Row && !seedV3Row.universal_prompt_v3_seeded) {
+      const normalizePromptText = (txt: string) => txt.replace(/\r\n/g, '\n').replace(/\s+/g, ' ').trim();
+      const legacyNorm = normalizePromptText(LEGACY_UNIVERSAL_PLANNER_IMAGE_PROMPT);
+      const isLegacyOrEmpty = (txt: string) => {
+        const norm = normalizePromptText(txt);
+        if (!norm) return true;
+        if (norm === legacyNorm) return true;
+        return /^Universal AI Planner Image Generation Prompt\b/i.test(norm) && !/\bSTYLE\s*A:/i.test(norm);
+      };
+      const isLegacyOnly = (txt: string) => {
+        const norm = normalizePromptText(txt);
+        if (!norm) return false;
+        if (norm === legacyNorm) return true;
+        return /^Universal AI Planner Image Generation Prompt\b/i.test(norm) && !/\bSTYLE\s*A:/i.test(norm);
+      };
+
+      const nextUniversal = clampCustomImagePrompt(UNIVERSAL_PLANNER_IMAGE_PROMPT);
+      const nextGen = isLegacyOrEmpty(String(seedV3Row.generator_custom_image_prompt || ''))
+        ? nextUniversal
+        : String(seedV3Row.generator_custom_image_prompt || '');
+      const nextDaily = isLegacyOnly(String(seedV3Row.custom_image_prompt || ''))
+        ? nextUniversal
+        : String(seedV3Row.custom_image_prompt || '');
+
+      sqlite
+        .prepare(
+          `UPDATE automation_settings
+           SET generator_custom_image_prompt = ?,
+               custom_image_prompt = ?,
+               universal_prompt_seeded = 1,
+               universal_prompt_v2_seeded = 1,
+               universal_prompt_v3_seeded = 1
+           WHERE id = 1`
+        )
+        .run(nextGen, nextDaily);
     }
 
     const row = sqlite

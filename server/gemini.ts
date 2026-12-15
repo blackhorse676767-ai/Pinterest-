@@ -1208,9 +1208,13 @@ export async function generatePinImageWithQuality(params: {
       };
 
       const shortName = product.name.replace(/\s+/g, ' ').trim().slice(0, 75);
-      const shortMood = cleanSceneMood ? cleanSceneMood.slice(0, 140) : '';
+      const shortMood = cleanSceneMood ? cleanSceneMood.slice(0, 110) : '';
       const shortDirection = focusedUserDirection
-        ? focusedUserDirection.replace(/\b(?:STYLE\s*[ABC]:|STEP\s*\d+:)\s*/gi, '').slice(0, 220)
+        ? focusedUserDirection
+            .replace(/\b(?:STYLE\s*[ABC]:|STEP\s*\d+:)\s*/gi, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 220)
         : '';
 
       if (activeStyleMode === 'lifestyle_mockup') {
@@ -1220,7 +1224,7 @@ export async function generatePinImageWithQuality(params: {
           ? 'printed A4 planner sheet resting on desk with a fine pen'
           : 'sleek tablet displaying planner page with natural human hands holding a digital stylus';
         return clampWords(
-          `Realistic Etsy lifestyle product photography, vertical 2:3 (${angle}) for "${shortName}". Show ${subject}, coffee cup, fresh plants, glasses, notebooks, natural daylight, realistic shadows. Palette: ${targetStyle.paletteName}. ${shortMood} Single photo.`,
+          `Realistic Etsy lifestyle product photography, vertical 2:3 (${angle}) for "${shortName}". Show ${subject}, coffee cup, fresh plants, glasses, notebooks, natural daylight, realistic shadows. Palette: ${targetStyle.paletteName}. ${shortDirection ? `${shortDirection}. ` : ''}${shortMood} Single photo.`,
           maxChars
         );
       }
@@ -1229,14 +1233,14 @@ export async function generatePinImageWithQuality(params: {
         const headlineShort = effectiveHeadline.slice(0, 56);
         const tagText = sellingPoints.slice(0, 2).join(', ');
         return clampWords(
-          `Vibrant illustrated Etsy bestseller promotional poster, vertical 2:3 for "${shortName}". Bold legible top title "${headlineShort}". Central crisp planner page on pastel paper-textured backdrop with pastel pink, purple, yellow, mint and blue accents, hand-drawn stars, arrows, hearts, sparkle illustrations${tagText ? `, labels: ${tagText}` : ''}. Single poster.`,
+          `Vibrant illustrated Etsy bestseller promotional poster, vertical 2:3 for "${shortName}". Bold legible top title "${headlineShort}". Central crisp planner page on pastel paper-textured backdrop with pastel pink, purple, yellow, mint and blue accents, hand-drawn stars, arrows, hearts, sparkle illustrations${tagText ? `, labels: ${tagText}` : ''}. ${shortDirection ? `${shortDirection}. ` : ''}Single poster.`,
           maxChars
         );
       }
 
       if (activeStyleMode === 'page_transform') {
         return clampWords(
-          `Polished commercially marketable digital planner page design, vertical 2:3 for "${shortName}". Recreate and upgrade the planner page layout with refined typography, clear sections, balanced spacing, theme colors (${targetStyle.paletteName}), tasteful borders and subtle decorative icons. Full-page standalone planner sheet, crisp legible layout, not inside a tablet.`,
+          `Polished commercially marketable digital planner page design, vertical 2:3 for "${shortName}". Recreate and upgrade the planner page layout with refined typography, clear sections, balanced spacing, theme colors (${targetStyle.paletteName}), tasteful borders and subtle decorative icons. ${shortDirection ? `${shortDirection}. ` : ''}Full-page standalone planner sheet, crisp legible layout, not inside a tablet.`,
           maxChars
         );
       }
@@ -1251,7 +1255,7 @@ export async function generatePinImageWithQuality(params: {
       // minimalist_ad (Style B)
       const coreLook = targetStyle.getArtDirection(presentationMedium);
       return clampWords(
-        `Minimalist Etsy ad overhead 2:3 photo for "${shortName}": ${coreLook} Keep ${subjectOrientationHint} centered in upper 65% with 12% margins and all 4 corners unobstructed; lower quarter smooth empty surface. Palette: ${targetStyle.paletteName}. No hands, no text overlays.`,
+        `Minimalist Etsy ad overhead 2:3 photo for "${shortName}": ${coreLook} Keep ${subjectOrientationHint} centered in upper 65% with 12% margins and all 4 corners unobstructed; lower quarter smooth empty surface. Palette: ${targetStyle.paletteName}. ${shortDirection ? `${shortDirection}. ` : ''}No hands, no text overlays.`,
         maxChars
       );
     };
@@ -1448,11 +1452,21 @@ export async function generatePinImageWithQuality(params: {
       let lastErr: unknown = null;
       for (const candidate of candidates) {
         for (let attempt = 0; attempt < 2; attempt++) {
+          const activeRefUrl = attempt === 0 ? candidate.refUrl ?? null : null;
+          const pollinationsPrompt = activeRefUrl
+            ? (
+                (activeStyleMode === 'page_transform'
+                  ? 'Redesign and upgrade the planner page from the reference image: '
+                  : activeStyleMode === 'custom_freeform'
+                  ? 'Use the reference image ONLY for the planner page content; create a brand-new scene matching this prompt: '
+                  : 'Place the planner page from the reference image into this new style: ') + candidate.prompt
+              ).slice(0, 720)
+            : candidate.prompt;
           try {
             return await callPollinations(
               candidate.model,
-              candidate.prompt,
-              attempt === 0 ? candidate.refUrl ?? null : null
+              pollinationsPrompt,
+              activeRefUrl
             );
           } catch (err) {
             lastErr = err;
@@ -1609,15 +1623,17 @@ export async function generatePinImageWithQuality(params: {
         const form = new FormData();
         const refInstruction =
           activeStyleMode === 'page_transform'
-            ? 'Reference image 0 is the original planner PDF page — recreate and visually transform this exact page with upgraded typography, spacing, theme colors, and tasteful decorative polish while preserving all original headings and structure.'
+            ? 'Reference image 0 is the original planner PDF page — visually redesign and transform this exact page with upgraded typography, spacing, theme colors, and tasteful decorative polish while preserving all original headings and structure.'
             : activeStyleMode === 'colourful_poster'
-            ? 'Reference image 0 shows the planner page — showcase it clearly at the center of this colourful illustrated Etsy promotional poster.'
+            ? 'Reference image 0 shows the planner page — showcase it clearly at the center of a brand-new colourful illustrated Etsy promotional poster following the full style direction below.'
             : activeStyleMode === 'lifestyle_mockup'
-            ? 'Reference image 0 shows the exact planner page — display it naturally on the tablet/planner while human hands use a stylus/pen.'
-            : 'Reference image 0 shows the exact product layout — faithfully place that exact page design in the scene.';
+            ? 'Reference image 0 shows the planner page — create a brand-new lifestyle desk photograph displaying it on a tablet/planner with human hands using a stylus, following the full style direction below.'
+            : activeStyleMode === 'custom_freeform'
+            ? 'Use reference image 0 ONLY for the planner product page content. Do NOT copy the background of reference image 0 — generate a brand-new scene strictly following this user prompt:'
+            : 'Reference image 0 shows the exact product layout — place that planner page into this brand-new minimalist overhead studio scene:';
         const effectivePrompt = refSourceBuf
-          ? `${refInstruction} ${promptText}`.slice(0, 8000)
-          : promptText.slice(0, 8000);
+          ? `${refInstruction} ${promptText}`.slice(0, 4000)
+          : promptText.slice(0, 4000);
         form.append('prompt', effectivePrompt);
         form.append('width', '1024');
         form.append('height', '1536');
@@ -1701,8 +1717,8 @@ export async function generatePinImageWithQuality(params: {
         throw lastErr instanceof Error ? lastErr : new Error('Cloudflare AI image generation failed.');
       };
 
-      const flux2Prompt = buildCompactScenePrompt(targetStyle, 1100);
-      const textOnlyPrompt = buildCompactScenePrompt(targetStyle, 640);
+      const flux2Prompt = buildScenePrompt(targetStyle, extraStrictFraming).slice(0, 3200);
+      const textOnlyPrompt = buildCompactScenePrompt(targetStyle, 720);
 
       if (cfModel.includes('flux-2')) {
         try {
@@ -1891,7 +1907,10 @@ export async function generatePinImageWithQuality(params: {
       Boolean(bestPinBuf) &&
       (activeStyleMode !== 'minimalist_ad'
         ? bestScore >= 4
-        : Boolean(bestReport?.checkedWithAi && (bestReport?.approved || bestScore >= minPassScore)) || !productImgBuf);
+        : Boolean(
+            bestReport?.checkedWithAi &&
+              (bestReport?.approved || bestScore >= minPassScore || (Boolean(rawCustomPrompt) && bestScore >= 6))
+          ) || !productImgBuf);
 
     if (bestPinBuf && canKeepAiRender) {
       await sharp(bestPinBuf).toFile(outputPath);
