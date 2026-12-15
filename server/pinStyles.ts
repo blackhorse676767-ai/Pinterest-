@@ -499,7 +499,7 @@ export function detectCustomPromptStylePlan(
   // Fallback checks for shorter custom prompts targeting a specific look
   if (
     hasProductVisual &&
-    /\b(transform|redesign|recreate|enhance)\s+(?:the\s+|this\s+)?(?:pdf\s+)?page\b/i.test(raw) &&
+    /\b(transform|redesign|recreate|enhance|modify|upgrade|beautify|restyle)\s+(?:the\s+|this\s+|my\s+)?(?:pdf\s+)?page\b/i.test(raw) &&
     !/\b(tablet|desk|coffee|mockup)\b/i.test(raw)
   ) {
     return Array.from({ length: count }, () => 'page_transform');

@@ -69,14 +69,15 @@ function buildQualityInspectionPrompt(
   if (styleMode === 'lifestyle_mockup') {
     return `You are a Pinterest creative director auditing a generated 1000x1500 REALISTIC LIFESTYLE MOCKUP photograph for "${productName}".
 
-Natural human hands holding a stylus or pen, angled camera perspectives, and desk props (coffee, plants, glasses, notebooks, stationery) ARE EXPECTED and encouraged in this style.
+Natural human hands holding a stylus or pen, angled camera perspectives, and desk props (coffee, plants, glasses, closed notebooks, stationery) ARE EXPECTED and encouraged in this style.
 
-FAIL this image immediately (approved = false, score <= 5) ONLY if you spot these visual defects:
-1. SEVERELY DEFORMED ANATOMY: Extra/merged/mangled fingers, broken wrists, or grotesque distorted hands.
-2. BROKEN OR UNRECOGNIZABLE PRODUCT: No planner/tablet/page clearly visible, badly warped/melted screen, or obvious AI gibberish/nonsense text plastered across the scene.
-3. COLLAGE OR WATERMARK: Split-screen collage grid, obvious stock watermarks, or severely blurry/corrupted pixels.
+FAIL this image immediately (approved = false, score <= 4) if you spot ANY of these defects:
+1. SPELLING MISTAKES OR AI GIBBERISH TEXT: ANY misspelled English word, typo, swapped/missing/extra letters, or garbled pseudo-letters on the tablet screen, planner page, coffee cup, notebook, or background.
+2. SEVERELY DEFORMED ANATOMY: Extra/merged/mangled fingers, broken wrists, or grotesque distorted hands.
+3. BROKEN OR UNRECOGNIZABLE PRODUCT: No planner/tablet/page clearly visible, or badly warped/melted screen.
+4. COLLAGE OR WATERMARK: Split-screen collage grid, obvious stock watermarks, or severely blurry/corrupted pixels.
 
-Only score 8-10 and set approved = true if it looks like a believable, high-resolution, attractive Etsy lifestyle product photograph with natural hand/stylus proportions and a clear planner display. Return strictly valid JSON.`;
+Only score 8-10 and set approved = true if it looks like a believable, high-resolution, attractive Etsy lifestyle product photograph with natural hand/stylus proportions, a clear planner display, and ZERO spelling errors or gibberish text. Return strictly valid JSON.`;
   }
 
   if (styleMode === 'colourful_poster') {
@@ -86,13 +87,12 @@ Only score 8-10 and set approved = true if it looks like a believable, high-reso
 
 This style is an ILLUSTRATED GRAPHIC-DESIGN POSTER (with pastel pink/purple/yellow/mint/blue accents, decorative arrows/stars/hearts, paper textures, feature labels, and a central planner page) — NOT a plain desk photograph.
 
-Note: Small decorative labels or miniature text inside the central planner preview naturally have slight AI softness; do NOT fail an attractive poster for minor micro-text imperfection.
-FAIL this image (approved = false, score <= 4) ONLY if:
-1. WRONG STYLE OR MISSING POSTER ELEMENTS: Looks like a plain dark desk photo instead of a colourful pastel promotional poster, or has no planner page showcase.
-2. SEVERE CORRUPTION OR GIBBERISH HEADLINE: Huge mangled/corrupted main headline or unreadable broken layout.
-3. COLLAGE OR BLANK: Chaotic multi-photo grid, obvious watermarks, or large blank corrupted patches.
+FAIL this image immediately (approved = false, score <= 4) if you spot ANY of these defects:
+1. SPELLING MISTAKES OR GARBLED TEXT: ANY misspelled word, typo, missing/extra letter, or garbled AI pseudo-letters in the headline, subtitle, feature labels/chips, or decorative badges.
+2. WRONG STYLE OR MISSING POSTER ELEMENTS: Looks like a plain dark desk photo instead of a colourful pastel promotional poster, or has no planner page showcase.
+3. CORRUPTION, COLLAGE, OR WATERMARK: Chaotic multi-photo grid, obvious watermarks, clipped text, or large corrupted patches.
 
-Score 7-10 and set approved = true if the poster looks like a joyful, colourful, commercially appealing Etsy promotional graphic. Return strictly valid JSON.`;
+Score 7-10 and set approved = true ONLY if all visible text is correctly spelled, sharp, and readable, and the poster looks like a joyful, colourful Etsy bestseller promotional graphic. Return strictly valid JSON.`;
   }
 
   if (styleMode === 'page_transform') {
@@ -100,12 +100,12 @@ Score 7-10 and set approved = true if the poster looks like a joyful, colourful,
 
 This image should look like a polished, visually upgraded standalone digital planner PAGE design (improved typography, spacing, layout hierarchy, harmonious theme colors, subtle decorative borders/icons), NOT a desk/tablet photograph and NOT a dark marketing banner.
 
-Note: Tiny grid lines or secondary planner labels may have slight AI softness; focus on overall visual design and clean structure.
-FAIL this image (approved = false, score <= 4) ONLY if:
-1. WRONG FORMAT: It turned into an unrelated scene (food, people, desk flatlay) instead of a planner page design.
-2. SEVERELY CORRUPTED OR BLANK: Blank sheet, smeared/melted boxes, or severe edge clipping.
+FAIL this image immediately (approved = false, score <= 4) if you spot ANY of these defects:
+1. SPELLING MISTAKES OR GARBLED TEXT: ANY misspelled heading, day/month name, tracker category, instruction, or garbled pseudo-letters anywhere on the page or header.
+2. WRONG FORMAT: It turned into an unrelated scene (food, people, desk flatlay) instead of a planner page design.
+3. SEVERELY CORRUPTED OR BLANK: Blank sheet, smeared/melted boxes, or severe edge clipping.
 
-Score 7-10 and set approved = true if the transformed page looks clean, attractive, well-structured, and visually upgraded. Return strictly valid JSON.`;
+Score 7-10 and set approved = true ONLY if all visible text is accurately spelled and legible, and the page looks clean, attractive, and well-structured. Return strictly valid JSON.`;
   }
 
   if (styleMode === 'custom_freeform') {
@@ -117,24 +117,24 @@ Score 7-10 and set approved = true if the transformed page looks clean, attracti
       : '';
     return `You are a Pinterest creative director auditing a generated 1000x1500 pin visual for "${productName}".
 ${customSnippet}
-FAIL this image immediately (approved = false, score <= 5) if you spot ANY of these defects:
+FAIL this image immediately (approved = false, score <= 4) if you spot ANY of these defects:
 ${handRule}
-2. BROKEN PRODUCT OR GIBBERISH: Badly distorted/illegible planner or obvious garbled AI nonsense text.
-3. POOR COMPOSITION OR CORRUPTION: Split-screen collage clutter, watermarks, cut-off subject, or blank/blurry rendering.
+2. SPELLING MISTAKES OR GIBBERISH: ANY misspelled English word, typo, garbled headline/label, or AI pseudo-letters anywhere in the image.
+3. BROKEN PRODUCT OR CORRUPTION: Distorted/illegible planner, split-screen collage clutter, watermarks, cut-off subject, or blank/blurry rendering.
 
-Score 8-10 and set approved = true if the image looks clean, polished, visually appealing, and faithful to the requested direction. Return strictly valid JSON.`;
+Score 8-10 and set approved = true ONLY if all visible text is correctly spelled and legible, and the image looks clean, polished, and faithful to the requested direction. Return strictly valid JSON.`;
   }
 
   // Default: minimalist_ad
   const defectRules = isPaper
     ? `2. EXTRA TABLETS, EXTRA PAGES, OR BIZARRE PROPS: ANY tablet, iPad, phone, laptop, or stylus visible in the scene (this is a PRINTED PAPER printable pin, NOT a tablet mockup!), a second open notebook/paper with AI gibberish text, strange hallucinated food/lumps in a cup, broken/warped pens, awkward wall/counter seams, or props overlapping the main printed sheet.
-3. CLIPPED PAPER CONTENT OR CORRUPTED PRINT: Duplicated or garbled words inside the printed page (e.g. "Daily Daily"), page headings/margins cut off at the paper edge, stretched aspect ratio, messy creases/tears, or the printed sheet colliding with the bottom headline text.`
+3. CLIPPED PAPER CONTENT OR CORRUPTED PRINT: Misspelled, duplicated, or garbled words inside the printed page (e.g. "Daily Daily"), page headings/margins cut off at the paper edge, stretched aspect ratio, messy creases/tears, or the printed sheet colliding with the bottom headline text.`
     : `2. EXTRA TABLETS, PRINTED PAGES, OR BIZARRE PROPS: A second tablet/phone/screen visible behind the main tablet, an open notebook or paper sheet with AI gibberish text, strange hallucinated food/lumps in a cup, broken/warped pens, awkward wall/counter seams, or props overlapping the main tablet.
-3. CLIPPED TABLET SCREEN CONTENT OR BROKEN DEVICE: Duplicated or garbled words inside the screen (e.g. "Daily Daily"), planner headings/tabs cut off at the bezel edge, stretched aspect ratio, or the tablet colliding with the bottom headline text.`;
+3. CLIPPED TABLET SCREEN CONTENT OR BROKEN DEVICE: Misspelled, duplicated, or garbled words inside the screen (e.g. "Daily Daily"), planner headings/tabs cut off at the bezel edge, stretched aspect ratio, or the tablet colliding with the bottom headline text.`;
 
   const headlineRule = expectBottomHeadline
-    ? `4. MISSING TITLE, TEXT CUTOFF, GIBBERISH, OR BOTTOM-RIGHT COLLISION: Any missing headline title (no clear readable headline visible when expectedHeadline is provided), bottom white headline or subtitle text cut off mid-word, extending into the far bottom-right corner (rightmost 18% of bottom 15%, where Pinterest's visual search button covers text), OR any AI gibberish letters anywhere in the scene.`
-    : `4. GIBBERISH OR WATERMARKS: Any garbled AI pseudo-letters, corrupted shapes, or watermarks.`;
+    ? `4. MISSING TITLE, TEXT CUTOFF, SPELLING ERRORS, OR BOTTOM-RIGHT COLLISION: Any missing headline title, ANY misspelled word or typo, bottom white headline or subtitle text cut off mid-word, extending into the far bottom-right corner (rightmost 18% of bottom 15%, where Pinterest's visual search button covers text), OR any AI gibberish letters anywhere in the scene.`
+    : `4. SPELLING ERRORS, GIBBERISH, OR WATERMARKS: Any misspelled words, garbled AI pseudo-letters, corrupted shapes, or watermarks.`;
 
   return `You are an uncompromising Pinterest creative director auditing a generated 1000x1500 digital product pin for "${productName}"${
     expectedHeadline ? ` (expected bottom headline: "${expectedHeadline}")` : ''
@@ -145,7 +145,7 @@ FAIL this image immediately (approved = false, score <= 5) if you spot ANY of th
 ${defectRules}
 ${headlineRule}
 
-Only score 8-10 and set approved = true if the photograph looks clean, editorial-magazine quality, properly framed, clearly shows the sharp real product page and headline title, has zero hands and zero stray artifacts, and is 100% ready to publish on Pinterest. Return strictly valid JSON.`;
+Only score 8-10 and set approved = true if the photograph looks clean, editorial-magazine quality, properly framed, clearly shows the sharp real product page and headline title, has zero hands, zero spelling mistakes, and zero stray artifacts, and is 100% ready to publish on Pinterest. Return strictly valid JSON.`;
 }
 
 export async function inspectPinImageQuality(

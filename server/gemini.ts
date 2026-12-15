@@ -20,6 +20,11 @@ import {
   type PromotionalStyleMode,
 } from './pinStyles.ts';
 import { inspectPinImageQuality, type PinQualityReport } from './pinQualityCheck.ts';
+import {
+  extractPlannerPageStructure,
+  renderTransformedPlannerSheet,
+  type ExtractedPlannerPage,
+} from './pageTransform.ts';
 import { clampCustomImagePrompt } from '../src/promptLimits.ts';
 
 function getGeminiClient(): GoogleGenAI {
@@ -959,6 +964,35 @@ export async function generatePinImageWithQuality(params: {
     String(product.name || '').trim() ||
     'Digital PDF Printable';
 
+  const sharedGeminiVision = tryGetGeminiClient();
+  let cachedPageStructure: ExtractedPlannerPage | null | undefined = undefined;
+  const getRedesignedPageBuffer = async (targetStyle: PinVisualStyle, sourceBuf: Buffer): Promise<Buffer> => {
+    if (cachedPageStructure === undefined && sharedGeminiVision) {
+      cachedPageStructure = await extractPlannerPageStructure(sharedGeminiVision, sourceBuf);
+    }
+    if (cachedPageStructure) {
+      return renderTransformedPlannerSheet({
+        structure: cachedPageStructure,
+        style: targetStyle,
+        textTools: {
+          fonts,
+          wrapLinesForFont,
+          fitWrappedText,
+          renderVectorText,
+        },
+        fallbackTitle: effectiveHeadline,
+        width: 820,
+        height: 1140,
+      });
+    }
+    return sharp(sourceBuf)
+      .resize(820, 1140, { fit: 'inside', withoutEnlargement: false })
+      .modulate({ saturation: 1.08, brightness: 1.01 })
+      .sharpen({ sigma: 0.75 })
+      .png()
+      .toBuffer();
+  };
+
   const renderBottomEditorialScrimSvg = (photoDesc: string): string => {
     const headlineFit = fitWrappedText(fonts.display, effectiveHeadline, [54, 48, 44], 800, 2);
     // Keep bottom description inside x=72..802 (maxWidth 730) so Pinterest's bottom-right search icon never hides text
@@ -1065,6 +1099,10 @@ export async function generatePinImageWithQuality(params: {
 
     const presentationMedium = resolvePresentationMedium(product, extractedScreen, conceptIndex);
     const isPaperMedium = presentationMedium === 'paper';
+    const useVectorPosterAndPageComposite =
+      mode !== 'gemini_ai' &&
+      Boolean(productImgBuf) &&
+      (activeStyleMode === 'colourful_poster' || activeStyleMode === 'page_transform');
 
     const subjectOrientationHint = isPaperMedium
       ? extractedScreen?.orientation === 'landscape'
@@ -1146,22 +1184,34 @@ export async function generatePinImageWithQuality(params: {
         const deviceDesc = isPaperMedium
           ? `printed planner pages (${refContentDesc}) resting on an attractive wooden or linen desk with a fine pen`
           : `sleek modern tablet displaying the actual planner page (${refContentDesc}) with natural human hands holding a digital stylus actively using the planner`;
-        return `Realistic professional Etsy lifestyle product photography in vertical 2:3 composition (${cameraAngle}) for "${product.name}". ${cleanSceneMood ? `${cleanSceneMood}. ` : ''}Show a ${deviceDesc}. Surround with attractive desk environment (${targetStyle.name}, coffee cup, fresh plants, glasses, notebooks and stationery), natural daylight, crisp realistic shadows, natural human hands and realistic proportions. ${focusedUserDirection ? `Style guidance: ${focusedUserDirection.slice(0, 650)}. ` : ''}Single cohesive photograph (not a collage, no watermarks).`.slice(
+        return `Realistic professional Etsy lifestyle product photography in vertical 2:3 composition (${cameraAngle}) for "${product.name}". ${cleanSceneMood ? `${cleanSceneMood}. ` : ''}Show a ${deviceDesc}. Surround with attractive desk environment (${targetStyle.name}, ceramic coffee cup, fresh plants, glasses, closed blank leather notebook and stationery), natural daylight, crisp realistic shadows, natural human hands and realistic proportions. ${focusedUserDirection ? `Style guidance: ${focusedUserDirection.slice(0, 650)}. ` : ''}Single cohesive photograph (not a collage, strictly NO text overlays, NO misspelled words, NO gibberish letters on cups or books, no watermarks).`.slice(
           0,
           8000
         );
       }
 
       if (activeStyleMode === 'colourful_poster') {
+        if (useVectorPosterAndPageComposite) {
+          return `Illustrated pastel Etsy bestseller poster BACKGROUND ONLY in vertical 2:3 composition. Soft pastel paper texture with pastel pink, purple, yellow, mint and soft blue graphic accents, decorative hand-drawn stars, hearts, sparkles, corner botanical leaves and subtle curved arrows around the outer edges, leaving a clean calm pale open center and clean open space at the top and bottom for crisp overlay typography. ${cleanSceneMood ? `Art direction: ${cleanSceneMood}. ` : ''}CRITICAL RULE: strictly ZERO text, ZERO words, ZERO letters, ZERO numbers, ZERO headlines, ZERO labels, ZERO banners with writing, and NO watermarks anywhere in the image.`.slice(
+            0,
+            8000
+          );
+        }
         const featureTags = sellingPoints.slice(0, 3).join(' · ');
-        return `Attractive illustrated Etsy bestseller graphic-design promotional poster in vertical 2:3 composition for "${product.name}". Large bold legible top headline reading "${effectiveHeadline}". Show the central planner page clearly displayed in crisp detail (${refContentDesc}) on a charming pastel paper-textured background with pastel pink, purple, yellow, mint and soft blue graphic accents, decorative hand-drawn arrows, stars and hearts, subtle decorative botanical/sparkle illustrations, and colourful feature callout labels${featureTags ? ` (${featureTags})` : ''}. ${cleanSceneMood ? `Art direction: ${cleanSceneMood}. ` : ''}${focusedUserDirection ? `Poster direction: ${focusedUserDirection.slice(0, 650)}. ` : ''}Clean, professionally balanced Etsy promotional poster (single poster, not a split collage, crisp spelling, no watermarks).`.slice(
+        return `Attractive illustrated Etsy bestseller graphic-design promotional poster in vertical 2:3 composition for "${product.name}". Large bold legible top headline reading "${effectiveHeadline}". Show the central planner page clearly displayed in crisp detail (${refContentDesc}) on a charming pastel paper-textured background with pastel pink, purple, yellow, mint and soft blue graphic accents, decorative hand-drawn arrows, stars and hearts, subtle decorative botanical/sparkle illustrations, and colourful feature callout labels${featureTags ? ` (${featureTags})` : ''}. ${cleanSceneMood ? `Art direction: ${cleanSceneMood}. ` : ''}${focusedUserDirection ? `Poster direction: ${focusedUserDirection.slice(0, 650)}. ` : ''}Clean, professionally balanced Etsy promotional poster (single poster, not a split collage, 100% accurate English spelling, no watermarks).`.slice(
           0,
           8000
         );
       }
 
       if (activeStyleMode === 'page_transform') {
-        return `AI digital planner page visual transformation in vertical 2:3 composition for "${product.name}". Directly transform and recreate the attached reference PDF planner page into an attractive, polished, commercially marketable digital planner page image. Preserve every original heading, label, wording, tracker category, and table/writing layout faithfully while upgrading typography, balanced spacing, alignment, visual hierarchy, complementary theme colors (${targetStyle.paletteName}), tasteful decorative illustrations/icons, refined borders, and subtle clean paper/digital background. ${cleanSceneMood ? `Page design notes: ${cleanSceneMood}. ` : ''}${focusedUserDirection ? `Transformation rules: ${focusedUserDirection.slice(0, 650)}. ` : ''}Full-page standalone planner sheet design (NOT inside a tablet mockup, NOT a desk flatlay, no dark marketing banner, crisp legible planner text, no watermarks).`.slice(
+        if (useVectorPosterAndPageComposite) {
+          return `Aesthetic digital planner decorative STATIONERY FRAME & PAPER BACKGROUND ONLY in vertical 2:3 composition. Soft harmonious theme colors (${targetStyle.paletteName}), subtle paper grain texture, delicate tasteful botanical/geometric corner illustrations and soft border accents along the outer edges, leaving the entire middle 80% clean, bright, smooth and completely empty for crisp planner page overlay. ${cleanSceneMood ? `Theme notes: ${cleanSceneMood}. ` : ''}CRITICAL RULE: strictly ZERO text, ZERO words, ZERO letters, ZERO numbers, ZERO table lines, ZERO fake writing, and NO tablet/desk mockups.`.slice(
+            0,
+            8000
+          );
+        }
+        return `AI digital planner page visual transformation in vertical 2:3 composition for "${product.name}". Directly transform and recreate the attached reference PDF planner page into an attractive, polished, commercially marketable digital planner page image. Preserve every original heading, label, wording, tracker category, and table/writing layout faithfully while upgrading typography, balanced spacing, alignment, visual hierarchy, complementary theme colors (${targetStyle.paletteName}), tasteful decorative illustrations/icons, refined borders, and subtle clean paper/digital background. ${cleanSceneMood ? `Page design notes: ${cleanSceneMood}. ` : ''}${focusedUserDirection ? `Transformation rules: ${focusedUserDirection.slice(0, 650)}. ` : ''}Full-page standalone planner sheet design (NOT inside a tablet mockup, NOT a desk flatlay, no dark marketing banner, 100% accurate English spelling, no watermarks).`.slice(
           0,
           8000
         );
@@ -1171,7 +1221,7 @@ export async function generatePinImageWithQuality(params: {
         const handClause = allowHands
           ? 'Natural human hands and proportions if included in the scene.'
           : 'No unwanted text watermarks or deformed artifacts.';
-        return `${focusedUserDirection ? `FOLLOW USER CUSTOM PROMPT CAREFULLY: ${focusedUserDirection}. ` : ''}${cleanSceneMood ? `Scene direction: ${cleanSceneMood}. ` : ''}Vertical 2:3 Pinterest promotional visual showcasing "${product.name}" (${refContentDesc}). Color harmony: ${targetStyle.paletteName}. ${handClause} High resolution, sharp details, single cohesive image (not a collage).`.slice(
+        return `${focusedUserDirection ? `FOLLOW USER CUSTOM PROMPT CAREFULLY: ${focusedUserDirection}. ` : ''}${cleanSceneMood ? `Scene direction: ${cleanSceneMood}. ` : ''}Vertical 2:3 Pinterest promotional visual showcasing "${product.name}" (${refContentDesc}). Color harmony: ${targetStyle.paletteName}. ${handClause} High resolution, sharp details, strictly NO misspelled words, NO garbled AI letters, single cohesive image (not a collage).`.slice(
           0,
           8000
         );
@@ -1224,30 +1274,42 @@ export async function generatePinImageWithQuality(params: {
           ? 'printed A4 planner sheet resting on desk with a fine pen'
           : 'sleek tablet displaying planner page with natural human hands holding a digital stylus';
         return clampWords(
-          `Realistic Etsy lifestyle product photography, vertical 2:3 (${angle}) for "${shortName}". Show ${subject}, coffee cup, fresh plants, glasses, notebooks, natural daylight, realistic shadows. Palette: ${targetStyle.paletteName}. ${shortDirection ? `${shortDirection}. ` : ''}${shortMood} Single photo.`,
+          `Realistic Etsy lifestyle product photography, vertical 2:3 (${angle}) for "${shortName}". Show ${subject}, ceramic coffee cup, fresh plants, glasses, closed blank leather notebook, natural daylight, realistic shadows. Palette: ${targetStyle.paletteName}. ${shortDirection ? `${shortDirection}. ` : ''}${shortMood} Strictly NO text overlays, NO misspelled words, NO gibberish letters. Single photo.`,
           maxChars
         );
       }
 
       if (activeStyleMode === 'colourful_poster') {
+        if (useVectorPosterAndPageComposite) {
+          return clampWords(
+            `Illustrated pastel Etsy poster BACKGROUND ONLY, vertical 2:3. Soft paper texture with pastel pink, purple, yellow, mint and blue edge accents, hand-drawn stars, hearts, sparkles, corner botanicals and curved arrows around outer margins, leaving clean pale open center, top and bottom. Strictly ZERO text, ZERO words, ZERO letters, ZERO headlines, ZERO labels.`,
+            maxChars
+          );
+        }
         const headlineShort = effectiveHeadline.slice(0, 56);
         const tagText = sellingPoints.slice(0, 2).join(', ');
         return clampWords(
-          `Vibrant illustrated Etsy bestseller promotional poster, vertical 2:3 for "${shortName}". Bold legible top title "${headlineShort}". Central crisp planner page on pastel paper-textured backdrop with pastel pink, purple, yellow, mint and blue accents, hand-drawn stars, arrows, hearts, sparkle illustrations${tagText ? `, labels: ${tagText}` : ''}. ${shortDirection ? `${shortDirection}. ` : ''}Single poster.`,
+          `Vibrant illustrated Etsy bestseller promotional poster, vertical 2:3 for "${shortName}". Bold legible top title "${headlineShort}". Central crisp planner page on pastel paper-textured backdrop with pastel pink, purple, yellow, mint and blue accents, hand-drawn stars, arrows, hearts, sparkle illustrations${tagText ? `, labels: ${tagText}` : ''}. ${shortDirection ? `${shortDirection}. ` : ''}Accurate English spelling. Single poster.`,
           maxChars
         );
       }
 
       if (activeStyleMode === 'page_transform') {
+        if (useVectorPosterAndPageComposite) {
+          return clampWords(
+            `Aesthetic stationery border and paper background ONLY, vertical 2:3. Theme palette (${targetStyle.paletteName}), subtle paper texture, tasteful botanical/geometric corner illustrations along outer edges, completely clean bright empty center. Strictly ZERO text, ZERO words, ZERO letters, ZERO table lines, NO tablet.`,
+            maxChars
+          );
+        }
         return clampWords(
-          `Polished commercially marketable digital planner page design, vertical 2:3 for "${shortName}". Recreate and upgrade the planner page layout with refined typography, clear sections, balanced spacing, theme colors (${targetStyle.paletteName}), tasteful borders and subtle decorative icons. ${shortDirection ? `${shortDirection}. ` : ''}Full-page standalone planner sheet, crisp legible layout, not inside a tablet.`,
+          `Polished commercially marketable digital planner page design, vertical 2:3 for "${shortName}". Recreate and upgrade the planner page layout with refined typography, clear sections, balanced spacing, theme colors (${targetStyle.paletteName}), tasteful borders and subtle decorative icons. ${shortDirection ? `${shortDirection}. ` : ''}Full-page standalone planner sheet, accurate spelling, not inside a tablet.`,
           maxChars
         );
       }
 
       if (activeStyleMode === 'custom_freeform') {
         return clampWords(
-          `${shortDirection ? `${shortDirection}. ` : ''}Vertical 2:3 high-resolution Etsy promotional visual for "${shortName}". Palette: ${targetStyle.paletteName}. ${shortMood} Single cohesive image.`,
+          `${shortDirection ? `${shortDirection}. ` : ''}Vertical 2:3 high-resolution Etsy promotional visual for "${shortName}". Palette: ${targetStyle.paletteName}. ${shortMood} Strictly NO misspelled words, NO garbled text. Single cohesive image.`,
           maxChars
         );
       }
@@ -1439,7 +1501,7 @@ export async function generatePinImageWithQuality(params: {
         candidates.push({
           model: envPollinationsModel,
           prompt: backdropPrompt,
-          refUrl: supportsImageInput(envPollinationsModel) ? publicRefUrl : null,
+          refUrl: !useVectorPosterAndPageComposite && supportsImageInput(envPollinationsModel) ? publicRefUrl : null,
         });
       }
       if (envPollinationsModel !== 'flux') {
@@ -1619,7 +1681,8 @@ export async function generatePinImageWithQuality(params: {
         includeRefImage = true
       ): Promise<Buffer> => {
         const isDev = modelId.includes('flux-2-dev');
-        const refSourceBuf = includeRefImage ? extractedScreen?.screenBuf ?? productImgBuf : null;
+        const refSourceBuf =
+          includeRefImage && !useVectorPosterAndPageComposite ? extractedScreen?.screenBuf ?? productImgBuf : null;
         const form = new FormData();
         const refInstruction =
           activeStyleMode === 'page_transform'
@@ -1834,7 +1897,7 @@ export async function generatePinImageWithQuality(params: {
             }
           }
           // Preserve authentic AI scenes (angled/hand-occluded) when a planner/tablet was already rendered
-        } else if (shouldRequireScreenRestore && !rawCustomPrompt) {
+        } else if (shouldRequireScreenRestore) {
           const blurredBg = await sharp(fullBleedBg)
             .blur(10)
             .modulate({ brightness: 0.86, saturation: 0.94 })
@@ -1848,6 +1911,134 @@ export async function generatePinImageWithQuality(params: {
 
       if (!screenRestoredOk) {
         continue;
+      }
+
+      if (useVectorPosterAndPageComposite && productImgBuf) {
+        const sharpPageSrc = extractedScreen?.screenBuf ?? productImgBuf;
+        if (activeStyleMode === 'colourful_poster') {
+          const pageBuf = await sharp(sharpPageSrc)
+            .resize(620, 790, { fit: 'inside', withoutEnlargement: false })
+            .sharpen({ sigma: 0.6 })
+            .png()
+            .toBuffer();
+          const pMeta = await sharp(pageBuf).metadata();
+          const pw = pMeta.width || 560;
+          const ph = pMeta.height || 740;
+          const pLeft = Math.round((1000 - pw) / 2);
+          const pTop = Math.round(350 + (790 - ph) / 2);
+
+          const posterHeadlineFit = fitWrappedText(fonts.display, effectiveHeadline, [58, 50, 44], 860, 2);
+          const posterSubFit = fitWrappedText(fonts.body, buildPhotoDescription(), [23, 21, 19], 820, 2);
+          const headlinePaths = posterHeadlineFit.lines
+            .map((line, idx) =>
+              renderVectorText(fonts.display, line, 500, 146 + idx * Math.round(posterHeadlineFit.fontSize * 1.15), posterHeadlineFit.fontSize, '#2B1B2E', 'center')
+            )
+            .join('\n');
+          const subPaths = posterSubFit.lines
+            .map((line, idx) =>
+              renderVectorText(fonts.body, line, 500, 266 + idx * 30, posterSubFit.fontSize, '#5C4461', 'center')
+            )
+            .join('\n');
+          const chips = [
+            { text: (sellingPoints[0] || 'Clean Planner Layout').slice(0, 26), fill: '#FAD4E2', stroke: '#E996B6', x: 70, y: 1215 },
+            { text: (sellingPoints[1] || 'Instant Digital PDF').slice(0, 26), fill: '#D8F5E5', stroke: '#86D5AB', x: 520, y: 1215 },
+            { text: (sellingPoints[2] || verifiedFormatLabel).slice(0, 26), fill: '#FFF2B8', stroke: '#E8CB61', x: 70, y: 1315 },
+            { text: (sellingPoints[3] || 'Organized & Easy Use').slice(0, 26), fill: '#DCEEFF', stroke: '#8ABCEB', x: 520, y: 1315 },
+          ];
+          const chipsSvg = chips
+            .map((chip) => {
+              const labelText = wrapLinesForFont(fonts.bold, chip.text, 20, 360, 1)[0] || '';
+              const textPath = renderVectorText(fonts.bold, labelText, chip.x + 205, chip.y + 44, 20, '#2B1B2E', 'center');
+              return `<rect x="${chip.x}" y="${chip.y}" width="410" height="68" rx="16" fill="${chip.fill}" fill-opacity="0.95" stroke="${chip.stroke}" stroke-width="2.5" />${textPath}`;
+            })
+            .join('\n');
+
+          const posterOverlaySvg = `
+          <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="topPosterWash" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#FFF9FB" stop-opacity="0.94" />
+                <stop offset="78%" stop-color="#FFF9FB" stop-opacity="0.82" />
+                <stop offset="100%" stop-color="#FFF9FB" stop-opacity="0" />
+              </linearGradient>
+              <linearGradient id="bottomPosterWash" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#FFF9FB" stop-opacity="0" />
+                <stop offset="28%" stop-color="#FFF9FB" stop-opacity="0.86" />
+                <stop offset="100%" stop-color="#FFF9FB" stop-opacity="0.95" />
+              </linearGradient>
+            </defs>
+            <rect x="0" y="0" width="1000" height="335" fill="url(#topPosterWash)" />
+            <rect x="0" y="1175" width="1000" height="325" fill="url(#bottomPosterWash)" />
+            ${headlinePaths}
+            ${subPaths}
+            <rect x="${pLeft + 12}" y="${pTop + 16}" width="${pw}" height="${ph}" rx="16" fill="#2B1B2E" fill-opacity="0.18" />
+            <rect x="${pLeft - 6}" y="${pTop - 6}" width="${pw + 12}" height="${ph + 12}" rx="14" fill="#FFFFFF" stroke="#E996B6" stroke-width="3" />
+            ${chipsSvg}
+          </svg>`;
+
+          fullBleedBg = await sharp(fullBleedBg)
+            .composite([
+              { input: Buffer.from(posterOverlaySvg), top: 0, left: 0 },
+              { input: pageBuf, top: pTop, left: pLeft },
+            ])
+            .png({ quality: 92 })
+            .toBuffer();
+        } else if (activeStyleMode === 'page_transform') {
+          const transformedPage = await getRedesignedPageBuffer(attemptStyle, sharpPageSrc);
+          const pMeta = await sharp(transformedPage).metadata();
+          const pw = pMeta.width || 760;
+          const ph = pMeta.height || 1080;
+          const pLeft = Math.round((1000 - pw) / 2);
+          const pTop = Math.round(215 + (1140 - ph) / 2);
+          const headerFit = fitWrappedText(fonts.display, effectiveHeadline, [40, 34], 820, 1);
+          const headerPath = renderVectorText(
+            fonts.display,
+            headerFit.lines[0] || product.name.slice(0, 36),
+            500,
+            116,
+            headerFit.fontSize,
+            style.textHex,
+            'center'
+          );
+          const subTagPath = renderVectorText(
+            fonts.bold,
+            `${verifiedFormatLabel} · DESIGNED EDITION`,
+            500,
+            154,
+            17,
+            accent,
+            'center',
+            3.5
+          );
+          const footerPath = renderVectorText(
+            fonts.body,
+            wrapLinesForFont(fonts.body, buildPhotoDescription(), 20, 780, 1)[0] || '',
+            500,
+            1432,
+            20,
+            style.mutedTextHex,
+            'center'
+          );
+          const pageOverlaySvg = `
+          <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
+            <rect x="42" y="42" width="916" height="1416" rx="24" fill="#FFFFFF" fill-opacity="0.84" stroke="${accent}" stroke-opacity="0.38" stroke-width="2.5" />
+            <rect x="56" y="56" width="888" height="1388" rx="18" fill="none" stroke="${accent}" stroke-opacity="0.18" stroke-width="1.5" />
+            ${headerPath}
+            ${subTagPath}
+            <line x1="340" y1="176" x2="660" y2="176" stroke="${accent}" stroke-width="2" opacity="0.45" />
+            <rect x="${pLeft + 12}" y="${pTop + 16}" width="${pw}" height="${ph}" rx="14" fill="${style.scrimHex}" fill-opacity="0.14" />
+            <rect x="${pLeft - 5}" y="${pTop - 5}" width="${pw + 10}" height="${ph + 10}" rx="12" fill="#FFFFFF" stroke="${accent}" stroke-opacity="0.45" stroke-width="3" />
+            ${footerPath}
+          </svg>`;
+
+          fullBleedBg = await sharp(fullBleedBg)
+            .composite([
+              { input: Buffer.from(pageOverlaySvg), top: 0, left: 0 },
+              { input: transformedPage, top: pTop, left: pLeft },
+            ])
+            .png({ quality: 92 })
+            .toBuffer();
+        }
       }
 
       const candidatePinBuf = overlaySvg
@@ -1906,7 +2097,7 @@ export async function generatePinImageWithQuality(params: {
     const canKeepAiRender =
       Boolean(bestPinBuf) &&
       (activeStyleMode !== 'minimalist_ad'
-        ? bestScore >= 4
+        ? bestScore >= 6
         : Boolean(
             bestReport?.checkedWithAi &&
               (bestReport?.approved || bestScore >= minPassScore || (Boolean(rawCustomPrompt) && bestScore >= 6))
@@ -2117,12 +2308,7 @@ export async function generatePinImageWithQuality(params: {
   }
 
   if (activeStyleMode === 'page_transform' && productImgBuf) {
-    const transformedPage = await sharp(productImgBuf)
-      .resize(820, 1140, { fit: 'inside', withoutEnlargement: false })
-      .modulate({ saturation: 1.08, brightness: 1.01 })
-      .sharpen({ sigma: 0.75 })
-      .png()
-      .toBuffer();
+    const transformedPage = await getRedesignedPageBuffer(style, productImgBuf);
     const pMeta = await sharp(transformedPage).metadata();
     const pw = pMeta.width || 760;
     const ph = pMeta.height || 1080;
