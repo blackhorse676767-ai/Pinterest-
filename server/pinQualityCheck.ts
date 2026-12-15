@@ -19,6 +19,7 @@ export interface PinQualityCheckOptions {
   allowHumanHands?: boolean;
   expectBottomHeadline?: boolean;
   customPromptHint?: string | null;
+  minScore?: number;
 }
 
 export function readPinFileBuffer(imagePath: string): Buffer | null {
@@ -85,25 +86,26 @@ Only score 8-10 and set approved = true if it looks like a believable, high-reso
 
 This style is an ILLUSTRATED GRAPHIC-DESIGN POSTER (with pastel pink/purple/yellow/mint/blue accents, decorative arrows/stars/hearts, paper textures, feature labels, and a central planner page) — NOT a plain desk photograph.
 
-FAIL this image immediately (approved = false, score <= 5) ONLY if you spot these defects:
-1. SEVERE AI GIBBERISH OR CORRUPTED TEXT: Unreadable garbled pseudo-letters, corrupted overlapping text blocks, or mangled headlines.
-2. MISSING CENTRAL PLANNER PREVIEW OR COLLAGE MESS: No recognizable planner page showcase, or chaotic split-screen clutter with broken/warped elements.
-3. POOR LEGIBILITY / BLANK REGIONS: Large blank corrupted patches, clipped central design, or obvious watermarks.
+Note: Small decorative labels or miniature text inside the central planner preview naturally have slight AI softness; do NOT fail an attractive poster for minor micro-text imperfection.
+FAIL this image (approved = false, score <= 4) ONLY if:
+1. WRONG STYLE OR MISSING POSTER ELEMENTS: Looks like a plain dark desk photo instead of a colourful pastel promotional poster, or has no planner page showcase.
+2. SEVERE CORRUPTION OR GIBBERISH HEADLINE: Huge mangled/corrupted main headline or unreadable broken layout.
+3. COLLAGE OR BLANK: Chaotic multi-photo grid, obvious watermarks, or large blank corrupted patches.
 
-Score 8-10 and set approved = true if the poster looks like a polished, joyful, commercially attractive Etsy bestseller promotional graphic with balanced pastel design, clear planner page, and readable marketing layout. Return strictly valid JSON.`;
+Score 7-10 and set approved = true if the poster looks like a joyful, colourful, commercially appealing Etsy promotional graphic. Return strictly valid JSON.`;
   }
 
   if (styleMode === 'page_transform') {
     return `You are a digital planner designer auditing a 1000x1500 AI-TRANSFORMED PLANNER PAGE image for "${productName}".
 
-This image should be a single polished, commercially marketable digital planner PAGE design (upgraded typography, spacing, layout hierarchy, harmonious theme colors, subtle decorative borders/icons), NOT a desk/tablet photograph and NOT a dark marketing banner.
+This image should look like a polished, visually upgraded standalone digital planner PAGE design (improved typography, spacing, layout hierarchy, harmonious theme colors, subtle decorative borders/icons), NOT a desk/tablet photograph and NOT a dark marketing banner.
 
-FAIL this image immediately (approved = false, score <= 5) ONLY if you spot these defects:
-1. GIBBERISH OR UNREADABLE TEXT: Severe AI pseudo-letters, garbled headings, or corrupted words inside boxes/trackers.
-2. BROKEN LAYOUT OR CLIPPING: Headings cut off at edges, overlapping/illegible tables, or completely blank/empty sheet.
-3. UNRELATED MOCKUP SCENE: Wait—if it turned into an unrelated photo of food/people instead of a usable planner page, reject it.
+Note: Tiny grid lines or secondary planner labels may have slight AI softness; focus on overall visual design and clean structure.
+FAIL this image (approved = false, score <= 4) ONLY if:
+1. WRONG FORMAT: It turned into an unrelated scene (food, people, desk flatlay) instead of a planner page design.
+2. SEVERELY CORRUPTED OR BLANK: Blank sheet, smeared/melted boxes, or severe edge clipping.
 
-Score 8-10 and set approved = true if the transformed page is clean, sharp, well-aligned, visually attractive, and ready to showcase as a premium Etsy planner page. Return strictly valid JSON.`;
+Score 7-10 and set approved = true if the transformed page looks clean, attractive, well-structured, and visually upgraded. Return strictly valid JSON.`;
   }
 
   if (styleMode === 'custom_freeform') {
@@ -215,7 +217,9 @@ export async function inspectPinImageQuality(
 
     const score = Math.max(1, Math.min(10, Math.round(Number(parsed.score ?? 5))));
     const issues = Array.isArray(parsed.issues) ? parsed.issues.map(String).filter(Boolean).slice(0, 5) : [];
-    const approved = Boolean(parsed.approved) && score >= 8;
+    const effectiveMinScore =
+      options?.minScore ?? (options?.styleMode && options.styleMode !== 'minimalist_ad' ? 6 : 8);
+    const approved = Boolean(parsed.approved) && score >= effectiveMinScore;
 
     return {
       approved,

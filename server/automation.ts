@@ -56,11 +56,13 @@ export async function ensurePinPassesQualityCheck(pin: GeneratedPin): Promise<{
   const pinBuf = readPinFileBuffer(pin.imagePath);
   const effectivePrompt = settings.customImagePrompt || settings.generatorCustomImagePrompt || null;
   const inferredStyleMode = inferStyleModeFromStyleName(pin.styleName);
+  const styleMinScore = inferredStyleMode && inferredStyleMode !== 'minimalist_ad' ? 6 : 8;
   const initialQaOptions = {
     styleMode: inferredStyleMode,
     allowHumanHands: promptAllowsHumanHands(effectivePrompt, inferredStyleMode),
     expectBottomHeadline: (inferredStyleMode ?? 'minimalist_ad') === 'minimalist_ad',
     customPromptHint: effectivePrompt,
+    minScore: styleMinScore,
   };
 
   const report: PinQualityReport = pinBuf
@@ -73,7 +75,7 @@ export async function ensurePinPassesQualityCheck(pin: GeneratedPin): Promise<{
         checkedWithAi: false,
       };
 
-  if (report.approved && report.score >= 8) {
+  if (report.approved && report.score >= styleMinScore) {
     return { pin, report, regenerated: false };
   }
 
@@ -148,6 +150,7 @@ export async function ensurePinPassesQualityCheck(pin: GeneratedPin): Promise<{
           allowHumanHands: promptAllowsHumanHands(effectivePrompt, updatedStyleMode),
           expectBottomHeadline: (updatedStyleMode ?? 'minimalist_ad') === 'minimalist_ad',
           customPromptHint: effectivePrompt,
+          minScore: updatedStyleMode && updatedStyleMode !== 'minimalist_ad' ? 6 : 8,
         })
       : {
           approved: true,
@@ -524,7 +527,7 @@ export async function runDailyAutomationCycle(
       imageMode: settings.preferredImageMode,
       cloudflareModel: settings.cloudflareModel,
       pollinationsModel: settings.pollinationsModel,
-      customImagePrompt: settings.customImagePrompt || null,
+      customImagePrompt: settings.customImagePrompt || settings.generatorCustomImagePrompt || null,
       autoPublishIfEnabled: true,
       triggerSource,
     });

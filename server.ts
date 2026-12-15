@@ -426,6 +426,14 @@ async function startServer() {
             : referenceImageUrl.trim()
           : null;
 
+      const settings = getAutomationSettings();
+      const resolvedCustomPrompt =
+        customImagePrompt === undefined
+          ? settings.generatorCustomImagePrompt || settings.customImagePrompt || null
+          : typeof customImagePrompt === 'string'
+          ? clampCustomImagePrompt(customImagePrompt) || null
+          : null;
+
       const targetProductId = resolvedSelectionMode === 'specific' ? productId ?? null : null;
       const result = await runPinGenerationForProduct({
         productId: targetProductId,
@@ -435,7 +443,7 @@ async function startServer() {
         referenceImageUrl: cleanReferenceUrl,
         cloudflareModel: typeof cloudflareModel === 'string' ? cloudflareModel.trim().slice(0, 120) : undefined,
         pollinationsModel: typeof pollinationsModel === 'string' ? pollinationsModel.trim().slice(0, 120) : undefined,
-        customImagePrompt: typeof customImagePrompt === 'string' ? clampCustomImagePrompt(customImagePrompt) || null : null,
+        customImagePrompt: resolvedCustomPrompt,
         autoPublishIfEnabled: false,
         forceAutoPublish: autoPublish === true,
         triggerSource: 'manual',

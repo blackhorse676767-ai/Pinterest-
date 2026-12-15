@@ -482,9 +482,9 @@ export function detectCustomPromptStylePlan(
 
   const pool: PromotionalStyleMode[] = [];
   if (hasLifestyle) pool.push('lifestyle_mockup');
-  if (hasMinimalist) pool.push('minimalist_ad');
   if (hasColourful) pool.push('colourful_poster');
   if (hasPageTransform) pool.push('page_transform');
+  if (hasMinimalist) pool.push('minimalist_ad');
 
   if (pool.length >= 2) {
     const startIdx = Math.abs(rotationOffset) % pool.length;

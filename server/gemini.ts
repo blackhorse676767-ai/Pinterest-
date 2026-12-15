@@ -6,6 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import type { EtsyProduct, ImageSourceMode } from '../src/types.ts';
 import { PINS_DIR, UPLOADS_DIR } from './db.ts';
+import { signMediaUrl } from './auth.ts';
 import { extractSharpScreenContent, restoreSharpScreenOntoScene, type ExtractedScreen } from './screenRestore.ts';
 import { formatReadableAiError, generateGeminiWithFallback } from './geminiRetry.ts';
 import {
@@ -1241,26 +1242,55 @@ export async function generatePinImageWithQuality(params: {
         );
       };
 
-      const candidates: Array<{ model: string; prompt: string }> = [];
+      const publicBaseUrl = (() => {
+        const raw =
+          process.env.APP_URL?.trim() ||
+          (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN.trim()}` : '');
+        return raw ? raw.replace(/\/+$/, '') : '';
+      })();
+
+      const resolvePublicRefUrl = (): string | null => {
+        const rawSrc =
+          sourceImageUrl ||
+          (product.pdfPages.length > 0 ? product.pdfPages[Math.max(0, conceptIndex - 1) % product.pdfPages.length] : product.images[0]) ||
+          null;
+        if (!rawSrc) return null;
+        if (rawSrc.startsWith('https://')) return rawSrc;
+        if (rawSrc.startsWith('/media/') && publicBaseUrl.startsWith('https://')) {
+          return `${publicBaseUrl}${signMediaUrl(rawSrc)}`;
+        }
+        return null;
+      };
+
+      const publicRefUrl = resolvePublicRefUrl();
+      const supportsImageInput = (modelId: string): boolean =>
+        /\b(klein|kontext|flux-2-flex|mai-image-2)\b/i.test(modelId);
+
+      const candidates: Array<{ model: string; prompt: string; refUrl?: string | null }> = [];
 
       if (envPollinationsModel) {
         candidates.push({
           model: envPollinationsModel,
           prompt: backdropPrompt,
+          refUrl: supportsImageInput(envPollinationsModel) ? publicRefUrl : null,
         });
       }
       if (envPollinationsModel !== 'flux') {
-        candidates.push({ model: 'flux', prompt: backdropPrompt });
+        candidates.push({ model: 'flux', prompt: backdropPrompt, refUrl: null });
       }
       if (envPollinationsModel !== 'zimage') {
-        candidates.push({ model: 'zimage', prompt: backdropPrompt });
+        candidates.push({ model: 'zimage', prompt: backdropPrompt, refUrl: null });
       }
 
       let lastErr: unknown = null;
       for (const candidate of candidates) {
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
-            return await callPollinations(candidate.model, candidate.prompt, null);
+            return await callPollinations(
+              candidate.model,
+              candidate.prompt,
+              attempt === 0 ? candidate.refUrl ?? null : null
+            );
           } catch (err) {
             lastErr = err;
             const errMsg = err instanceof Error ? err.message : String(err);
@@ -1562,7 +1592,7 @@ export async function generatePinImageWithQuality(params: {
     const overlaySvg = applyBottomScrim ? renderBottomEditorialScrimSvg(buildPhotoDescription()) : null;
     const shouldRequireScreenRestore = activeStyleMode === 'minimalist_ad';
     const shouldAttemptSoftScreenRestore = activeStyleMode === 'lifestyle_mockup';
-    const minPassScore = activeStyleMode === 'minimalist_ad' ? 8 : 7;
+    const minPassScore = activeStyleMode === 'minimalist_ad' ? 8 : 6;
 
     let bestPinBuf: Buffer | null = null;
     let bestScore = -1;
@@ -1595,16 +1625,16 @@ export async function generatePinImageWithQuality(params: {
           );
           if (restoreResult.restored) {
             fullBleedBg = restoreResult.buf;
-          } else if (shouldRequireScreenRestore) {
+          } else if (shouldRequireScreenRestore && restoreResult.reason === 'not_found') {
             console.warn(
-              `[screenRestore] ${mode} attempt ${attempt + 1}/${maxQaAttempts} could not project clean ${presentationMedium} (${restoreResult.reason ?? 'unknown'}); retrying.`
+              `[screenRestore] ${mode} attempt ${attempt + 1}/${maxQaAttempts} did not render ${presentationMedium} (${restoreResult.reason}); retrying.`
             );
             if (attempt < maxQaAttempts - 1) {
               screenRestoredOk = false;
             } else {
               const blurredBg = await sharp(fullBleedBg)
-                .blur(14)
-                .modulate({ brightness: 0.78, saturation: 0.92 })
+                .blur(10)
+                .modulate({ brightness: 0.85, saturation: 0.94 })
                 .png()
                 .toBuffer();
               fullBleedBg = isPaperMedium
@@ -1612,11 +1642,11 @@ export async function generatePinImageWithQuality(params: {
                 : await compositeStudioTabletOntoBackdrop(blurredBg, extractedScreen);
             }
           }
-          // For lifestyle_mockup when hand/stylus occludes or angles screen: preserve the authentic AI lifestyle photo!
-        } else if (shouldRequireScreenRestore) {
+          // Preserve authentic AI scenes (angled/hand-occluded) when a planner/tablet was already rendered
+        } else if (shouldRequireScreenRestore && !rawCustomPrompt) {
           const blurredBg = await sharp(fullBleedBg)
-            .blur(12)
-            .modulate({ brightness: 0.82, saturation: 0.94 })
+            .blur(10)
+            .modulate({ brightness: 0.86, saturation: 0.94 })
             .png()
             .toBuffer();
           fullBleedBg = isPaperMedium
@@ -1657,6 +1687,7 @@ export async function generatePinImageWithQuality(params: {
           allowHumanHands: allowHands,
           expectBottomHeadline: applyBottomScrim,
           customPromptHint: focusedUserDirection || rawCustomPrompt || null,
+          minScore: minPassScore,
         }
       );
       if (qa.score > bestScore) {
@@ -1681,10 +1712,13 @@ export async function generatePinImageWithQuality(params: {
       );
     }
 
-    if (
-      bestPinBuf &&
-      ((bestReport?.checkedWithAi && (bestReport?.approved || bestScore >= minPassScore)) || !productImgBuf)
-    ) {
+    const canKeepAiRender =
+      Boolean(bestPinBuf) &&
+      (activeStyleMode !== 'minimalist_ad'
+        ? bestScore >= 4
+        : Boolean(bestReport?.checkedWithAi && (bestReport?.approved || bestScore >= minPassScore)) || !productImgBuf);
+
+    if (bestPinBuf && canKeepAiRender) {
       await sharp(bestPinBuf).toFile(outputPath);
       return {
         imagePath: `/media/pins/${filename}`,
@@ -1784,43 +1818,171 @@ export async function generatePinImageWithQuality(params: {
     };
   }
 
+  if (activeStyleMode === 'lifestyle_mockup' && productImgBuf) {
+    const rawPage = await sharp(productImgBuf)
+      .resize(620, 820, { fit: 'inside', withoutEnlargement: false })
+      .sharpen({ sigma: 0.55 })
+      .png()
+      .toBuffer();
+    const pm = await sharp(rawPage).metadata();
+    const pw = pm.width || 560;
+    const ph = pm.height || 760;
+    const bezel = 20;
+    const tabletW = pw + bezel * 2;
+    const tabletH = ph + bezel * 2;
+
+    const tiltedTablet = await sharp({
+      create: {
+        width: tabletW,
+        height: tabletH,
+        channels: 4,
+        background: { r: 24, g: 22, b: 26, alpha: 1 },
+      },
+    })
+      .composite([{ input: rawPage, top: bezel, left: bezel }])
+      .png()
+      .toBuffer();
+
+    const rotatedTablet = await sharp(tiltedTablet)
+      .rotate(-5, { background: { r: 0, g: 0, b: 0, alpha: 0 } })
+      .png()
+      .toBuffer();
+    const rm = await sharp(rotatedTablet).metadata();
+    const rw = rm.width || tabletW + 60;
+    const rh = rm.height || tabletH + 60;
+    const tLeft = Math.round((1000 - rw) / 2);
+    const tTop = Math.round(310 + (940 - rh) / 2);
+
+    const lifestyleHeadlineFit = fitWrappedText(fonts.display, effectiveHeadline, [48, 44, 40], 840, 2);
+    const lifestyleHeadlinePaths = lifestyleHeadlineFit.lines
+      .map((line, idx) =>
+        renderVectorText(fonts.display, line, 80, 128 + idx * 58, lifestyleHeadlineFit.fontSize, style.textHex, 'left')
+      )
+      .join('\n');
+    const lifestyleKicker = renderVectorText(
+      fonts.bold,
+      `${verifiedFormatLabel} · LIFESTYLE PREVIEW`,
+      80,
+      78,
+      18,
+      accent,
+      'left',
+      3
+    );
+    const captionFit = fitWrappedText(fonts.body, buildPhotoDescription(), [22, 20], 820, 2);
+    const captionPaths = captionFit.lines
+      .map((line, idx) =>
+        renderVectorText(fonts.body, line, 500, 1365 + idx * 32, captionFit.fontSize, style.mutedTextHex, 'center')
+      )
+      .join('\n');
+
+    const lifestyleBgSvg = `
+    <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="lifestyleDeskGrad" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="${bgTint}" />
+          <stop offset="55%" stop-color="${style.surfaceHex}" />
+          <stop offset="100%" stop-color="#EDE2D8" />
+        </linearGradient>
+        <linearGradient id="sunbeam" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.45" />
+          <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+        </linearGradient>
+      </defs>
+      <rect width="1000" height="1500" fill="url(#lifestyleDeskGrad)" />
+      <polygon points="0,0 620,0 1000,980 280,1500 0,1500" fill="url(#sunbeam)" />
+      <!-- Decorative ceramic cup & botanical ring on upper right -->
+      <circle cx="885" cy="145" r="88" fill="#E6D5C7" opacity="0.55" />
+      <circle cx="885" cy="145" r="64" fill="#FFFFFF" opacity="0.82" />
+      <circle cx="885" cy="145" r="50" fill="#B57B52" opacity="0.72" />
+      <!-- Subtle pen / stylus prop beside tablet -->
+      <g transform="translate(835, 620) rotate(14)">
+        <rect x="0" y="0" width="16" height="360" rx="8" fill="#FFFFFF" stroke="#D5C8BE" stroke-width="2" />
+        <polygon points="2,360 14,360 8,384" fill="#B89F8D" />
+      </g>
+      <!-- Angled soft shadow behind tablet -->
+      <g transform="translate(${tLeft + 26}, ${tTop + 32}) rotate(-5)">
+        <rect x="30" y="30" width="${tabletW}" height="${tabletH}" rx="28" fill="#2A1C16" fill-opacity="0.18" />
+      </g>
+      ${lifestyleKicker}
+      ${lifestyleHeadlinePaths}
+      ${captionPaths}
+    </svg>`;
+
+    await sharp(Buffer.from(lifestyleBgSvg))
+      .composite([{ input: rotatedTablet, top: Math.max(220, tTop), left: Math.max(20, tLeft) }])
+      .png({ quality: 92 })
+      .toFile(outputPath);
+
+    return {
+      imagePath: `/media/pins/${filename}`,
+      qualityReport: null,
+      styleNameUsed: styleLabel,
+      fellBackToEditorial: mode !== 'editorial_composite',
+    };
+  }
+
   if (activeStyleMode === 'page_transform' && productImgBuf) {
     const transformedPage = await sharp(productImgBuf)
-      .resize(840, 1210, { fit: 'inside', withoutEnlargement: false })
-      .modulate({ saturation: 1.06 })
-      .sharpen({ sigma: 0.7 })
+      .resize(820, 1140, { fit: 'inside', withoutEnlargement: false })
+      .modulate({ saturation: 1.08, brightness: 1.01 })
+      .sharpen({ sigma: 0.75 })
       .png()
       .toBuffer();
     const pMeta = await sharp(transformedPage).metadata();
-    const pw = pMeta.width || 780;
-    const ph = pMeta.height || 1140;
+    const pw = pMeta.width || 760;
+    const ph = pMeta.height || 1080;
     const pLeft = Math.round((1000 - pw) / 2);
-    const pTop = Math.round(165 + (1210 - ph) / 2);
+    const pTop = Math.round(215 + (1140 - ph) / 2);
+    const headerFit = fitWrappedText(fonts.display, effectiveHeadline, [40, 34], 820, 1);
     const headerPath = renderVectorText(
-      fonts.bold,
-      (product.name || 'DESIGNED PLANNER PAGE').toUpperCase().slice(0, 44),
+      fonts.display,
+      headerFit.lines[0] || product.name.slice(0, 36),
       500,
-      104,
-      20,
+      116,
+      headerFit.fontSize,
+      style.textHex,
+      'center'
+    );
+    const subTagPath = renderVectorText(
+      fonts.bold,
+      `${verifiedFormatLabel} · DESIGNED EDITION`,
+      500,
+      154,
+      17,
       accent,
       'center',
-      3
+      3.5
+    );
+    const footerPath = renderVectorText(
+      fonts.body,
+      wrapLinesForFont(fonts.body, buildPhotoDescription(), 20, 780, 1)[0] || '',
+      500,
+      1432,
+      20,
+      style.mutedTextHex,
+      'center'
     );
     const transformedSvg = `
     <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
       <defs>
-        <linearGradient id="pageTransformCanvas" x1="0" y1="0" x2="0" y2="1">
+        <linearGradient id="pageTransformCanvas" x1="0" y1="0" x2="1" y2="1">
           <stop offset="0%" stop-color="${bgTint}" />
           <stop offset="50%" stop-color="#FFFFFF" />
           <stop offset="100%" stop-color="${style.surfaceHex}" />
         </linearGradient>
       </defs>
       <rect width="1000" height="1500" fill="url(#pageTransformCanvas)" />
-      <rect x="44" y="44" width="912" height="1412" rx="22" fill="none" stroke="${accent}" stroke-opacity="0.28" stroke-width="2" />
+      <rect x="38" y="38" width="924" height="1424" rx="28" fill="none" stroke="${accent}" stroke-opacity="0.32" stroke-width="2.5" />
+      <rect x="52" y="52" width="896" height="1396" rx="20" fill="none" stroke="${accent}" stroke-opacity="0.16" stroke-width="1.5" />
+      <circle cx="96" cy="96" r="10" fill="${accent}" opacity="0.28" />
+      <circle cx="904" cy="96" r="10" fill="${accent}" opacity="0.28" />
       ${headerPath}
-      <line x1="360" y1="126" x2="640" y2="126" stroke="${accent}" stroke-width="2" opacity="0.5" />
-      <rect x="${pLeft + 10}" y="${pTop + 14}" width="${pw}" height="${ph}" rx="12" fill="${style.scrimHex}" fill-opacity="0.12" />
-      <rect x="${pLeft - 3}" y="${pTop - 3}" width="${pw + 6}" height="${ph + 6}" rx="10" fill="#FFFFFF" stroke="${accent}" stroke-opacity="0.35" stroke-width="2.5" />
+      ${subTagPath}
+      <line x1="340" y1="176" x2="660" y2="176" stroke="${accent}" stroke-width="2" opacity="0.45" />
+      <rect x="${pLeft + 12}" y="${pTop + 16}" width="${pw}" height="${ph}" rx="14" fill="${style.scrimHex}" fill-opacity="0.14" />
+      <rect x="${pLeft - 5}" y="${pTop - 5}" width="${pw + 10}" height="${ph + 10}" rx="12" fill="#FFFFFF" stroke="${accent}" stroke-opacity="0.45" stroke-width="3" />
+      ${footerPath}
     </svg>`;
 
     await sharp(Buffer.from(transformedSvg))
