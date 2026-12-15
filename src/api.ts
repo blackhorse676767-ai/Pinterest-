@@ -131,6 +131,7 @@ export const api = {
     referenceImageUrl?: string | null;
     cloudflareModel?: string;
     pollinationsModel?: string;
+    customImagePrompt?: string | null;
     autoPublish?: boolean;
   }) =>
     apiRequest<{
@@ -171,7 +172,7 @@ export const api = {
   regeneratePinImage: (
     id: number,
     imageMode: ImageSourceMode,
-    options?: { cloudflareModel?: string; pollinationsModel?: string }
+    options?: { cloudflareModel?: string; pollinationsModel?: string; customImagePrompt?: string | null }
   ) =>
     apiRequest<{ pin: GeneratedPin; qualityReport?: PinQualityReport | null }>(`/api/pins/${id}/regenerate-image`, {
       method: 'POST',

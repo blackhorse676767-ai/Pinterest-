@@ -125,7 +125,8 @@ export async function analyzeProductAndCreateConcepts(
   product: EtsyProduct,
   count: number,
   existingSignatures: { seoTitle: string; conceptName: string }[],
-  conceptPlans?: ConceptGenerationPlan[]
+  conceptPlans?: ConceptGenerationPlan[],
+  customImagePrompt?: string | null
 ): Promise<ProductPinAnalysis> {
   const ai = getGeminiClient();
 
@@ -152,6 +153,11 @@ export async function analyzeProductAndCreateConcepts(
           .join('\n')
       : '';
 
+  const trimmedCustomPrompt = typeof customImagePrompt === 'string' ? customImagePrompt.trim().slice(0, 500) : '';
+  const customDirectionNote = trimmedCustomPrompt
+    ? `User Custom Image Prompt (HIGH PRIORITY — reflect this requested background, lighting, colors, and props in every concept's visualPrompt while keeping the image clean and free of hands/faces/text overlays):\n"${trimmedCustomPrompt}"\n\n`
+    : '';
+
   const prompt = `You are a Pinterest SEO strategist and editorial art director specializing in digital PDF and printable products.
 
 Analyze this digital PDF product and generate ${count} DISTINCT Pinterest pin concepts:
@@ -161,7 +167,7 @@ Analyze this digital PDF product and generate ${count} DISTINCT Pinterest pin co
 - Main Keywords: ${product.keywords.join(', ')}
 - Product Description: ${product.description}
 
-${
+${customDirectionNote}${
   planInstructions
     ? `Assigned Page & Style Plan for each concept (FOLLOW CAREFULLY — inspect each attached page image and write that concept's copy specifically about what is visible on THAT page!):\n${planInstructions}\n`
     : ''
@@ -580,6 +586,7 @@ export async function generatePinImage1000x1500(params: {
   visualStyle?: PinVisualStyle | null;
   cloudflareModel?: string | null;
   pollinationsModel?: string | null;
+  customImagePrompt?: string | null;
   skipQualityCheck?: boolean;
 }): Promise<string> {
   const outcome = await generatePinImageWithQuality(params);
@@ -726,6 +733,7 @@ export async function generatePinImageWithQuality(params: {
   visualStyle?: PinVisualStyle | null;
   cloudflareModel?: string | null;
   pollinationsModel?: string | null;
+  customImagePrompt?: string | null;
   skipQualityCheck?: boolean;
 }): Promise<PinImageGenerationOutcome> {
   const {
@@ -738,6 +746,7 @@ export async function generatePinImageWithQuality(params: {
     visualStyle,
     cloudflareModel,
     pollinationsModel,
+    customImagePrompt,
     skipQualityCheck = false,
   } = params;
   const style = visualStyle ?? getStyleByNameOrId(concept.conceptName);
@@ -906,8 +915,19 @@ export async function generatePinImageWithQuality(params: {
       .replace(/\s{2,}/g, ' ')
       .trim();
 
+    const cleanCustomImagePrompt = (typeof customImagePrompt === 'string' ? customImagePrompt.trim().slice(0, 500) : '')
+      .replace(
+        /\b(typography|text\s+overlay|watermark|watermarks|hand|hands|finger|fingers|wrist|sleeve|face|faces)\b/gi,
+        ''
+      )
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+
     const buildScenePrompt = (targetStyle: PinVisualStyle, extraStrictFraming = false): string => {
       const sceneVariation = targetStyle.buildSceneDescription(subjectOrientationHint, presentationMedium);
+      const userCustomClause = cleanCustomImagePrompt
+        ? `CUSTOM IMAGE DIRECTION (FOLLOW CLOSELY): ${cleanCustomImagePrompt}. `
+        : '';
       const refContentDesc = visionReferenceSummary
         ? isPaperMedium
           ? `printed clearly on matte bright white A4/US Letter paper showing ${visionReferenceSummary}`
@@ -926,7 +946,7 @@ export async function generatePinImageWithQuality(params: {
         ? 'strictly NO tablets, NO iPads, NO laptops, NO phones, NO stylus, NO binder clips covering the page, NO human hands, NO fingers, NO wrists, NO faces, NO second open notebook with text, NO overlay typography, and NO watermarks'
         : 'strictly NO human hands, NO fingers, NO wrists, NO faces, NO second tablet, NO open notebooks with text, NO overlay typography, and NO watermarks';
 
-      return `Photorealistic 50mm f/1.8 DSLR vertical 2:3 overhead editorial studio photograph showcasing "${product.name}": ${sceneVariation} ${cleanSceneMood}. The ${subjectOrientationHint} is ${refContentDesc}. Color palette: ${targetStyle.paletteName}. ${framingGuard} Extend one continuous uniform tabletop surface smoothly all the way to the bottom edge (${forbiddenList}). Full-bleed edge-to-edge photograph.`.slice(
+      return `${userCustomClause}Photorealistic 50mm f/1.8 DSLR vertical 2:3 overhead editorial studio photograph showcasing "${product.name}": ${sceneVariation} ${cleanSceneMood}. The ${subjectOrientationHint} is ${refContentDesc}. Color palette: ${targetStyle.paletteName}. ${framingGuard} Extend one continuous uniform tabletop surface smoothly all the way to the bottom edge (${forbiddenList}). Full-bleed edge-to-edge photograph.`.slice(
         0,
         1500
       );

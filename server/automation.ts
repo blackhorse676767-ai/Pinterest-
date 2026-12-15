@@ -92,6 +92,7 @@ export async function ensurePinPassesQualityCheck(pin: GeneratedPin): Promise<{
     visualStyle: chosenStyle,
     cloudflareModel: settings.cloudflareModel,
     pollinationsModel: settings.pollinationsModel,
+    customImagePrompt: settings.customImagePrompt || null,
     skipQualityCheck: false,
   });
 
@@ -153,6 +154,7 @@ export async function runPinGenerationForProduct(options: {
   referenceImageUrl?: string | null;
   cloudflareModel?: string;
   pollinationsModel?: string;
+  customImagePrompt?: string | null;
   autoPublishIfEnabled?: boolean;
   forceAutoPublish?: boolean;
   triggerSource: 'manual' | 'scheduler';
@@ -162,6 +164,10 @@ export async function runPinGenerationForProduct(options: {
   const imageMode = options.imageMode ?? settings.preferredImageMode;
   const resolvedCloudflareModel = options.cloudflareModel ?? settings.cloudflareModel ?? '';
   const resolvedPollinationsModel = options.pollinationsModel ?? settings.pollinationsModel ?? '';
+  const cleanCustomImagePrompt =
+    typeof options.customImagePrompt === 'string' && options.customImagePrompt.trim()
+      ? options.customImagePrompt.trim().slice(0, 500)
+      : null;
 
   let rotationDecision: RotationSelectionDecision | null = null;
   let product: EtsyProduct | null = null;
@@ -215,7 +221,13 @@ export async function runPinGenerationForProduct(options: {
     medium: resolvePresentationMedium(product, undefined, idx + 1),
   }));
 
-  const analysis = await analyzeProductAndCreateConcepts(product, count, existingSignatures, conceptPlans);
+  const analysis = await analyzeProductAndCreateConcepts(
+    product,
+    count,
+    existingSignatures,
+    conceptPlans,
+    cleanCustomImagePrompt
+  );
   const batchId = `batch_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
   let pinterestStatus = await getPinterestStatus(false);
   if (pinterestStatus.connected && (settings.boardSelectionMode === 'smart' || Boolean(product.boardId))) {
@@ -302,6 +314,7 @@ export async function runPinGenerationForProduct(options: {
       visualStyle: plan?.style ?? null,
       cloudflareModel: resolvedCloudflareModel,
       pollinationsModel: resolvedPollinationsModel,
+      customImagePrompt: cleanCustomImagePrompt,
       skipQualityCheck: settings.autoQualityCheck === false,
     });
 
@@ -476,6 +489,7 @@ export async function runDailyAutomationCycle(
       imageMode: settings.preferredImageMode,
       cloudflareModel: settings.cloudflareModel,
       pollinationsModel: settings.pollinationsModel,
+      customImagePrompt: settings.customImagePrompt || null,
       autoPublishIfEnabled: true,
       triggerSource,
     });

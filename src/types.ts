@@ -122,6 +122,7 @@ export interface AutomationSettings {
   pollinationsConfigured?: boolean;
   cloudflareModel?: string;
   pollinationsModel?: string;
+  customImagePrompt?: string;
   scheduledProductId?: number | null;
   rotationCycleUsedIds?: number[];
   lastRotatedProductId?: number | null;

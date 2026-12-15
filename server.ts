@@ -379,7 +379,7 @@ async function startServer() {
   // AI Pin Generator
   app.post('/api/pins/generate', requireOwnerAuth, async (req, res) => {
     try {
-      const { productId, count, imageMode, useFairRotation, selectionMode, referenceImageUrl, cloudflareModel, pollinationsModel, autoPublish } = req.body as {
+      const { productId, count, imageMode, useFairRotation, selectionMode, referenceImageUrl, cloudflareModel, pollinationsModel, customImagePrompt, autoPublish } = req.body as {
         productId?: number;
         count?: 2 | 3;
         imageMode?: ImageSourceMode;
@@ -388,6 +388,7 @@ async function startServer() {
         referenceImageUrl?: string | null;
         cloudflareModel?: string;
         pollinationsModel?: string;
+        customImagePrompt?: string | null;
         autoPublish?: boolean;
       };
 
@@ -428,6 +429,7 @@ async function startServer() {
         referenceImageUrl: cleanReferenceUrl,
         cloudflareModel: typeof cloudflareModel === 'string' ? cloudflareModel.trim().slice(0, 120) : undefined,
         pollinationsModel: typeof pollinationsModel === 'string' ? pollinationsModel.trim().slice(0, 120) : undefined,
+        customImagePrompt: typeof customImagePrompt === 'string' ? customImagePrompt.trim().slice(0, 500) || null : null,
         autoPublishIfEnabled: false,
         forceAutoPublish: autoPublish === true,
         triggerSource: 'manual',
@@ -530,10 +532,11 @@ async function startServer() {
         return;
       }
 
-      const { imageMode, cloudflareModel, pollinationsModel } = req.body as {
+      const { imageMode, cloudflareModel, pollinationsModel, customImagePrompt } = req.body as {
         imageMode?: ImageSourceMode;
         cloudflareModel?: string;
         pollinationsModel?: string;
+        customImagePrompt?: string | null;
       };
       const mode: ImageSourceMode =
         imageMode === 'editorial_composite'
@@ -569,6 +572,7 @@ async function startServer() {
         visualStyle: freshStyle,
         cloudflareModel: typeof cloudflareModel === 'string' ? cloudflareModel.trim().slice(0, 120) : settings.cloudflareModel,
         pollinationsModel: typeof pollinationsModel === 'string' ? pollinationsModel.trim().slice(0, 120) : settings.pollinationsModel,
+        customImagePrompt: typeof customImagePrompt === 'string' ? customImagePrompt.trim().slice(0, 500) || null : null,
         skipQualityCheck: settings.autoQualityCheck === false,
       });
 
@@ -881,6 +885,7 @@ async function startServer() {
       autoQualityCheck: boolean;
       cloudflareModel: string;
       pollinationsModel: string;
+      customImagePrompt: string | null;
       scheduledProductId: number | null;
     }>;
 

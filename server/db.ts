@@ -267,6 +267,12 @@ try {
   // Column already exists
 }
 
+try {
+  db.exec(`ALTER TABLE automation_settings ADD COLUMN custom_image_prompt TEXT NOT NULL DEFAULT ''`);
+} catch {
+  // Column already exists
+}
+
 // Ensure singleton rows exist (default 19:00 PKT = 14:00 UTC)
 db.prepare(`
   INSERT OR IGNORE INTO automation_settings (id, enabled, pins_per_day, run_time_utc, timezone_label, publishing_mode, auto_publish_confirmed, preferred_image_mode)
@@ -822,6 +828,7 @@ export function getAutomationSettings(): AutomationSettings {
     pollinationsConfigured: Boolean(process.env.POLLINATIONS_API_KEY?.trim()),
     cloudflareModel: row.cloudflare_model ? String(row.cloudflare_model) : '',
     pollinationsModel: row.pollinations_model ? String(row.pollinations_model) : '',
+    customImagePrompt: row.custom_image_prompt ? String(row.custom_image_prompt) : '',
     scheduledProductId:
       row.scheduled_product_id !== null && row.scheduled_product_id !== undefined && Number(row.scheduled_product_id) > 0
         ? Number(row.scheduled_product_id)
@@ -908,6 +915,7 @@ export function updateAutomationSettings(patch: Partial<{
   autoQualityCheck: boolean;
   cloudflareModel: string;
   pollinationsModel: string;
+  customImagePrompt: string | null;
   scheduledProductId: number | null;
 }>): AutomationSettings {
   const current = getAutomationSettings();
@@ -972,6 +980,12 @@ export function updateAutomationSettings(patch: Partial<{
     typeof patch.pollinationsModel === 'string'
       ? patch.pollinationsModel.trim().slice(0, 120)
       : current.pollinationsModel ?? '';
+  const nextCustomImagePrompt =
+    patch.customImagePrompt === null
+      ? ''
+      : typeof patch.customImagePrompt === 'string'
+      ? patch.customImagePrompt.trim().slice(0, 500)
+      : current.customImagePrompt ?? '';
   const nextScheduledProductId =
     patch.scheduledProductId === null
       ? null
@@ -1060,6 +1074,7 @@ export function updateAutomationSettings(patch: Partial<{
          auto_quality_check = ?,
          cloudflare_model = ?,
          pollinations_model = ?,
+         custom_image_prompt = ?,
          scheduled_product_id = ?,
          next_scheduled_at = ?
      WHERE id = 1`
@@ -1081,6 +1096,7 @@ export function updateAutomationSettings(patch: Partial<{
     nextAutoQualityCheck ? 1 : 0,
     nextCloudflareModel,
     nextPollinationsModel,
+    nextCustomImagePrompt,
     nextScheduledProductId,
     nextScheduledAt
   );

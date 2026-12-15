@@ -71,6 +71,7 @@ export function DesignGalleryView({
   const [editBoardId, setEditBoardId] = useState('');
   const [cloudflareModel, setCloudflareModel] = useState(defaultCloudflareModel);
   const [pollinationsModel, setPollinationsModel] = useState(defaultPollinationsModel);
+  const [regenPrompt, setRegenPrompt] = useState('');
   const [busyId, setBusyId] = useState<number | null>(null);
   const [publishingBatch, setPublishingBatch] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
@@ -92,6 +93,7 @@ export function DesignGalleryView({
     setEditDesc(pin.seoDescription);
     setEditEtsyUrl(pin.etsyUrl);
     setEditBoardId(pin.boardId || defaultBoardId || '');
+    setRegenPrompt('');
     setFeedback(null);
   };
 
@@ -143,6 +145,7 @@ export function DesignGalleryView({
       const { pin: updated, qualityReport } = await api.regeneratePinImage(selectedPin.id, mode, {
         cloudflareModel: mode === 'cloudflare_ai' ? cloudflareModel : undefined,
         pollinationsModel: mode === 'pollinations_ai' ? pollinationsModel : undefined,
+        customImagePrompt: regenPrompt.trim() || undefined,
       });
       setSelectedPin(updated);
       const modeName =
@@ -554,6 +557,20 @@ export function DesignGalleryView({
                       ))}
                     </select>
                   </div>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-semibold text-[#6B5860]">
+                    Custom AI Image Prompt (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={500}
+                    value={regenPrompt}
+                    onChange={(e) => setRegenPrompt(e.target.value)}
+                    disabled={regenerating || checkingQuality}
+                    placeholder="Optional: describe desk, lighting, colors, props..."
+                    className="mt-1 w-full rounded-lg border border-[#DFD2C8] bg-white px-2.5 py-1.5 text-[11px] text-[#22181C] placeholder:text-[#9A8890] focus:border-[#C83E6B] focus:outline-none"
+                  />
                 </div>
               </div>
 

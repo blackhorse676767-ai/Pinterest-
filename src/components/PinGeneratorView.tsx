@@ -135,6 +135,7 @@ export function PinGeneratorView({
   const [autoPublish, setAutoPublish] = useState<boolean>(Boolean(autoPublishDefault && pinterestConnected));
   const [uploadingRef, setUploadingRef] = useState(false);
   const [referenceImageUrl, setReferenceImageUrl] = useState<string | null>(null);
+  const [customImagePrompt, setCustomImagePrompt] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<{
     product: EtsyProduct;
@@ -213,6 +214,7 @@ export function PinGeneratorView({
         referenceImageUrl,
         cloudflareModel: imageMode === 'cloudflare_ai' ? cloudflareModel : undefined,
         pollinationsModel: imageMode === 'pollinations_ai' ? pollinationsModel : undefined,
+        customImagePrompt: customImagePrompt.trim() || undefined,
         autoPublish,
       });
       setResult(data);
@@ -531,6 +533,41 @@ export function PinGeneratorView({
                     })}
                   </div>
                 )}
+              </div>
+
+              {/* Custom AI Image Prompt (Optional) */}
+              <div className="rounded-xl border border-[#EAE0D8] bg-[#FCF9F6] p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <label htmlFor="custom-image-prompt" className="block text-xs font-semibold text-[#22181C]">
+                      Custom AI Image Prompt (Optional)
+                    </label>
+                    <p className="text-[11px] text-[#6B5860]">
+                      Tell the AI how you want the desk, lighting, colors, or props to look. Leave empty to keep your existing automatic styles.
+                    </p>
+                  </div>
+                  {customImagePrompt.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setCustomImagePrompt('')}
+                      disabled={generating}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#DFD2C8] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#6B5860] hover:text-[#B91C1C]"
+                    >
+                      <X className="h-3 w-3" />
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <textarea
+                  id="custom-image-prompt"
+                  rows={2}
+                  maxLength={500}
+                  value={customImagePrompt}
+                  onChange={(e) => setCustomImagePrompt(e.target.value)}
+                  disabled={generating}
+                  placeholder="e.g., Warm oak desk with soft morning sunlight, iced matcha latte, fresh eucalyptus leaves, cozy minimalist aesthetic"
+                  className="w-full rounded-lg border border-[#DFD2C8] bg-white px-3 py-2 text-xs text-[#22181C] placeholder:text-[#9A8890] focus:border-[#C83E6B] focus:outline-none disabled:opacity-60"
+                />
               </div>
 
               {/* Auto-Publish Option */}

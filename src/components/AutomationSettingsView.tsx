@@ -73,6 +73,7 @@ export function AutomationSettingsView({
   );
   const [cloudflareModel, setCloudflareModel] = useState<string>(settings?.cloudflareModel ?? '');
   const [pollinationsModel, setPollinationsModel] = useState<string>(settings?.pollinationsModel ?? '');
+  const [customImagePrompt, setCustomImagePrompt] = useState<string>(settings?.customImagePrompt ?? '');
   const [scheduledProductId, setScheduledProductId] = useState<number | null>(settings?.scheduledProductId ?? null);
   const [boardSelectionMode, setBoardSelectionMode] = useState<BoardSelectionMode>(
     settings?.boardSelectionMode ?? 'smart'
@@ -114,6 +115,7 @@ export function AutomationSettingsView({
       setPreferredImageMode(settings.preferredImageMode);
       setCloudflareModel(settings.cloudflareModel ?? '');
       setPollinationsModel(settings.pollinationsModel ?? '');
+      setCustomImagePrompt(settings.customImagePrompt ?? '');
       setScheduledProductId(settings.scheduledProductId ?? null);
       setBoardSelectionMode(settings.boardSelectionMode);
       setAutoQualityCheck(settings.autoQualityCheck ?? true);
@@ -184,6 +186,7 @@ export function AutomationSettingsView({
         autoQualityCheck,
         cloudflareModel,
         pollinationsModel,
+        customImagePrompt: customImagePrompt.trim(),
         scheduledProductId,
       });
 
@@ -761,6 +764,32 @@ export function AutomationSettingsView({
                 </select>
               </div>
             )}
+
+            <div className="mt-3 rounded-xl border border-[#EAE0D8] bg-[#FAF6F2] p-3 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="auto-custom-image-prompt" className="block text-xs font-semibold text-[#22181C]">
+                  Automatic Custom AI Image Prompt (Optional)
+                </label>
+                {customImagePrompt.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setCustomImagePrompt('')}
+                    className="text-[11px] font-semibold text-[#6B5860] hover:text-[#B91C1C]"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+              <textarea
+                id="auto-custom-image-prompt"
+                rows={2}
+                maxLength={500}
+                value={customImagePrompt}
+                onChange={(e) => setCustomImagePrompt(e.target.value)}
+                placeholder="Optional: describe how scheduled & Run Now AI images should look (e.g., cozy oak desk, warm sunlight, matcha mug). Leave blank for varied automatic styles."
+                className="w-full rounded-lg border border-[#DFD2C8] bg-white px-3 py-2 text-xs text-[#22181C] placeholder:text-[#9A8890] focus:border-[#C83E6B] focus:outline-none"
+              />
+            </div>
           </div>
 
           {/* Board Selection Strategy */}
