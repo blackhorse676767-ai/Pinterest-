@@ -25,7 +25,6 @@ import { ProductLibraryView } from './components/ProductLibraryView';
 import type {
   AuthStatus,
   AutomationSettings,
-  CustomImagePromptPreset,
   DashboardSummary,
   EtsyProduct,
   GeneratedPin,
@@ -69,25 +68,18 @@ export default function App() {
   const [automation, setAutomation] = useState<AutomationSettings | null>(null);
   const [pinterest, setPinterest] = useState<PinterestStatus | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
-  const [savedPrompts, setSavedPrompts] = useState<CustomImagePromptPreset[]>([]);
   const [preselectedProductId, setPreselectedProductId] = useState<number | null>(null);
-
-  const refreshPrompts = useCallback(async () => {
-    const res = await api.getPrompts();
-    setSavedPrompts(res.prompts);
-  }, []);
 
   const refreshAll = useCallback(async (includeBoards = false) => {
     setLoading(true);
     try {
-      const [dashRes, prodRes, pinsRes, autoRes, pinStatusRes, histRes, promptsRes] = await Promise.all([
+      const [dashRes, prodRes, pinsRes, autoRes, pinStatusRes, histRes] = await Promise.all([
         api.getDashboard(),
         api.getProducts(),
         api.getPins('all'),
         api.getAutomation(),
         api.getPinterestStatus(includeBoards),
         api.getHistory(120),
-        api.getPrompts(),
       ]);
       setDashboard(dashRes);
       setProducts(prodRes.products);
@@ -96,7 +88,6 @@ export default function App() {
       setAutomation(autoRes.settings);
       setPinterest(pinStatusRes);
       setHistory(histRes.history);
-      setSavedPrompts(promptsRes.prompts);
     } finally {
       setLoading(false);
     }
@@ -203,7 +194,6 @@ export default function App() {
     setAutomation(null);
     setPinterest(null);
     setHistory([]);
-    setSavedPrompts([]);
     setAuthStatus((prev) => ({
       authenticated: false,
       configured: true,
@@ -596,8 +586,6 @@ export default function App() {
               defaultBoardName={pinterest?.selectedBoardName ?? null}
               autoPublishDefault={false}
               savedCustomImagePrompt={automation?.generatorCustomImagePrompt ?? ''}
-              savedPrompts={savedPrompts}
-              onPromptsChanged={refreshPrompts}
               onClearPreselect={() => setPreselectedProductId(null)}
               onGenerated={() => refreshAll(false)}
               onOpenGallery={() => handleNavigate('gallery')}
@@ -614,7 +602,6 @@ export default function App() {
               defaultBoardName={pinterest?.selectedBoardName ?? null}
               defaultCloudflareModel={automation?.cloudflareModel ?? ''}
               defaultPollinationsModel={automation?.pollinationsModel ?? ''}
-              savedPrompts={savedPrompts}
               onRefresh={() => refreshAll(false)}
               onGoToPinterest={() => handleNavigate('pinterest')}
             />
@@ -629,8 +616,6 @@ export default function App() {
               boards={pinterest?.boards ?? []}
               selectedBoardId={pinterest?.selectedBoardId ?? null}
               selectedBoardName={pinterest?.selectedBoardName ?? null}
-              savedPrompts={savedPrompts}
-              onPromptsChanged={refreshPrompts}
               onRefresh={() => refreshAll(false)}
               onRefreshPinterest={() => refreshPinterest(true)}
               onOpenProducts={() => handleNavigate('products')}

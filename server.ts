@@ -7,26 +7,27 @@ import sharp from 'sharp';
 import { createServer as createViteServer } from 'vite';
 import {
   addHistoryEntry,
-  createCustomPrompt,
   db,
-  deleteCustomPrompt,
   getAutomationSettings,
   getDashboardSummary,
   getPinById,
   getProductById,
   getRotationQueue,
-  listCustomPrompts,
   listHistory,
   listPins,
   listProducts,
   PINS_DIR,
   resetPdfRotationCycle,
   updateAutomationSettings,
-  updateCustomPrompt,
   UPLOADS_DIR,
 } from './server/db.ts';
 import { generatePinImageWithQuality, tryGetGeminiClient } from './server/gemini.ts';
-import { pickRandomPagesForProduct, pickVariedStyles } from './server/pinStyles.ts';
+import {
+  inferStyleModeFromStyleName,
+  pickRandomPagesForProduct,
+  pickVariedStyles,
+  promptAllowsHumanHands,
+} from './server/pinStyles.ts';
 import { clampCustomImagePrompt } from './src/promptLimits.ts';
 import { formatReadableAiError } from './server/geminiRetry.ts';
 import { inspectPinImageQuality, readPinFileBuffer } from './server/pinQualityCheck.ts';
@@ -553,6 +554,11 @@ async function startServer() {
           : 'gemini_ai';
 
       const settings = getAutomationSettings();
+      const effectiveCustomPrompt =
+        typeof customImagePrompt === 'string'
+          ? clampCustomImagePrompt(customImagePrompt) || null
+          : settings.generatorCustomImagePrompt || settings.customImagePrompt || null;
+      const inferredStyleMode = inferStyleModeFromStyleName(pin.styleName);
       const freshStyle = pickVariedStyles(1)[0];
       const randomPagePick = pickRandomPagesForProduct(product, 1, [pin.sourcePageLabel])[0];
       const imageOutcome = await generatePinImageWithQuality({
@@ -577,7 +583,8 @@ async function startServer() {
         visualStyle: freshStyle,
         cloudflareModel: typeof cloudflareModel === 'string' ? cloudflareModel.trim().slice(0, 120) : settings.cloudflareModel,
         pollinationsModel: typeof pollinationsModel === 'string' ? pollinationsModel.trim().slice(0, 120) : settings.pollinationsModel,
-        customImagePrompt: typeof customImagePrompt === 'string' ? clampCustomImagePrompt(customImagePrompt) || null : null,
+        customImagePrompt: effectiveCustomPrompt,
+        styleMode: inferredStyleMode,
         skipQualityCheck: settings.autoQualityCheck === false,
       });
 
@@ -615,8 +622,16 @@ async function startServer() {
       }
 
       const buf = readPinFileBuffer(pin.imagePath);
+      const settings = getAutomationSettings();
+      const effectivePrompt = settings.generatorCustomImagePrompt || settings.customImagePrompt || null;
+      const inferredStyleMode = inferStyleModeFromStyleName(pin.styleName);
       const report = buf
-        ? await inspectPinImageQuality(tryGetGeminiClient(), buf, pin.productName, pin.headlineOverlay)
+        ? await inspectPinImageQuality(tryGetGeminiClient(), buf, pin.productName, pin.headlineOverlay, 'tablet', {
+            styleMode: inferredStyleMode,
+            allowHumanHands: promptAllowsHumanHands(effectivePrompt, inferredStyleMode),
+            expectBottomHeadline: (inferredStyleMode ?? 'minimalist_ad') === 'minimalist_ad',
+            customPromptHint: effectivePrompt,
+          })
         : {
             approved: false,
             score: 1,
@@ -937,46 +952,6 @@ async function startServer() {
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Scheduler tick failed.' });
     }
-  });
-
-  // Saved Custom Image Prompts Library
-  app.get('/api/prompts', requireOwnerAuth, (_req, res) => {
-    res.json({ prompts: listCustomPrompts() });
-  });
-
-  app.post('/api/prompts', requireOwnerAuth, (req, res) => {
-    try {
-      const { name, promptText } = req.body as { name?: string; promptText?: string };
-      const prompt = createCustomPrompt(name || '', promptText || '');
-      res.status(201).json({ prompt });
-    } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to save prompt.' });
-    }
-  });
-
-  app.put('/api/prompts/:id', requireOwnerAuth, (req, res) => {
-    try {
-      const id = Number(req.params.id);
-      const { name, promptText } = req.body as { name?: string; promptText?: string };
-      const prompt = updateCustomPrompt(id, { name, promptText });
-      if (!prompt) {
-        res.status(404).json({ error: 'Prompt not found.' });
-        return;
-      }
-      res.json({ prompt });
-    } catch (err) {
-      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update prompt.' });
-    }
-  });
-
-  app.delete('/api/prompts/:id', requireOwnerAuth, (req, res) => {
-    const id = Number(req.params.id);
-    const deleted = deleteCustomPrompt(id);
-    if (!deleted) {
-      res.status(404).json({ error: 'Prompt not found.' });
-      return;
-    }
-    res.json({ deleted: true });
   });
 
   // History Log

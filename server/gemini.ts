@@ -8,7 +8,16 @@ import type { EtsyProduct, ImageSourceMode } from '../src/types.ts';
 import { PINS_DIR, UPLOADS_DIR } from './db.ts';
 import { extractSharpScreenContent, restoreSharpScreenOntoScene, type ExtractedScreen } from './screenRestore.ts';
 import { formatReadableAiError, generateGeminiWithFallback } from './geminiRetry.ts';
-import { CURATED_PIN_STYLES, getStyleByNameOrId, type PinPresentationMedium, type PinVisualStyle } from './pinStyles.ts';
+import {
+  CURATED_PIN_STYLES,
+  detectCustomPromptStylePlan,
+  getStyleByNameOrId,
+  getStyleModeLabel,
+  promptAllowsHumanHands,
+  type PinPresentationMedium,
+  type PinVisualStyle,
+  type PromotionalStyleMode,
+} from './pinStyles.ts';
 import { inspectPinImageQuality, type PinQualityReport } from './pinQualityCheck.ts';
 import { clampCustomImagePrompt } from '../src/promptLimits.ts';
 
@@ -59,6 +68,7 @@ export interface ConceptGenerationPlan {
   sourceUrl: string | null;
   style: PinVisualStyle;
   medium?: PinPresentationMedium;
+  styleMode?: PromotionalStyleMode;
 }
 
 export function resolvePresentationMedium(
@@ -139,27 +149,62 @@ export async function analyzeProductAndCreateConcepts(
           .join('\n')
       : 'None yet.';
 
+  const trimmedCustomPrompt = typeof customImagePrompt === 'string' ? clampCustomImagePrompt(customImagePrompt) : '';
+
+  const describeStyleModeForAnalysis = (mode: PromotionalStyleMode): string => {
+    switch (mode) {
+      case 'lifestyle_mockup':
+        return 'STYLE A (Realistic Lifestyle Mockup): Real-world photography showing the planner on a tablet/printed pages with natural human hands holding a stylus/pen, cozy desk accessories (coffee, plants, glasses, notebooks, stationery), natural daylight, realistic shadows, varied camera angle (no dark bottom gradient overlay).';
+      case 'minimalist_ad':
+        return 'STYLE B (Minimalist Premium Etsy Advertisement): Clean marble/stone/neutral desk background with coffee cup, pen, subtle flowers, soft natural lighting, dark translucent gradient at the bottom with large serif headline and short benefit-focused subtitle (no hands).';
+      case 'colourful_poster':
+        return 'STYLE C (Colourful Etsy Promotional Poster): Vibrant illustrated graphic-design Etsy bestseller advertisement with central planner page, pastel pink/purple/yellow/mint/blue accents, colourful feature labels, hand-drawn arrows, stars & hearts, paper textures, decorative illustrations, and bold marketing headline.';
+      case 'page_transform':
+        return 'STEP 7 (AI PDF Page Visual Transformation): Full-page upgraded planner page design recreating the exact attached PDF page—preserving every original heading, wording, tracker category, and table/writing layout while upgrading typography, spacing, visual hierarchy, complementary colours, tasteful decorative icons/borders, and subtle background.';
+      case 'custom_freeform':
+        return 'CUSTOM USER DIRECTION: Follow the user custom prompt aesthetic, framing, angle, lighting, props, and mood faithfully.';
+    }
+  };
+
   const planInstructions =
     conceptPlans && conceptPlans.length > 0
       ? conceptPlans
           .map((plan, idx) => {
             const pageNote = plan.pageLabel ? `Selected Page: ${plan.pageLabel}` : 'Selected Page: Product overview';
             const medium = plan.medium ?? resolvePresentationMedium(product, undefined, idx + 1);
+            const sMode: PromotionalStyleMode = plan.styleMode ?? 'minimalist_ad';
             const mediumNote =
-              medium === 'paper'
-                ? 'Presentation: Printed A4/US Letter Paper Sheet Flatlay (NO tablet/iPad)'
-                : 'Presentation: Hyperlinked Digital Tablet Mockup';
-            return `- Concept ${idx + 1}: ${pageNote} | ${mediumNote} | Visual Style: "${plan.style.name}" (${plan.style.paletteName}) | Palette hexes: accent ${plan.style.accentHex}, bgTint ${plan.style.bgTintHex} | Art direction: ${plan.style.getArtDirection(medium)}`;
+              sMode === 'page_transform'
+                ? 'Presentation: Full-Page Transformed Planner Sheet'
+                : sMode === 'colourful_poster'
+                ? 'Presentation: Illustrated Etsy Promotional Poster'
+                : medium === 'paper'
+                ? 'Presentation: Printed A4/US Letter Paper Sheet'
+                : 'Presentation: Digital Tablet Mockup';
+            return `- Concept ${idx + 1}: ${pageNote} | ${mediumNote} | Style Mode: ${describeStyleModeForAnalysis(sMode)} | Palette: "${plan.style.name}" (${plan.style.paletteName}; accent ${plan.style.accentHex}, bgTint ${plan.style.bgTintHex})`;
           })
           .join('\n')
       : '';
 
-  const trimmedCustomPrompt = typeof customImagePrompt === 'string' ? clampCustomImagePrompt(customImagePrompt) : '';
   const customDirectionNote = trimmedCustomPrompt
-    ? `User Custom Image Prompt (HIGH PRIORITY — reflect this requested background, lighting, colors, and props in every concept's visualPrompt while keeping the image clean and free of hands/faces/text overlays):\n"${trimmedCustomPrompt}"\n\n`
+    ? `User Custom Image Prompt (TOP PRIORITY — strictly honor the requested style(s), aesthetics, transformation instructions, and rules below):\n"""\n${trimmedCustomPrompt}\n"""\n\n`
     : '';
 
-  const prompt = `You are a Pinterest SEO strategist and editorial art director specializing in digital PDF and printable products.
+  const hasAnyHandsMode = Boolean(
+    conceptPlans?.some((p) => promptAllowsHumanHands(trimmedCustomPrompt, p.styleMode ?? 'minimalist_ad'))
+  );
+  const hasPosterOrTransform = Boolean(
+    conceptPlans?.some(
+      (p) => p.styleMode === 'colourful_poster' || p.styleMode === 'page_transform' || p.styleMode === 'custom_freeform'
+    )
+  );
+
+  const visualPromptRule =
+    hasAnyHandsMode || hasPosterOrTransform
+      ? '   - visualPrompt: Detailed art-direction prompt (2-4 sentences) specifically tailored to THIS concept’s assigned Style Mode and the user’s custom instructions. For Style A lifestyle mockups, include natural human hands using a stylus, angled desk photography, and real props. For Style B minimalist ads, describe the clean stone/neutral desk and NO hands/overlay text. For Style C colourful posters, describe pastel pink/purple/yellow/mint/blue accents, paper textures, hand-drawn arrows/stars/hearts, bold marketing layout around the central planner page. For Step 7 page transformation, describe how to visually upgrade this exact attached PDF page’s typography, spacing, theme colors, borders, and icons while preserving all original headings and structure.'
+      : '   - visualPrompt: Detailed prompt describing ONLY the physical desk/table surface, natural lighting, and fresh props matching the assigned style, presentation medium (printed paper flatlay vs digital tablet), and color palette. Strictly NEVER include human hands, faces, typography, text overlays, headlines, banners, or graphic space.';
+
+  const prompt = `You are a Pinterest SEO strategist, Etsy product photographer, and graphic designer specializing in digital PDF and printable planners.
 
 Analyze this digital PDF product and generate ${count} DISTINCT Pinterest pin concepts:
 - Product Name: ${product.name}
@@ -170,22 +215,22 @@ Analyze this digital PDF product and generate ${count} DISTINCT Pinterest pin co
 
 ${customDirectionNote}${
   planInstructions
-    ? `Assigned Page & Style Plan for each concept (FOLLOW CAREFULLY — inspect each attached page image and write that concept's copy specifically about what is visible on THAT page!):\n${planInstructions}\n`
+    ? `Assigned Page & Distinct Style Plan for each concept (FOLLOW EACH CONCEPT'S ASSIGNED STYLE MODE STRICTLY — never force different concepts into the same visual style! Inspect each attached page image and tailor that concept to what is visible on THAT page):\n${planInstructions}\n`
     : ''
 }Previously used titles and concepts for this product (DO NOT repeat or closely paraphrase any of these):
 ${existingList}
 
 Requirements:
-1. Identify 4 concise, high-converting selling points specific to this digital PDF product.
-2. Create ${count} completely distinct pin concepts — if a specific PDF page image is attached for a concept, tailor the headlineOverlay, subheadlineOverlay, seoTitle, seoDescription, and conceptAngle directly to what is actually shown on that specific page (e.g., habit tracker, weekly spread, budget log, meal planner, notes, cover, etc.) while honoring the assigned Visual Style & color palette.
+1. Identify 4 concise, high-converting selling points specific to this digital PDF product. Never invent hyperlinks, clickable tabs, editable features, printable formats, or bonus pages unless verified by the product details or attached PDF pages.
+2. Create ${count} completely distinct pin concepts — if a specific PDF page image is attached for a concept, tailor the headlineOverlay, subheadlineOverlay, seoTitle, seoDescription, and conceptAngle directly to what is actually shown on that specific page while honoring its assigned Style Mode & color palette.
 3. For each concept:
-   - conceptName: Short 2-4 word internal name reflecting the specific page & style (e.g., "Sage Weekly Spread" or "Oak Cafe Habit Page").
+   - conceptName: Short 2-5 word internal name reflecting the specific page & assigned style (e.g., "Lifestyle Stylus Daily Spread" or "Colourful Habit Poster").
    - conceptAngle: 1 sentence explaining the marketing angle and audience hook for this specific page.
-   - visualPrompt: Detailed prompt describing ONLY the physical desk/table surface, natural lighting, and fresh props matching the assigned style, presentation medium (printed paper flatlay vs digital tablet), and color palette. Strictly NEVER include human hands, faces, typography, text overlays, headlines, banners, or graphic space.
+${visualPromptRule}
    - headlineOverlay: Punchy 4-8 word pin headline tailored to this specific page. Always non-empty. Strictly NEVER add "Pic 1", "Pic 2", "Photo 1", "Page 1", or "#1" numbering.
-   - subheadlineOverlay: Clear, descriptive 10-18 word product description for the pin graphic explaining what is on this page and its benefit. No URLs, hashtags, or pic/page numbers.
-   - seoTitle: REQUIRED non-empty high-converting Pinterest SEO title (35-90 characters, max 95 characters, natural English describing this specific printable page). Strictly NEVER include "Pic 1", "Pic 2", "Photo 1", "Image 2", "Page 1", "#1", or any index/numbering suffix.
-   - seoDescription: 240-420 character Pinterest SEO description incorporating main keywords naturally, clear call-to-action to shop the product, and mentioning the instant digital PDF download. Do NOT include any URLs, website links, domain names, or hashtags (#) in seoDescription.
+   - subheadlineOverlay: Clear, descriptive 10-18 word product benefit description explaining what is on this page. No URLs, hashtags, or pic/page numbers.
+   - seoTitle: REQUIRED non-empty high-converting Pinterest SEO title (35-90 characters, max 95 characters, natural English describing this specific printable/digital page). Strictly NEVER include "Pic 1", "Pic 2", "Photo 1", "Image 2", "Page 1", "#1", or any index/numbering suffix.
+   - seoDescription: 240-420 character Pinterest SEO description incorporating main keywords naturally, clear call-to-action to shop the product, and mentioning the digital PDF download. Do NOT include any URLs, website links, domain names, or hashtags (#) in seoDescription.
    - keywords: 6 high-intent Pinterest search keywords.
    - hashtags: 6 relevant Pinterest topic keywords (used internally only, never inside seoDescription).
    - accentHex: Use the assigned palette accent hex (or refined harmonizing hex).
@@ -585,6 +630,7 @@ export async function generatePinImage1000x1500(params: {
   conceptIndex?: number;
   sourceImageUrl?: string | null;
   visualStyle?: PinVisualStyle | null;
+  styleMode?: PromotionalStyleMode;
   cloudflareModel?: string | null;
   pollinationsModel?: string | null;
   customImagePrompt?: string | null;
@@ -732,6 +778,7 @@ export async function generatePinImageWithQuality(params: {
   conceptIndex?: number;
   sourceImageUrl?: string | null;
   visualStyle?: PinVisualStyle | null;
+  styleMode?: PromotionalStyleMode;
   cloudflareModel?: string | null;
   pollinationsModel?: string | null;
   customImagePrompt?: string | null;
@@ -745,6 +792,7 @@ export async function generatePinImageWithQuality(params: {
     conceptIndex = 1,
     sourceImageUrl,
     visualStyle,
+    styleMode,
     cloudflareModel,
     pollinationsModel,
     customImagePrompt,
@@ -767,6 +815,21 @@ export async function generatePinImageWithQuality(params: {
   const bgTint = style.bgTintHex || concept.bgTintHex || '#FAF3EE';
   const productImgBuf = resolvedSourceBuf;
 
+  const activeStyleMode: PromotionalStyleMode =
+    styleMode ??
+    detectCustomPromptStylePlan(customImagePrompt, 1, Math.max(0, conceptIndex - 1), Boolean(productImgBuf))[0];
+  const allowHands = promptAllowsHumanHands(customImagePrompt, activeStyleMode);
+  const styleLabel = getStyleModeLabel(activeStyleMode, style.name);
+
+  const verifiedFormatLabel = (() => {
+    const productMetaText = [product.name, product.description, ...(product.keywords || [])].join(' ');
+    if (product.pdfFormat === 'hyperlinked_tablet') return 'HYPERLINKED DIGITAL PDF';
+    if (product.pdfFormat === 'printable_paper') return 'PRINTABLE PDF';
+    if (/\b(?:hyperlinked|clickable\s+tabs)\b/i.test(productMetaText)) return 'HYPERLINKED DIGITAL PDF';
+    if (/\b(?:printable|print\s*at\s*home|a4|us\s*letter)\b/i.test(productMetaText)) return 'PRINTABLE DIGITAL PDF';
+    return 'DIGITAL PDF';
+  })();
+
   const buildPhotoDescription = (): string => {
     const base = String(concept.subheadlineOverlay || '').trim();
     const firstPoint = String(sellingPoints[0] || '').trim();
@@ -783,17 +846,11 @@ export async function generatePinImageWithQuality(params: {
     return wordSafe || combined.slice(0, 132).trim();
   };
 
-  const rawHeadlineCandidate =
+  const effectiveHeadline =
     String(concept.headlineOverlay || '').trim() ||
     String(concept.seoTitle || '').trim() ||
     String(product.name || '').trim() ||
     'Digital PDF Printable';
-  const effectiveHeadline =
-    sanitizeForFont(fonts.display, rawHeadlineCandidate)
-      ? rawHeadlineCandidate
-      : sanitizeForFont(fonts.display, String(product.name || '').trim())
-      ? String(product.name || '').trim()
-      : 'Digital PDF Printable';
 
   const renderBottomEditorialScrimSvg = (photoDesc: string): string => {
     const headlineFit = fitWrappedText(fonts.display, effectiveHeadline, [54, 48, 44], 800, 2);
@@ -827,7 +884,7 @@ export async function generatePinImageWithQuality(params: {
       .join('\n');
     const kickerPath = renderVectorText(
       fonts.bold,
-      'INSTANT DIGITAL PDF',
+      verifiedFormatLabel,
       72,
       kickerY,
       20,
@@ -910,67 +967,114 @@ export async function generatePinImageWithQuality(params: {
       ? 'horizontal landscape-oriented sleek dark-bezel tablet'
       : 'vertical portrait-oriented sleek dark-bezel tablet';
 
-    const cleanSceneMood = (concept.visualPrompt || '')
-      .replace(
-        /\b(typography|text|copy|headline|subheadline|overlay|caption|banner|lettering|words|font|title|quote|watermark|watermarks|dark\s+box(?:es)?|graphic\s+space|space\s+for\s+\w+|hand|hands|finger|fingers|wrist|sleeve|face|faces|head)\b/gi,
-        ''
-      )
-      .replace(
-        isPaperMedium ? /\b(tablet|tablets|ipad|ipads|e-reader|ereader|stylus|apple\s*pencil|screen|bezel)\b/gi : /$^/g,
-        ''
-      )
-      .replace(/\s{2,}/g, ' ')
-      .trim();
+    const rawCustomPrompt = typeof customImagePrompt === 'string' ? clampCustomImagePrompt(customImagePrompt) : '';
 
-    const extractSceneVisualDirection = (rawPrompt: string | null | undefined): string => {
-      const clamped = typeof rawPrompt === 'string' ? clampCustomImagePrompt(rawPrompt) : '';
-      if (!clamped) return '';
-
-      const isStructuredDoc =
-        clamped.length > 480 ||
-        /\n\s*(?:1\.|2\.|3\.|4\.|5\.|6\.)/.test(clamped) ||
-        /\b(?:Important Instructions|Preserve the Original|Create Realistic Lifestyle Mockups)\b/i.test(clamped);
-
-      if (!isStructuredDoc) {
-        return clamped
-          .replace(/\b(typography|text\s+overlay|watermark|watermarks|hand|hands|finger|fingers|wrist|sleeve|face|faces)\b/gi, '')
-          .replace(/\s{2,}/g, ' ')
-          .trim();
+    const sanitizeConceptMood = (rawMood: string): string => {
+      let cleaned = rawMood || '';
+      if (!allowHands) {
+        cleaned = cleaned.replace(/\b(hand|hands|finger|fingers|wrist|sleeve|face|faces|head)\b/gi, '');
       }
-
-      // For structured multi-section instruction prompts, extract visual scene/prop/lighting cues cleanly
-      // so diffusion models do not hallucinate collages, gibberish headlines, or extra hands.
-      const cues: string[] = [];
-      if (/\b(coffee|espresso|latte|tea|mug)\b/i.test(clamped)) cues.push('coffee mug');
-      if (/\b(stationery|pen|stylus|pencil|notebook|binder)\b/i.test(clamped)) cues.push('sleek stationery and pen');
-      if (/\b(plant|plants|botanical|leaf|leaves|eucalyptus)\b/i.test(clamped)) cues.push('fresh desk greenery');
-      if (/\b(book|books)\b/i.test(clamped)) cues.push('styled desk books');
-      if (/\b(natural lighting|shadows|sunlight|morning)\b/i.test(clamped)) {
-        cues.push('soft natural window lighting with crisp realistic shadows');
+      if (activeStyleMode === 'minimalist_ad') {
+        cleaned = cleaned.replace(
+          /\b(typography|text|copy|headline|subheadline|overlay|caption|banner|lettering|words|font|title|quote|watermark|watermarks|dark\s+box(?:es)?|graphic\s+space|space\s+for\s+\w+)\b/gi,
+          ''
+        );
       }
-      if (/\b(camera angles|compositions|varied|different scenes)\b/i.test(clamped)) {
-        cues.push('premium Etsy/Pinterest editorial lifestyle desk composition');
+      if (isPaperMedium && activeStyleMode === 'minimalist_ad') {
+        cleaned = cleaned.replace(/\b(tablet|tablets|ipad|ipads|e-reader|ereader|stylus|apple\s*pencil|screen|bezel)\b/gi, '');
       }
-      if (/\b(high resolution|sharp details|product photography|realistic)\b/i.test(clamped)) {
-        cues.push('high-resolution photorealistic studio product photography');
-      }
-      return cues.join(', ');
+      return cleaned.replace(/\s{2,}/g, ' ').trim();
     };
 
-    const cleanCustomImagePrompt = extractSceneVisualDirection(customImagePrompt);
+    const cleanSceneMood = sanitizeConceptMood(concept.visualPrompt || '');
+
+    const extractStyleFocusedCustomDirection = (rawPrompt: string, modeType: PromotionalStyleMode): string => {
+      if (!rawPrompt) return '';
+      const isMultiStyleDoc =
+        /\b(?:UNIVERSAL\s+AI\s+PLANNER|STEP\s*3:|STEP\s*7:|STYLE\s*A:|STYLE\s*B:|STYLE\s*C:)\b/i.test(rawPrompt);
+
+      if (!isMultiStyleDoc) {
+        // Keep the user's actual custom prompt verbatim (up to 1400 chars) instead of discarding it!
+        return rawPrompt.replace(/\s+/g, ' ').trim().slice(0, 1400);
+      }
+
+      // Extract the specific style section + any custom additions from a structured multi-style prompt
+      const sections: string[] = [];
+      if (modeType === 'lifestyle_mockup') {
+        const m = rawPrompt.match(/STYLE\s*A:[\s\S]*?(?=\n\s*STYLE\s*B:|\n\s*STEP\s*4:|$)/i);
+        if (m) sections.push(m[0]);
+      } else if (modeType === 'minimalist_ad') {
+        const m = rawPrompt.match(/STYLE\s*B:[\s\S]*?(?=\n\s*STYLE\s*C:|\n\s*STEP\s*4:|$)/i);
+        if (m) sections.push(m[0]);
+      } else if (modeType === 'colourful_poster') {
+        const m = rawPrompt.match(/STYLE\s*C:[\s\S]*?(?=\n\s*STEP\s*4:|$)/i);
+        if (m) sections.push(m[0]);
+      } else if (modeType === 'page_transform') {
+        const m = rawPrompt.match(/STEP\s*7:[\s\S]*$/i);
+        if (m) sections.push(m[0]);
+      }
+
+      const condensed = (sections.join(' ') || rawPrompt).replace(/\s+/g, ' ').trim();
+      return condensed.slice(0, 1200);
+    };
+
+    const focusedUserDirection = extractStyleFocusedCustomDirection(rawCustomPrompt, activeStyleMode);
 
     const buildScenePrompt = (targetStyle: PinVisualStyle, extraStrictFraming = false): string => {
-      const sceneVariation = targetStyle.buildSceneDescription(subjectOrientationHint, presentationMedium);
-      const userCustomClause = cleanCustomImagePrompt
-        ? `CUSTOM IMAGE DIRECTION (FOLLOW CLOSELY): ${cleanCustomImagePrompt}. `
-        : '';
       const refContentDesc = visionReferenceSummary
         ? isPaperMedium
           ? `printed clearly on matte bright white A4/US Letter paper showing ${visionReferenceSummary}`
           : `displaying ${visionReferenceSummary}`
         : isPaperMedium
         ? 'printed cleanly on bright white A4/US Letter planner paper'
-        : 'displaying a clean minimalist bright cream digital planner layout';
+        : 'displaying the exact attached digital planner page layout';
+
+      if (activeStyleMode === 'lifestyle_mockup') {
+        const angles = [
+          'natural 3/4 perspective desktop photography',
+          'cozy angled over-the-desk studio shot',
+          'warm sunlit side-angle close-up lifestyle shot',
+        ];
+        const cameraAngle = angles[(Math.max(1, conceptIndex) - 1) % angles.length];
+        const deviceDesc = isPaperMedium
+          ? `printed planner pages (${refContentDesc}) resting on an attractive wooden or linen desk with a fine pen`
+          : `sleek modern tablet displaying the actual planner page (${refContentDesc}) with natural human hands holding a digital stylus actively using the planner`;
+        return `Realistic professional Etsy lifestyle product photography in vertical 2:3 composition (${cameraAngle}) for "${product.name}". ${cleanSceneMood ? `${cleanSceneMood}. ` : ''}Show a ${deviceDesc}. Surround with attractive desk environment (${targetStyle.name}, coffee cup, fresh plants, glasses, notebooks and stationery), natural daylight, crisp realistic shadows, natural human hands and realistic proportions. ${focusedUserDirection ? `Style guidance: ${focusedUserDirection.slice(0, 650)}. ` : ''}Single cohesive photograph (not a collage, no watermarks).`.slice(
+          0,
+          8000
+        );
+      }
+
+      if (activeStyleMode === 'colourful_poster') {
+        const featureTags = sellingPoints.slice(0, 3).join(' · ');
+        return `Attractive illustrated Etsy bestseller graphic-design promotional poster in vertical 2:3 composition for "${product.name}". Large bold legible top headline reading "${effectiveHeadline}". Show the central planner page clearly displayed in crisp detail (${refContentDesc}) on a charming pastel paper-textured background with pastel pink, purple, yellow, mint and soft blue graphic accents, decorative hand-drawn arrows, stars and hearts, subtle decorative botanical/sparkle illustrations, and colourful feature callout labels${featureTags ? ` (${featureTags})` : ''}. ${cleanSceneMood ? `Art direction: ${cleanSceneMood}. ` : ''}${focusedUserDirection ? `Poster direction: ${focusedUserDirection.slice(0, 650)}. ` : ''}Clean, professionally balanced Etsy promotional poster (single poster, not a split collage, crisp spelling, no watermarks).`.slice(
+          0,
+          8000
+        );
+      }
+
+      if (activeStyleMode === 'page_transform') {
+        return `AI digital planner page visual transformation in vertical 2:3 composition for "${product.name}". Directly transform and recreate the attached reference PDF planner page into an attractive, polished, commercially marketable digital planner page image. Preserve every original heading, label, wording, tracker category, and table/writing layout faithfully while upgrading typography, balanced spacing, alignment, visual hierarchy, complementary theme colors (${targetStyle.paletteName}), tasteful decorative illustrations/icons, refined borders, and subtle clean paper/digital background. ${cleanSceneMood ? `Page design notes: ${cleanSceneMood}. ` : ''}${focusedUserDirection ? `Transformation rules: ${focusedUserDirection.slice(0, 650)}. ` : ''}Full-page standalone planner sheet design (NOT inside a tablet mockup, NOT a desk flatlay, no dark marketing banner, crisp legible planner text, no watermarks).`.slice(
+          0,
+          8000
+        );
+      }
+
+      if (activeStyleMode === 'custom_freeform') {
+        const handClause = allowHands
+          ? 'Natural human hands and proportions if included in the scene.'
+          : 'No unwanted text watermarks or deformed artifacts.';
+        return `${focusedUserDirection ? `FOLLOW USER CUSTOM PROMPT CAREFULLY: ${focusedUserDirection}. ` : ''}${cleanSceneMood ? `Scene direction: ${cleanSceneMood}. ` : ''}Vertical 2:3 Pinterest promotional visual showcasing "${product.name}" (${refContentDesc}). Color harmony: ${targetStyle.paletteName}. ${handClause} High resolution, sharp details, single cohesive image (not a collage).`.slice(
+          0,
+          8000
+        );
+      }
+
+      // Default: 'minimalist_ad' (Style B: Minimalist Premium Etsy Advertisement)
+      const sceneVariation = targetStyle.buildSceneDescription(subjectOrientationHint, presentationMedium);
+      const userCustomClause = focusedUserDirection
+        ? `STYLE B DIRECTION: ${focusedUserDirection.slice(0, 650)}. `
+        : '';
       const framingGuard = isPaperMedium
         ? extraStrictFraming
           ? 'CRITICAL FRAMING: Lay the single flat rectangular printed paper sheet cleanly inside the upper 65% of the frame with ~12% top and side margins, all 4 paper corners crisp and visible, ZERO tablets/screens, and ZERO props touching or overlapping the paper.'
@@ -982,7 +1086,7 @@ export async function generatePinImageWithQuality(params: {
         ? 'strictly NO tablets, NO iPads, NO laptops, NO phones, NO stylus, NO binder clips covering the page, NO human hands, NO fingers, NO wrists, NO faces, NO second open notebook with text, NO overlay typography, and NO watermarks'
         : 'strictly NO human hands, NO fingers, NO wrists, NO faces, NO second tablet, NO open notebooks with text, NO overlay typography, and NO watermarks';
 
-      return `${userCustomClause}Photorealistic 50mm f/1.8 DSLR vertical 2:3 overhead editorial studio photograph showcasing "${product.name}": ${sceneVariation} ${cleanSceneMood}. The ${subjectOrientationHint} is ${refContentDesc}. Color palette: ${targetStyle.paletteName}. ${framingGuard} Extend one continuous uniform tabletop surface smoothly all the way to the bottom edge (${forbiddenList}). Full-bleed edge-to-edge photograph.`.slice(
+      return `${userCustomClause}Minimalist premium Etsy advertisement photograph in vertical 2:3 overhead composition showcasing "${product.name}": ${sceneVariation} ${cleanSceneMood}. The ${subjectOrientationHint} is ${refContentDesc}. Color palette: ${targetStyle.paletteName}. ${framingGuard} Extend one continuous uncluttered stone/marble/neutral surface smoothly all the way to the bottom edge for typography (${forbiddenList}). Full-bleed edge-to-edge photograph.`.slice(
         0,
         8000
       );
@@ -1298,11 +1402,16 @@ export async function generatePinImageWithQuality(params: {
         const isDev = modelId.includes('flux-2-dev');
         const refSourceBuf = includeRefImage ? extractedScreen?.screenBuf ?? productImgBuf : null;
         const form = new FormData();
+        const refInstruction =
+          activeStyleMode === 'page_transform'
+            ? 'Reference image 0 is the original planner PDF page — recreate and visually transform this exact page with upgraded typography, spacing, theme colors, and tasteful decorative polish while preserving all original headings and structure.'
+            : activeStyleMode === 'colourful_poster'
+            ? 'Reference image 0 shows the planner page — showcase it clearly at the center of this colourful illustrated Etsy promotional poster.'
+            : activeStyleMode === 'lifestyle_mockup'
+            ? 'Reference image 0 shows the exact planner page — display it naturally on the tablet/planner while human hands use a stylus/pen.'
+            : 'Reference image 0 shows the exact product layout — faithfully place that exact page design in the scene.';
         const effectivePrompt = refSourceBuf
-          ? `Reference image 0 shows the exact product layout — faithfully place that exact page design in the scene. ${promptText}`.slice(
-              0,
-              8000
-            )
+          ? `${refInstruction} ${promptText}`.slice(0, 8000)
           : promptText.slice(0, 8000);
         form.append('prompt', effectivePrompt);
         form.append('width', '1024');
@@ -1449,18 +1558,23 @@ export async function generatePinImageWithQuality(params: {
 
     const alternateStyles = CURATED_PIN_STYLES.filter((s) => s.id !== style.id);
     const maxQaAttempts = !skipQualityCheck && geminiAi ? 3 : 2;
-    const overlaySvg = renderBottomEditorialScrimSvg(buildPhotoDescription());
+    const applyBottomScrim = activeStyleMode === 'minimalist_ad';
+    const overlaySvg = applyBottomScrim ? renderBottomEditorialScrimSvg(buildPhotoDescription()) : null;
+    const shouldRequireScreenRestore = activeStyleMode === 'minimalist_ad';
+    const shouldAttemptSoftScreenRestore = activeStyleMode === 'lifestyle_mockup';
+    const minPassScore = activeStyleMode === 'minimalist_ad' ? 8 : 7;
 
     let bestPinBuf: Buffer | null = null;
     let bestScore = -1;
     let bestReport: PinQualityReport | null = null;
-    let bestStyleName = style.name;
+    let bestStyleName = styleLabel;
 
     for (let attempt = 0; attempt < maxQaAttempts; attempt++) {
       const attemptStyle =
         attempt === 0
           ? style
           : alternateStyles[(attempt - 1) % Math.max(1, alternateStyles.length)] ?? style;
+      const attemptLabel = getStyleModeLabel(activeStyleMode, attemptStyle.name);
       const strictFraming = attempt > 0;
 
       const rawSceneBuf = await generateScene(attemptStyle, strictFraming);
@@ -1470,62 +1584,64 @@ export async function generatePinImageWithQuality(params: {
         .png()
         .toBuffer();
 
-      let screenRestoredOk = !extractedScreen;
-      if (geminiAi && extractedScreen) {
-        const restoreResult = await restoreSharpScreenOntoScene(
-          geminiAi,
-          fullBleedBg,
-          extractedScreen,
-          presentationMedium
-        );
-        if (restoreResult.restored) {
-          fullBleedBg = restoreResult.buf;
-          screenRestoredOk = true;
-        } else {
-          console.warn(
-            `[screenRestore] ${mode} attempt ${attempt + 1}/${maxQaAttempts} could not project clean ${presentationMedium} (${restoreResult.reason ?? 'unknown'}); retrying.`
+      let screenRestoredOk = true;
+      if (extractedScreen && (shouldRequireScreenRestore || shouldAttemptSoftScreenRestore)) {
+        if (geminiAi) {
+          const restoreResult = await restoreSharpScreenOntoScene(
+            geminiAi,
+            fullBleedBg,
+            extractedScreen,
+            presentationMedium
           );
-          if (attempt < maxQaAttempts - 1) {
-            continue;
+          if (restoreResult.restored) {
+            fullBleedBg = restoreResult.buf;
+          } else if (shouldRequireScreenRestore) {
+            console.warn(
+              `[screenRestore] ${mode} attempt ${attempt + 1}/${maxQaAttempts} could not project clean ${presentationMedium} (${restoreResult.reason ?? 'unknown'}); retrying.`
+            );
+            if (attempt < maxQaAttempts - 1) {
+              screenRestoredOk = false;
+            } else {
+              const blurredBg = await sharp(fullBleedBg)
+                .blur(14)
+                .modulate({ brightness: 0.78, saturation: 0.92 })
+                .png()
+                .toBuffer();
+              fullBleedBg = isPaperMedium
+                ? await compositeStudioPaperSheetOntoBackdrop(blurredBg, extractedScreen)
+                : await compositeStudioTabletOntoBackdrop(blurredBg, extractedScreen);
+            }
           }
-          // Last resort if all AI frames were occluded/clipped: composite crisp studio paper or tablet over softly blurred scene
+          // For lifestyle_mockup when hand/stylus occludes or angles screen: preserve the authentic AI lifestyle photo!
+        } else if (shouldRequireScreenRestore) {
           const blurredBg = await sharp(fullBleedBg)
-            .blur(14)
-            .modulate({ brightness: 0.78, saturation: 0.92 })
+            .blur(12)
+            .modulate({ brightness: 0.82, saturation: 0.94 })
             .png()
             .toBuffer();
           fullBleedBg = isPaperMedium
             ? await compositeStudioPaperSheetOntoBackdrop(blurredBg, extractedScreen)
             : await compositeStudioTabletOntoBackdrop(blurredBg, extractedScreen);
-          screenRestoredOk = true;
         }
-      } else if (extractedScreen && !geminiAi) {
-        const blurredBg = await sharp(fullBleedBg)
-          .blur(12)
-          .modulate({ brightness: 0.82, saturation: 0.94 })
-          .png()
-          .toBuffer();
-        fullBleedBg = isPaperMedium
-          ? await compositeStudioPaperSheetOntoBackdrop(blurredBg, extractedScreen)
-          : await compositeStudioTabletOntoBackdrop(blurredBg, extractedScreen);
-        screenRestoredOk = true;
       }
 
       if (!screenRestoredOk) {
         continue;
       }
 
-      const candidatePinBuf = await sharp(fullBleedBg)
-        .composite([{ input: Buffer.from(overlaySvg), top: 0, left: 0 }])
-        .png({ quality: 92 })
-        .toBuffer();
+      const candidatePinBuf = overlaySvg
+        ? await sharp(fullBleedBg)
+            .composite([{ input: Buffer.from(overlaySvg), top: 0, left: 0 }])
+            .png({ quality: 92 })
+            .toBuffer()
+        : fullBleedBg;
 
       if (skipQualityCheck || !geminiAi) {
         await sharp(candidatePinBuf).toFile(outputPath);
         return {
           imagePath: `/media/pins/${filename}`,
           qualityReport: null,
-          styleNameUsed: attemptStyle.name,
+          styleNameUsed: attemptLabel,
           fellBackToEditorial: false,
         };
       }
@@ -1535,31 +1651,40 @@ export async function generatePinImageWithQuality(params: {
         candidatePinBuf,
         product.name,
         effectiveHeadline,
-        presentationMedium
+        presentationMedium,
+        {
+          styleMode: activeStyleMode,
+          allowHumanHands: allowHands,
+          expectBottomHeadline: applyBottomScrim,
+          customPromptHint: focusedUserDirection || rawCustomPrompt || null,
+        }
       );
       if (qa.score > bestScore) {
         bestScore = qa.score;
         bestPinBuf = candidatePinBuf;
         bestReport = qa;
-        bestStyleName = attemptStyle.name;
+        bestStyleName = attemptLabel;
       }
 
-      if (qa.checkedWithAi && qa.approved && qa.score >= 8) {
+      if (qa.checkedWithAi && qa.approved && qa.score >= minPassScore) {
         await sharp(candidatePinBuf).toFile(outputPath);
         return {
           imagePath: `/media/pins/${filename}`,
           qualityReport: qa,
-          styleNameUsed: attemptStyle.name,
+          styleNameUsed: attemptLabel,
           fellBackToEditorial: false,
         };
       }
 
       console.warn(
-        `[pinQualityCheck] ${mode} attempt ${attempt + 1}/${maxQaAttempts} flagged (${qa.score}/10): ${qa.summary}`
+        `[pinQualityCheck] ${mode} (${activeStyleMode}) attempt ${attempt + 1}/${maxQaAttempts} flagged (${qa.score}/10): ${qa.summary}`
       );
     }
 
-    if (bestPinBuf && ((bestReport?.checkedWithAi && bestReport?.approved && bestScore >= 8) || !productImgBuf)) {
+    if (
+      bestPinBuf &&
+      ((bestReport?.checkedWithAi && (bestReport?.approved || bestScore >= minPassScore)) || !productImgBuf)
+    ) {
       await sharp(bestPinBuf).toFile(outputPath);
       return {
         imagePath: `/media/pins/${filename}`,
@@ -1569,10 +1694,147 @@ export async function generatePinImageWithQuality(params: {
       };
     }
 
-    console.warn(`[pinQualityCheck] All ${mode} attempts scored below strict 8/10 threshold; falling back to Editorial composite.`);
+    console.warn(`[pinQualityCheck] All ${mode} (${activeStyleMode}) attempts scored below ${minPassScore}/10 threshold; falling back to Editorial composite.`);
   }
 
   // Editorial 1000 x 1500 Full-Bleed Edge-to-Edge Studio Composite with Vector Fonts
+  if (activeStyleMode === 'colourful_poster' && productImgBuf) {
+    const pageBuf = await sharp(productImgBuf)
+      .resize(620, 790, { fit: 'inside', withoutEnlargement: false })
+      .sharpen({ sigma: 0.55 })
+      .png()
+      .toBuffer();
+    const pMeta = await sharp(pageBuf).metadata();
+    const pw = pMeta.width || 560;
+    const ph = pMeta.height || 740;
+    const pLeft = Math.round((1000 - pw) / 2);
+    const pTop = Math.round(350 + (790 - ph) / 2);
+
+    const posterHeadlineFit = fitWrappedText(fonts.display, effectiveHeadline, [58, 50, 44], 860, 2);
+    const posterSubFit = fitWrappedText(fonts.body, buildPhotoDescription(), [23, 21, 19], 820, 2);
+    const headlinePaths = posterHeadlineFit.lines
+      .map((line, idx) =>
+        renderVectorText(fonts.display, line, 500, 146 + idx * Math.round(posterHeadlineFit.fontSize * 1.15), posterHeadlineFit.fontSize, '#2B1B2E', 'center')
+      )
+      .join('\n');
+    const subPaths = posterSubFit.lines
+      .map((line, idx) =>
+        renderVectorText(fonts.body, line, 500, 266 + idx * 30, posterSubFit.fontSize, '#5C4461', 'center')
+      )
+      .join('\n');
+
+    const chips = [
+      { text: (sellingPoints[0] || 'Clean Planner Layout').slice(0, 26), fill: '#FAD4E2', stroke: '#E996B6', x: 70, y: 1215 },
+      { text: (sellingPoints[1] || 'Instant Digital PDF').slice(0, 26), fill: '#D8F5E5', stroke: '#86D5AB', x: 520, y: 1215 },
+      { text: (sellingPoints[2] || verifiedFormatLabel).slice(0, 26), fill: '#FFF2B8', stroke: '#E8CB61', x: 70, y: 1315 },
+      { text: (sellingPoints[3] || 'Organized & Easy Use').slice(0, 26), fill: '#DCEEFF', stroke: '#8ABCEB', x: 520, y: 1315 },
+    ];
+
+    const chipsSvg = chips
+      .map((chip) => {
+        const labelText = wrapLinesForFont(fonts.bold, chip.text, 20, 360, 1)[0] || '';
+        const textPath = renderVectorText(fonts.bold, labelText, chip.x + 205, chip.y + 44, 20, '#2B1B2E', 'center');
+        return `
+          <rect x="${chip.x}" y="${chip.y}" width="410" height="68" rx="16" fill="${chip.fill}" stroke="${chip.stroke}" stroke-width="2.5" />
+          ${textPath}
+        `;
+      })
+      .join('\n');
+
+    const posterSvg = `
+    <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="pastelPosterBg" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#FFF4F8" />
+          <stop offset="35%" stop-color="#FDF8EE" />
+          <stop offset="70%" stop-color="#F2FBF7" />
+          <stop offset="100%" stop-color="#F3EEFF" />
+        </linearGradient>
+      </defs>
+      <rect width="1000" height="1500" fill="url(#pastelPosterBg)" />
+      <!-- Pastel corner shapes -->
+      <circle cx="95" cy="110" r="78" fill="#FAD4E2" opacity="0.55" />
+      <circle cx="910" cy="180" r="95" fill="#E6D8FF" opacity="0.55" />
+      <circle cx="110" cy="1080" r="88" fill="#FFF2B8" opacity="0.65" />
+      <circle cx="905" cy="990" r="92" fill="#D2F4E3" opacity="0.65" />
+      <!-- Hand-drawn stars, hearts & curved arrows -->
+      <path d="M128 320 L137 344 L162 345 L142 360 L149 384 L128 370 L107 384 L114 360 L94 345 L119 344 Z" fill="#F9C74F" stroke="#D99B26" stroke-width="2.5" />
+      <path d="M876 360 C876 342 848 340 848 362 C848 380 876 398 876 398 C876 398 904 380 904 362 C904 340 876 342 876 360 Z" fill="#F48FB1" stroke="#D85C8A" stroke-width="2.5" />
+      <path d="M115 470 Q155 430 190 475" fill="none" stroke="#9B72CF" stroke-width="4" stroke-linecap="round" />
+      <path d="M174 475 L191 477 L187 460" fill="none" stroke="#9B72CF" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="M885 780 Q845 735 805 765" fill="none" stroke="#4CA984" stroke-width="4" stroke-linecap="round" />
+      <path d="M820 770 L804 766 L810 750" fill="none" stroke="#4CA984" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
+      ${headlinePaths}
+      ${subPaths}
+      <rect x="${pLeft + 12}" y="${pTop + 16}" width="${pw}" height="${ph}" rx="16" fill="#C9B4D8" fill-opacity="0.32" />
+      <rect x="${pLeft - 4}" y="${pTop - 4}" width="${pw + 8}" height="${ph + 8}" rx="14" fill="#FFFFFF" stroke="#E996B6" stroke-width="3" />
+      ${chipsSvg}
+    </svg>`;
+
+    await sharp(Buffer.from(posterSvg))
+      .composite([{ input: pageBuf, top: pTop, left: pLeft }])
+      .png({ quality: 92 })
+      .toFile(outputPath);
+
+    return {
+      imagePath: `/media/pins/${filename}`,
+      qualityReport: null,
+      styleNameUsed: styleLabel,
+      fellBackToEditorial: mode !== 'editorial_composite',
+    };
+  }
+
+  if (activeStyleMode === 'page_transform' && productImgBuf) {
+    const transformedPage = await sharp(productImgBuf)
+      .resize(840, 1210, { fit: 'inside', withoutEnlargement: false })
+      .modulate({ saturation: 1.06 })
+      .sharpen({ sigma: 0.7 })
+      .png()
+      .toBuffer();
+    const pMeta = await sharp(transformedPage).metadata();
+    const pw = pMeta.width || 780;
+    const ph = pMeta.height || 1140;
+    const pLeft = Math.round((1000 - pw) / 2);
+    const pTop = Math.round(165 + (1210 - ph) / 2);
+    const headerPath = renderVectorText(
+      fonts.bold,
+      (product.name || 'DESIGNED PLANNER PAGE').toUpperCase().slice(0, 44),
+      500,
+      104,
+      20,
+      accent,
+      'center',
+      3
+    );
+    const transformedSvg = `
+    <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="pageTransformCanvas" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="${bgTint}" />
+          <stop offset="50%" stop-color="#FFFFFF" />
+          <stop offset="100%" stop-color="${style.surfaceHex}" />
+        </linearGradient>
+      </defs>
+      <rect width="1000" height="1500" fill="url(#pageTransformCanvas)" />
+      <rect x="44" y="44" width="912" height="1412" rx="22" fill="none" stroke="${accent}" stroke-opacity="0.28" stroke-width="2" />
+      ${headerPath}
+      <line x1="360" y1="126" x2="640" y2="126" stroke="${accent}" stroke-width="2" opacity="0.5" />
+      <rect x="${pLeft + 10}" y="${pTop + 14}" width="${pw}" height="${ph}" rx="12" fill="${style.scrimHex}" fill-opacity="0.12" />
+      <rect x="${pLeft - 3}" y="${pTop - 3}" width="${pw + 6}" height="${ph + 6}" rx="10" fill="#FFFFFF" stroke="${accent}" stroke-opacity="0.35" stroke-width="2.5" />
+    </svg>`;
+
+    await sharp(Buffer.from(transformedSvg))
+      .composite([{ input: transformedPage, top: pTop, left: pLeft }])
+      .png({ quality: 92 })
+      .toFile(outputPath);
+
+    return {
+      imagePath: `/media/pins/${filename}`,
+      qualityReport: null,
+      styleNameUsed: styleLabel,
+      fellBackToEditorial: mode !== 'editorial_composite',
+    };
+  }
 
   if (productImgBuf) {
     const srcMeta = await sharp(productImgBuf).metadata();
@@ -1609,7 +1871,7 @@ export async function generatePinImageWithQuality(params: {
           .png()
           .toBuffer();
 
-        const kickerPath = renderVectorText(fonts.bold, 'INSTANT DIGITAL PDF', 72, 118, 20, '#F6B8CC', 'left', 3.5);
+        const kickerPath = renderVectorText(fonts.bold, verifiedFormatLabel, 72, 118, 20, '#F6B8CC', 'left', 3.5);
         const headlinePaths = headlineLines
           .map((line, idx) => renderVectorText(fonts.display, line, 72, 184 + idx * 62, headlineSize, '#FFFFFF', 'left'))
           .join('\n');
@@ -1654,13 +1916,13 @@ export async function generatePinImageWithQuality(params: {
         return {
           imagePath: `/media/pins/${filename}`,
           qualityReport: null,
-          styleNameUsed: style.name,
+          styleNameUsed: styleLabel,
           fellBackToEditorial: mode !== 'editorial_composite',
         };
       }
 
       // Landscape Variant B: Style-matched pastel tinted studio canvas + full-width sharp uncropped photo
-      const kickerPath = renderVectorText(fonts.bold, 'DIGITAL PDF DOWNLOAD', 500, 114, 19, accent, 'center', 3.5);
+      const kickerPath = renderVectorText(fonts.bold, verifiedFormatLabel, 500, 114, 19, accent, 'center', 3.5);
       const headlinePaths = headlineLines
         .map((line, idx) => renderVectorText(fonts.display, line, 500, 182 + idx * 62, Math.min(50, headlineSize), style.textHex, 'center'))
         .join('\n');
@@ -1707,7 +1969,7 @@ export async function generatePinImageWithQuality(params: {
       return {
         imagePath: `/media/pins/${filename}`,
         qualityReport: null,
-        styleNameUsed: style.name,
+        styleNameUsed: styleLabel,
         fellBackToEditorial: mode !== 'editorial_composite',
       };
     }
@@ -1733,7 +1995,7 @@ export async function generatePinImageWithQuality(params: {
       return {
         imagePath: `/media/pins/${filename}`,
         qualityReport: null,
-        styleNameUsed: style.name,
+        styleNameUsed: styleLabel,
         fellBackToEditorial: mode !== 'editorial_composite',
       };
     }
@@ -1759,7 +2021,7 @@ export async function generatePinImageWithQuality(params: {
     const descSize = descFit.fontSize;
     const bulletLine = sellingPoints[0] ? wrapLinesForFont(fonts.bold, `· ${sellingPoints[0]}`, 21, 740, 1)[0] || '' : '';
 
-    const kickerPath = renderVectorText(fonts.bold, 'INSTANT DIGITAL PDF', 500, 102, 19, accent, 'center', 3.5);
+    const kickerPath = renderVectorText(fonts.bold, verifiedFormatLabel, 500, 102, 19, accent, 'center', 3.5);
     const headlinePaths = headlineLines
       .map((line, idx) => renderVectorText(fonts.display, line, 500, 166 + idx * 58, headlineSize, style.textHex, 'center'))
       .join('\n');
@@ -1801,7 +2063,7 @@ export async function generatePinImageWithQuality(params: {
     return {
       imagePath: `/media/pins/${filename}`,
       qualityReport: null,
-      styleNameUsed: style.name,
+      styleNameUsed: styleLabel,
       fellBackToEditorial: mode !== 'editorial_composite',
     };
   }
@@ -1812,7 +2074,7 @@ export async function generatePinImageWithQuality(params: {
   const titleLines = wrapLinesForFont(fonts.display, product.name, 38, 660, 2);
   const bulletLines = sellingPoints.slice(0, 3);
 
-  const kickerPath = renderVectorText(fonts.bold, 'DIGITAL PDF · INSTANT DOWNLOAD', 500, 128, 20, accent, 'center', 3.5);
+  const kickerPath = renderVectorText(fonts.bold, verifiedFormatLabel, 500, 128, 20, accent, 'center', 3.5);
   const headlinePaths = fallbackHeadlineFit.lines
     .map((line, idx) => renderVectorText(fonts.display, line, 500, 224 + idx * 68, fallbackHeadlineFit.fontSize, '#22181C', 'center'))
     .join('\n');
@@ -1864,7 +2126,7 @@ export async function generatePinImageWithQuality(params: {
   return {
     imagePath: `/media/pins/${filename}`,
     qualityReport: null,
-    styleNameUsed: style.name,
+    styleNameUsed: styleLabel,
     fellBackToEditorial: mode !== 'editorial_composite',
   };
 }

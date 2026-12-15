@@ -1,11 +1,10 @@
-import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { createRequire } from 'node:module';
 import type {
   AutomationSettings,
   BoardSelectionMode,
-  CustomImagePromptPreset,
   DashboardSummary,
   EtsyProduct,
   GeneratedPin,
@@ -17,7 +16,11 @@ import type {
   ScheduleDateMode,
   ScheduleTimingMode,
 } from '../src/types.ts';
-import { clampCustomImagePrompt, UNIVERSAL_PLANNER_IMAGE_PROMPT } from '../src/promptLimits.ts';
+import {
+  clampCustomImagePrompt,
+  LEGACY_UNIVERSAL_PLANNER_IMAGE_PROMPT,
+  UNIVERSAL_PLANNER_IMAGE_PROMPT,
+} from '../src/promptLimits.ts';
 import { getEffectiveCronKey, signMediaUrl } from './auth.ts';
 import { computeNextCycleCandidates, getOrderedCycleQueue } from './pdfRotationGuard.ts';
 
@@ -34,323 +37,672 @@ fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 fs.mkdirSync(PINS_DIR, { recursive: true });
 
-export const db = new Database(DB_PATH);
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
-
-db.exec(`
-  CREATE TABLE IF NOT EXISTS products (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL,
-    etsy_url TEXT NOT NULL,
-    description TEXT NOT NULL,
-    images_json TEXT NOT NULL DEFAULT '[]',
-    target_audience TEXT NOT NULL,
-    keywords_json TEXT NOT NULL DEFAULT '[]',
-    is_active INTEGER NOT NULL DEFAULT 1,
-    promotion_count INTEGER NOT NULL DEFAULT 0,
-    last_promoted_at TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-
-  CREATE TABLE IF NOT EXISTS pins (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    product_id INTEGER NOT NULL,
-    product_name TEXT NOT NULL,
-    etsy_url TEXT NOT NULL,
-    concept_index INTEGER NOT NULL DEFAULT 1,
-    concept_name TEXT NOT NULL,
-    concept_angle TEXT NOT NULL,
-    visual_prompt TEXT NOT NULL,
-    headline_overlay TEXT NOT NULL,
-    subheadline_overlay TEXT NOT NULL,
-    seo_title TEXT NOT NULL,
-    seo_description TEXT NOT NULL,
-    keywords_json TEXT NOT NULL DEFAULT '[]',
-    hashtags_json TEXT NOT NULL DEFAULT '[]',
-    content_hash TEXT NOT NULL,
-    image_path TEXT NOT NULL,
-    image_mode TEXT NOT NULL DEFAULT 'editorial_composite',
-    status TEXT NOT NULL DEFAULT 'pending_approval',
-    board_id TEXT,
-    board_name TEXT,
-    pinterest_pin_id TEXT,
-    pinterest_url TEXT,
-    publish_error TEXT,
-    generation_batch_id TEXT NOT NULL,
-    selling_points_json TEXT NOT NULL DEFAULT '[]',
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    published_at TEXT,
-    FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
-  );
-
-  CREATE INDEX IF NOT EXISTS idx_pins_product_id ON pins(product_id);
-  CREATE INDEX IF NOT EXISTS idx_pins_status ON pins(status);
-  CREATE INDEX IF NOT EXISTS idx_pins_content_hash ON pins(content_hash);
-
-  CREATE TABLE IF NOT EXISTS pin_history (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    pin_id INTEGER,
-    product_id INTEGER,
-    product_name TEXT NOT NULL,
-    design_concept TEXT NOT NULL,
-    seo_title TEXT NOT NULL,
-    event_type TEXT NOT NULL,
-    details TEXT NOT NULL,
-    pinterest_url TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-
-  CREATE TABLE IF NOT EXISTS automation_settings (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    enabled INTEGER NOT NULL DEFAULT 0,
-    pins_per_day INTEGER NOT NULL DEFAULT 2,
-    run_time_utc TEXT NOT NULL DEFAULT '14:00',
-    timezone_label TEXT NOT NULL DEFAULT 'UTC',
-    publishing_mode TEXT NOT NULL DEFAULT 'manual',
-    auto_publish_confirmed INTEGER NOT NULL DEFAULT 0,
-    preferred_image_mode TEXT NOT NULL DEFAULT 'gemini_ai',
-    last_run_at TEXT,
-    last_run_date TEXT,
-    last_run_summary TEXT,
-    next_scheduled_at TEXT,
-    cron_key TEXT
-  );
-
-  CREATE TABLE IF NOT EXISTS admin_auth (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    password_hash TEXT,
-    password_salt TEXT,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at TEXT
-  );
-
-  CREATE TABLE IF NOT EXISTS pinterest_auth (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    access_token TEXT,
-    refresh_token TEXT,
-    expires_at TEXT,
-    token_type TEXT,
-    scope TEXT,
-    username TEXT,
-    account_type TEXT,
-    profile_image TEXT,
-    selected_board_id TEXT,
-    selected_board_name TEXT,
-    last_error TEXT,
-    updated_at TEXT
-  );
-
-  CREATE TABLE IF NOT EXISTS oauth_states (
-    state TEXT PRIMARY KEY,
-    redirect_uri TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-
-  CREATE TABLE IF NOT EXISTS custom_prompts (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL,
-    prompt_text TEXT NOT NULL,
-    is_builtin INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT NOT NULL DEFAULT (datetime('now')),
-    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-`);
-
-try {
-  db.exec(`ALTER TABLE automation_settings ADD COLUMN cron_key TEXT`);
-} catch {
-  // Column already exists
+interface DbStatement {
+  get(...params: unknown[]): unknown;
+  all(...params: unknown[]): unknown[];
+  run(...params: unknown[]): { changes: number; lastInsertRowid: number | bigint };
 }
 
-try {
-  db.exec(`ALTER TABLE products ADD COLUMN pdf_pages_json TEXT NOT NULL DEFAULT '[]'`);
-} catch {
-  // Column already exists
+interface AppDatabase {
+  pragma(source: string): unknown;
+  exec(source: string): unknown;
+  transaction<T extends (...args: unknown[]) => unknown>(fn: T): T;
+  prepare(sql: string): DbStatement;
 }
 
-try {
-  db.exec(`ALTER TABLE products ADD COLUMN pdf_file_name TEXT`);
-} catch {
-  // Column already exists
+// MOCKED fallback — in-memory store used only if native better-sqlite3 cannot load
+function nowSql(): string {
+  return new Date().toISOString().slice(0, 19).replace('T', ' ');
 }
 
-try {
-  db.exec(`ALTER TABLE pins ADD COLUMN source_page_label TEXT`);
-} catch {
-  // Column already exists
-}
-
-try {
-  db.exec(`ALTER TABLE pins ADD COLUMN style_name TEXT`);
-} catch {
-  // Column already exists
-}
-
-try {
-  db.exec(`ALTER TABLE products ADD COLUMN board_id TEXT`);
-} catch {
-  // Column already exists
-}
-
-try {
-  db.exec(`ALTER TABLE products ADD COLUMN board_name TEXT`);
-} catch {
-  // Column already exists
-}
-
-try {
-  db.exec(`ALTER TABLE automation_settings ADD COLUMN board_selection_mode TEXT NOT NULL DEFAULT 'smart'`);
-} catch {
-  // Column already exists
-}
-
-try {
-  db.exec(`ALTER TABLE automation_settings ADD COLUMN cloudflare_model TEXT NOT NULL DEFAULT ''`);
-} catch {
-  // Column already exists
-}
-
-try {
-  db.exec(`ALTER TABLE automation_settings ADD COLUMN pollinations_model TEXT NOT NULL DEFAULT ''`);
-} catch {
-  // Column already exists
-}
-
-try {
-  db.exec(`ALTER TABLE automation_settings ADD COLUMN scheduled_product_id INTEGER`);
-} catch {
-  // Column already exists
-}
-
-try {
-  db.exec(`ALTER TABLE automation_settings ADD COLUMN auto_quality_check INTEGER NOT NULL DEFAULT 1`);
-} catch {
-  // Column already exists
-}
-
-try {
-  db.exec(`ALTER TABLE automation_settings ADD COLUMN rotation_cycle_used_ids_json TEXT NOT NULL DEFAULT '[]'`);
-} catch {
-  // Column already exists
-}
-
-try {
-  db.exec(`ALTER TABLE automation_settings ADD COLUMN last_rotated_product_id INTEGER`);
-} catch {
-  // Column already exists
-}
-
-try {
-  db.exec(`ALTER TABLE automation_settings ADD COLUMN schedule_timing_mode TEXT NOT NULL DEFAULT 'single_batch'`);
-} catch {
-  // Column already exists
-}
-
-try {
-  db.exec(`ALTER TABLE automation_settings ADD COLUMN run_times_pkt_json TEXT NOT NULL DEFAULT '["11:00","16:00","21:00"]'`);
-} catch {
-  // Column already exists
-}
-
-try {
-  db.exec(`ALTER TABLE automation_settings ADD COLUMN last_run_slots_json TEXT NOT NULL DEFAULT '{}'`);
-} catch {
-  // Column already exists
-}
-
-try {
-  db.exec(`ALTER TABLE automation_settings ADD COLUMN scheduled_date TEXT`);
-} catch {
-  // Column already exists
-}
-
-try {
-  db.exec(`ALTER TABLE automation_settings ADD COLUMN schedule_date_mode TEXT NOT NULL DEFAULT 'daily_from_date'`);
-} catch {
-  // Column already exists
-}
-
-try {
-  db.exec(`ALTER TABLE products ADD COLUMN pdf_format TEXT NOT NULL DEFAULT 'auto'`);
-} catch {
-  // Column already exists
-}
-
-try {
-  db.exec(`ALTER TABLE automation_settings ADD COLUMN custom_image_prompt TEXT NOT NULL DEFAULT ''`);
-} catch {
-  // Column already exists
-}
-
-try {
-  db.exec(`ALTER TABLE automation_settings ADD COLUMN generator_custom_image_prompt TEXT NOT NULL DEFAULT ''`);
-} catch {
-  // Column already exists
-}
-
-try {
-  db.exec(`ALTER TABLE automation_settings ADD COLUMN universal_prompt_seeded INTEGER NOT NULL DEFAULT 0`);
-} catch {
-  // Column already exists
-}
-
-try {
-  db.exec(`ALTER TABLE automation_settings ADD COLUMN custom_prompts_seeded INTEGER NOT NULL DEFAULT 0`);
-} catch {
-  // Column already exists
-}
-
-// Ensure singleton rows exist (default 19:00 PKT = 14:00 UTC)
-db.prepare(`
-  INSERT OR IGNORE INTO automation_settings (id, enabled, pins_per_day, run_time_utc, timezone_label, publishing_mode, auto_publish_confirmed, preferred_image_mode)
-  VALUES (1, 0, 2, '19:00', 'PKT', 'manual', 0, 'editorial_composite')
-`).run();
-
-// One-time seed of Universal AI Planner Image Generation Prompt in Pin Generator (never overwrites user edits or deletion)
-{
-  const seedRow = db
-    .prepare(`SELECT universal_prompt_seeded, custom_prompts_seeded, generator_custom_image_prompt FROM automation_settings WHERE id = 1`)
-    .get() as { universal_prompt_seeded?: number; custom_prompts_seeded?: number; generator_custom_image_prompt?: string } | undefined;
-  if (seedRow && !seedRow.universal_prompt_seeded) {
-    if (!String(seedRow.generator_custom_image_prompt || '').trim()) {
-      db.prepare(
-        `UPDATE automation_settings SET generator_custom_image_prompt = ?, universal_prompt_seeded = 1 WHERE id = 1`
-      ).run(clampCustomImagePrompt(UNIVERSAL_PLANNER_IMAGE_PROMPT));
+function splitSqlAssignments(setClause: string): string[] {
+  const parts: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  for (let i = 0; i < setClause.length; i++) {
+    const ch = setClause[i];
+    if (ch === "'" && setClause[i - 1] !== '\\') {
+      inQuotes = !inQuotes;
+    }
+    if (ch === ',' && !inQuotes) {
+      if (current.trim()) parts.push(current.trim());
+      current = '';
     } else {
-      db.prepare(`UPDATE automation_settings SET universal_prompt_seeded = 1 WHERE id = 1`).run();
+      current += ch;
     }
   }
-  if (seedRow && !seedRow.custom_prompts_seeded) {
-    const existingCountRow = db.prepare(`SELECT COUNT(*) AS count FROM custom_prompts`).get() as { count: number };
-    if (Number(existingCountRow?.count ?? 0) === 0) {
-      db.prepare(
-        `INSERT INTO custom_prompts (name, prompt_text, is_builtin) VALUES (?, ?, 1)`
-      ).run('Universal AI Planner Image Generation Prompt', clampCustomImagePrompt(UNIVERSAL_PLANNER_IMAGE_PROMPT));
+  if (current.trim()) parts.push(current.trim());
+  return parts;
+}
+
+function applySetAssignments(row: Record<string, unknown>, setClause: string, params: unknown[]): number {
+  let paramIdx = 0;
+  for (const assignment of splitSqlAssignments(setClause)) {
+    const eqIdx = assignment.indexOf('=');
+    if (eqIdx === -1) continue;
+    const col = assignment.slice(0, eqIdx).trim();
+    const expr = assignment.slice(eqIdx + 1).trim();
+    if (expr === '?') {
+      row[col] = params[paramIdx++];
+    } else if (/^null$/i.test(expr)) {
+      row[col] = null;
+    } else if (/^datetime\('now'\)$/i.test(expr)) {
+      row[col] = nowSql();
+    } else if (/^promotion_count\s*\+\s*1$/i.test(expr)) {
+      row[col] = Number(row[col] ?? 0) + 1;
+    } else if (expr.startsWith("'") && expr.endsWith("'")) {
+      row[col] = expr.slice(1, -1);
+    } else if (/^-?\d+(\.\d+)?$/.test(expr)) {
+      row[col] = Number(expr);
     }
-    db.prepare(`UPDATE automation_settings SET custom_prompts_seeded = 1 WHERE id = 1`).run();
+  }
+  return paramIdx;
+}
+
+function createInMemoryDb(): AppDatabase {
+  console.warn('[AI Studio] SQLite unavailable — using in-memory store (data resets on container sleep)');
+  let nextProductId = 1;
+  let nextPinId = 1;
+  let nextHistoryId = 1;
+
+  const products: Record<string, unknown>[] = [];
+  const pins: Record<string, unknown>[] = [];
+  const pinHistory: Record<string, unknown>[] = [];
+  const oauthStates = new Map<string, { state: string; redirect_uri: string; created_at_ms: number }>();
+
+  const automationSettings: Record<string, unknown> = {
+    id: 1,
+    enabled: 0,
+    pins_per_day: 2,
+    run_time_utc: '19:00',
+    timezone_label: 'PKT',
+    publishing_mode: 'manual',
+    auto_publish_confirmed: 0,
+    preferred_image_mode: 'editorial_composite',
+    last_run_at: null,
+    last_run_date: null,
+    last_run_summary: null,
+    next_scheduled_at: null,
+    cron_key: null,
+    board_selection_mode: 'smart',
+    cloudflare_model: '',
+    pollinations_model: '',
+    scheduled_product_id: null,
+    auto_quality_check: 1,
+    rotation_cycle_used_ids_json: '[]',
+    last_rotated_product_id: null,
+    schedule_timing_mode: 'single_batch',
+    run_times_pkt_json: '["11:00","16:00","21:00"]',
+    last_run_slots_json: '{}',
+    scheduled_date: null,
+    schedule_date_mode: 'daily_from_date',
+    custom_image_prompt: '',
+    generator_custom_image_prompt: clampCustomImagePrompt(UNIVERSAL_PLANNER_IMAGE_PROMPT),
+    universal_prompt_seeded: 1,
+    universal_prompt_v2_seeded: 1,
+  };
+
+  const adminAuth: Record<string, unknown> = {
+    id: 1,
+    password_hash: null,
+    password_salt: null,
+    created_at: nowSql(),
+    updated_at: null,
+  };
+
+  const pinterestAuth: Record<string, unknown> = {
+    id: 1,
+    access_token: null,
+    refresh_token: null,
+    expires_at: null,
+    token_type: null,
+    scope: null,
+    username: null,
+    account_type: null,
+    profile_image: null,
+    selected_board_id: null,
+    selected_board_name: null,
+    last_error: null,
+    updated_at: null,
+  };
+
+  return {
+    pragma: () => undefined,
+    exec: () => undefined,
+    transaction<T extends (...args: unknown[]) => unknown>(fn: T): T {
+      return ((...args: unknown[]) => fn(...args)) as T;
+    },
+    prepare(rawSql: string): DbStatement {
+      const sql = rawSql.replace(/\s+/g, ' ').trim();
+      return {
+        get(...params: unknown[]) {
+          if (/^SELECT password_hash, password_salt FROM admin_auth WHERE id = 1$/i.test(sql)) {
+            return { password_hash: adminAuth.password_hash, password_salt: adminAuth.password_salt };
+          }
+          if (/^SELECT password_hash FROM admin_auth WHERE id = 1$/i.test(sql)) {
+            return { password_hash: adminAuth.password_hash };
+          }
+          if (/^SELECT cron_key FROM automation_settings WHERE id = 1$/i.test(sql)) {
+            return { cron_key: automationSettings.cron_key };
+          }
+          if (/^SELECT universal_prompt_seeded, generator_custom_image_prompt FROM automation_settings WHERE id = 1$/i.test(sql)) {
+            return {
+              universal_prompt_seeded: automationSettings.universal_prompt_seeded,
+              generator_custom_image_prompt: automationSettings.generator_custom_image_prompt,
+            };
+          }
+          if (/^SELECT universal_prompt_v2_seeded, generator_custom_image_prompt FROM automation_settings WHERE id = 1$/i.test(sql)) {
+            return {
+              universal_prompt_v2_seeded: automationSettings.universal_prompt_v2_seeded,
+              generator_custom_image_prompt: automationSettings.generator_custom_image_prompt,
+            };
+          }
+          if (/^SELECT run_time_utc, timezone_label FROM automation_settings WHERE id = 1$/i.test(sql)) {
+            return {
+              run_time_utc: automationSettings.run_time_utc,
+              timezone_label: automationSettings.timezone_label,
+            };
+          }
+          if (/^SELECT rotation_cycle_used_ids_json, last_rotated_product_id FROM automation_settings WHERE id = 1$/i.test(sql)) {
+            return {
+              rotation_cycle_used_ids_json: automationSettings.rotation_cycle_used_ids_json,
+              last_rotated_product_id: automationSettings.last_rotated_product_id,
+            };
+          }
+          if (/^SELECT \* FROM automation_settings WHERE id = 1$/i.test(sql)) {
+            return { ...automationSettings };
+          }
+          if (/^SELECT access_token, selected_board_name FROM pinterest_auth WHERE id = 1$/i.test(sql)) {
+            return {
+              access_token: pinterestAuth.access_token,
+              selected_board_name: pinterestAuth.selected_board_name,
+            };
+          }
+          if (/^SELECT \* FROM pinterest_auth WHERE id = 1$/i.test(sql)) {
+            return { ...pinterestAuth };
+          }
+          if (/^SELECT state, redirect_uri FROM oauth_states WHERE state = \?/i.test(sql)) {
+            const state = String(params[0] ?? '');
+            const entry = oauthStates.get(state);
+            if (!entry || Date.now() - entry.created_at_ms > 15 * 60 * 1000) return undefined;
+            return { state: entry.state, redirect_uri: entry.redirect_uri };
+          }
+          if (/^SELECT \* FROM products WHERE id = \?$/i.test(sql)) {
+            const id = Number(params[0]);
+            const row = products.find((p) => Number(p.id) === id);
+            return row ? { ...row } : undefined;
+          }
+          if (/^SELECT id FROM products WHERE is_active = 1 AND last_promoted_at IS NOT NULL/i.test(sql)) {
+            const active = products
+              .filter((p) => Number(p.is_active) === 1 && p.last_promoted_at)
+              .sort(
+                (a, b) =>
+                  String(b.last_promoted_at).localeCompare(String(a.last_promoted_at)) ||
+                  Number(b.id) - Number(a.id)
+              );
+            return active[0] ? { id: active[0].id } : undefined;
+          }
+          if (/^SELECT \* FROM pins WHERE id = \?$/i.test(sql)) {
+            const id = Number(params[0]);
+            const row = pins.find((p) => Number(p.id) === id);
+            return row ? { ...row } : undefined;
+          }
+          if (/^SELECT COUNT\(\*\) AS count FROM products WHERE is_active = 1$/i.test(sql)) {
+            return { count: products.filter((p) => Number(p.is_active) === 1).length };
+          }
+          if (/^SELECT COUNT\(\*\) AS count FROM products WHERE promotion_count > 0$/i.test(sql)) {
+            return { count: products.filter((p) => Number(p.promotion_count ?? 0) > 0).length };
+          }
+          if (/^SELECT COUNT\(\*\) AS count FROM products$/i.test(sql)) {
+            return { count: products.length };
+          }
+          if (/^SELECT COUNT\(\*\) AS count FROM pins WHERE status = 'published'$/i.test(sql)) {
+            return { count: pins.filter((p) => p.status === 'published').length };
+          }
+          if (/^SELECT COUNT\(\*\) AS count FROM pins WHERE status = 'pending_approval'$/i.test(sql)) {
+            return { count: pins.filter((p) => p.status === 'pending_approval').length };
+          }
+          if (/^SELECT COUNT\(\*\) AS count FROM pins$/i.test(sql)) {
+            return { count: pins.length };
+          }
+          return null;
+        },
+        all(...params: unknown[]) {
+          if (/^SELECT \* FROM products ORDER BY created_at DESC, id DESC$/i.test(sql)) {
+            return [...products]
+              .sort(
+                (a, b) =>
+                  String(b.created_at).localeCompare(String(a.created_at)) || Number(b.id) - Number(a.id)
+              )
+              .map((r) => ({ ...r }));
+          }
+          if (/^SELECT \* FROM products WHERE is_active = 1 ORDER BY id ASC$/i.test(sql)) {
+            return products
+              .filter((p) => Number(p.is_active) === 1)
+              .sort((a, b) => Number(a.id) - Number(b.id))
+              .map((r) => ({ ...r }));
+          }
+          if (/^SELECT seo_title, concept_name, content_hash, source_page_label FROM pins WHERE product_id = \?/i.test(sql)) {
+            const productId = Number(params[0]);
+            return pins
+              .filter((p) => Number(p.product_id) === productId)
+              .sort((a, b) => Number(b.id) - Number(a.id))
+              .slice(0, 80)
+              .map((p) => ({
+                seo_title: p.seo_title,
+                concept_name: p.concept_name,
+                content_hash: p.content_hash,
+                source_page_label: p.source_page_label,
+              }));
+          }
+          if (/^SELECT \* FROM pins\b/i.test(sql)) {
+            let idx = 0;
+            let filtered = [...pins];
+            if (sql.includes('status = ?')) {
+              const status = String(params[idx++] ?? '');
+              filtered = filtered.filter((p) => p.status === status);
+            }
+            if (sql.includes('product_id = ?')) {
+              const pid = Number(params[idx++]);
+              filtered = filtered.filter((p) => Number(p.product_id) === pid);
+            }
+            return filtered
+              .sort(
+                (a, b) =>
+                  String(b.created_at).localeCompare(String(a.created_at)) || Number(b.id) - Number(a.id)
+              )
+              .map((r) => ({ ...r }));
+          }
+          if (/^SELECT id FROM pins WHERE status IN \(/i.test(sql)) {
+            const statuses = new Set(params.map(String));
+            return pins
+              .filter((p) => statuses.has(String(p.status)))
+              .sort((a, b) => Number(a.id) - Number(b.id))
+              .map((p) => ({ id: p.id }));
+          }
+          if (/^SELECT \* FROM pin_history ORDER BY created_at DESC, id DESC LIMIT \?$/i.test(sql)) {
+            const limit = Number(params[0] ?? 100);
+            return [...pinHistory]
+              .sort(
+                (a, b) =>
+                  String(b.created_at).localeCompare(String(a.created_at)) || Number(b.id) - Number(a.id)
+              )
+              .slice(0, limit)
+              .map((r) => ({ ...r }));
+          }
+          return [];
+        },
+        run(...params: unknown[]) {
+          if (/^INSERT OR IGNORE INTO (?:automation_settings|pinterest_auth)/i.test(sql)) {
+            return { changes: 0, lastInsertRowid: 0 };
+          }
+          if (/^INSERT INTO admin_auth/i.test(sql)) {
+            adminAuth.password_hash = params[0] ?? null;
+            adminAuth.password_salt = params[1] ?? null;
+            adminAuth.updated_at = nowSql();
+            return { changes: 1, lastInsertRowid: 1 };
+          }
+          if (/^INSERT INTO oauth_states/i.test(sql)) {
+            const state = String(params[0] ?? '');
+            const redirectUri = String(params[1] ?? '');
+            oauthStates.set(state, { state, redirect_uri: redirectUri, created_at_ms: Date.now() });
+            return { changes: 1, lastInsertRowid: 0 };
+          }
+          if (/^DELETE FROM oauth_states WHERE datetime\(created_at\)/i.test(sql)) {
+            const cutoff = Date.now() - 15 * 60 * 1000;
+            let changes = 0;
+            for (const [k, v] of oauthStates.entries()) {
+              if (v.created_at_ms < cutoff) {
+                oauthStates.delete(k);
+                changes++;
+              }
+            }
+            return { changes, lastInsertRowid: 0 };
+          }
+          if (/^DELETE FROM oauth_states WHERE state = \?$/i.test(sql)) {
+            const deleted = oauthStates.delete(String(params[0] ?? ''));
+            return { changes: deleted ? 1 : 0, lastInsertRowid: 0 };
+          }
+          if (/^INSERT INTO products\b/i.test(sql)) {
+            const id = nextProductId++;
+            const now = nowSql();
+            products.push({
+              id,
+              name: params[0],
+              etsy_url: params[1],
+              description: params[2],
+              images_json: params[3],
+              pdf_pages_json: params[4],
+              pdf_file_name: params[5],
+              pdf_format: params[6],
+              target_audience: params[7],
+              keywords_json: params[8],
+              board_id: params[9],
+              board_name: params[10],
+              is_active: params[11],
+              promotion_count: 0,
+              last_promoted_at: null,
+              created_at: now,
+              updated_at: now,
+            });
+            return { changes: 1, lastInsertRowid: id };
+          }
+          if (/^DELETE FROM products WHERE id = \?$/i.test(sql)) {
+            const id = Number(params[0]);
+            const before = products.length;
+            for (let i = products.length - 1; i >= 0; i--) {
+              if (Number(products[i].id) === id) products.splice(i, 1);
+            }
+            for (let i = pins.length - 1; i >= 0; i--) {
+              if (Number(pins[i].product_id) === id) pins.splice(i, 1);
+            }
+            return { changes: before - products.length, lastInsertRowid: 0 };
+          }
+          if (/^INSERT INTO pins\b/i.test(sql)) {
+            const id = nextPinId++;
+            pins.push({
+              id,
+              product_id: params[0],
+              product_name: params[1],
+              etsy_url: params[2],
+              concept_index: params[3],
+              concept_name: params[4],
+              concept_angle: params[5],
+              visual_prompt: params[6],
+              headline_overlay: params[7],
+              subheadline_overlay: params[8],
+              seo_title: params[9],
+              seo_description: params[10],
+              keywords_json: params[11],
+              hashtags_json: params[12],
+              content_hash: params[13],
+              image_path: params[14],
+              image_mode: params[15],
+              source_page_label: params[16],
+              style_name: params[17],
+              status: params[18],
+              board_id: params[19],
+              board_name: params[20],
+              generation_batch_id: params[21],
+              selling_points_json: params[22],
+              pinterest_pin_id: null,
+              pinterest_url: null,
+              publish_error: null,
+              created_at: nowSql(),
+              published_at: null,
+            });
+            return { changes: 1, lastInsertRowid: id };
+          }
+          if (/^DELETE FROM pins WHERE id = \?$/i.test(sql)) {
+            const id = Number(params[0]);
+            const before = pins.length;
+            for (let i = pins.length - 1; i >= 0; i--) {
+              if (Number(pins[i].id) === id) pins.splice(i, 1);
+            }
+            return { changes: before - pins.length, lastInsertRowid: 0 };
+          }
+          if (/^INSERT INTO pin_history\b/i.test(sql)) {
+            const id = nextHistoryId++;
+            pinHistory.push({
+              id,
+              pin_id: params[0],
+              product_id: params[1],
+              product_name: params[2],
+              design_concept: params[3],
+              seo_title: params[4],
+              event_type: params[5],
+              details: params[6],
+              pinterest_url: params[7],
+              created_at: nowSql(),
+            });
+            return { changes: 1, lastInsertRowid: id };
+          }
+          const updateMatch = sql.match(/^UPDATE (\w+) SET (.+?) WHERE (.+)$/i);
+          if (updateMatch) {
+            const [, table, setClause, whereClause] = updateMatch;
+            if (table === 'automation_settings' && /id = 1/i.test(whereClause)) {
+              applySetAssignments(automationSettings, setClause, params);
+              return { changes: 1, lastInsertRowid: 0 };
+            }
+            if (table === 'pinterest_auth' && /id = 1/i.test(whereClause)) {
+              applySetAssignments(pinterestAuth, setClause, params);
+              return { changes: 1, lastInsertRowid: 0 };
+            }
+            if (table === 'products' && /id = \?/i.test(whereClause)) {
+              const targetId = Number(params[params.length - 1]);
+              const row = products.find((p) => Number(p.id) === targetId);
+              if (!row) return { changes: 0, lastInsertRowid: 0 };
+              applySetAssignments(row, setClause, params);
+              return { changes: 1, lastInsertRowid: 0 };
+            }
+            if (table === 'pins' && /id = \?/i.test(whereClause)) {
+              const targetId = Number(params[params.length - 1]);
+              const row = pins.find((p) => Number(p.id) === targetId);
+              if (!row) return { changes: 0, lastInsertRowid: 0 };
+              applySetAssignments(row, setClause, params);
+              return { changes: 1, lastInsertRowid: 0 };
+            }
+          }
+          return { changes: 0, lastInsertRowid: 0 };
+        },
+      };
+    },
+  };
+}
+
+function initSqliteDb(): AppDatabase | null {
+  try {
+    const require = createRequire(import.meta.url);
+    const BetterSqlite3 = require('better-sqlite3') as new (filename: string) => AppDatabase;
+    const sqlite = new BetterSqlite3(DB_PATH);
+    sqlite.pragma('journal_mode = WAL');
+    sqlite.pragma('foreign_keys = ON');
+
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS products (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        etsy_url TEXT NOT NULL,
+        description TEXT NOT NULL,
+        images_json TEXT NOT NULL DEFAULT '[]',
+        target_audience TEXT NOT NULL,
+        keywords_json TEXT NOT NULL DEFAULT '[]',
+        is_active INTEGER NOT NULL DEFAULT 1,
+        promotion_count INTEGER NOT NULL DEFAULT 0,
+        last_promoted_at TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS pins (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        product_id INTEGER NOT NULL,
+        product_name TEXT NOT NULL,
+        etsy_url TEXT NOT NULL,
+        concept_index INTEGER NOT NULL DEFAULT 1,
+        concept_name TEXT NOT NULL,
+        concept_angle TEXT NOT NULL,
+        visual_prompt TEXT NOT NULL,
+        headline_overlay TEXT NOT NULL,
+        subheadline_overlay TEXT NOT NULL,
+        seo_title TEXT NOT NULL,
+        seo_description TEXT NOT NULL,
+        keywords_json TEXT NOT NULL DEFAULT '[]',
+        hashtags_json TEXT NOT NULL DEFAULT '[]',
+        content_hash TEXT NOT NULL,
+        image_path TEXT NOT NULL,
+        image_mode TEXT NOT NULL DEFAULT 'editorial_composite',
+        status TEXT NOT NULL DEFAULT 'pending_approval',
+        board_id TEXT,
+        board_name TEXT,
+        pinterest_pin_id TEXT,
+        pinterest_url TEXT,
+        publish_error TEXT,
+        generation_batch_id TEXT NOT NULL,
+        selling_points_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        published_at TEXT,
+        FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_pins_product_id ON pins(product_id);
+      CREATE INDEX IF NOT EXISTS idx_pins_status ON pins(status);
+      CREATE INDEX IF NOT EXISTS idx_pins_content_hash ON pins(content_hash);
+
+      CREATE TABLE IF NOT EXISTS pin_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        pin_id INTEGER,
+        product_id INTEGER,
+        product_name TEXT NOT NULL,
+        design_concept TEXT NOT NULL,
+        seo_title TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        details TEXT NOT NULL,
+        pinterest_url TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS automation_settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        enabled INTEGER NOT NULL DEFAULT 0,
+        pins_per_day INTEGER NOT NULL DEFAULT 2,
+        run_time_utc TEXT NOT NULL DEFAULT '14:00',
+        timezone_label TEXT NOT NULL DEFAULT 'UTC',
+        publishing_mode TEXT NOT NULL DEFAULT 'manual',
+        auto_publish_confirmed INTEGER NOT NULL DEFAULT 0,
+        preferred_image_mode TEXT NOT NULL DEFAULT 'gemini_ai',
+        last_run_at TEXT,
+        last_run_date TEXT,
+        last_run_summary TEXT,
+        next_scheduled_at TEXT,
+        cron_key TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS admin_auth (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        password_hash TEXT,
+        password_salt TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS pinterest_auth (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        access_token TEXT,
+        refresh_token TEXT,
+        expires_at TEXT,
+        token_type TEXT,
+        scope TEXT,
+        username TEXT,
+        account_type TEXT,
+        profile_image TEXT,
+        selected_board_id TEXT,
+        selected_board_name TEXT,
+        last_error TEXT,
+        updated_at TEXT
+      );
+
+      CREATE TABLE IF NOT EXISTS oauth_states (
+        state TEXT PRIMARY KEY,
+        redirect_uri TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+    `);
+
+    const alterStatements = [
+      `ALTER TABLE automation_settings ADD COLUMN cron_key TEXT`,
+      `ALTER TABLE products ADD COLUMN pdf_pages_json TEXT NOT NULL DEFAULT '[]'`,
+      `ALTER TABLE products ADD COLUMN pdf_file_name TEXT`,
+      `ALTER TABLE pins ADD COLUMN source_page_label TEXT`,
+      `ALTER TABLE pins ADD COLUMN style_name TEXT`,
+      `ALTER TABLE products ADD COLUMN board_id TEXT`,
+      `ALTER TABLE products ADD COLUMN board_name TEXT`,
+      `ALTER TABLE automation_settings ADD COLUMN board_selection_mode TEXT NOT NULL DEFAULT 'smart'`,
+      `ALTER TABLE automation_settings ADD COLUMN cloudflare_model TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE automation_settings ADD COLUMN pollinations_model TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE automation_settings ADD COLUMN scheduled_product_id INTEGER`,
+      `ALTER TABLE automation_settings ADD COLUMN auto_quality_check INTEGER NOT NULL DEFAULT 1`,
+      `ALTER TABLE automation_settings ADD COLUMN rotation_cycle_used_ids_json TEXT NOT NULL DEFAULT '[]'`,
+      `ALTER TABLE automation_settings ADD COLUMN last_rotated_product_id INTEGER`,
+      `ALTER TABLE automation_settings ADD COLUMN schedule_timing_mode TEXT NOT NULL DEFAULT 'single_batch'`,
+      `ALTER TABLE automation_settings ADD COLUMN run_times_pkt_json TEXT NOT NULL DEFAULT '["11:00","16:00","21:00"]'`,
+      `ALTER TABLE automation_settings ADD COLUMN last_run_slots_json TEXT NOT NULL DEFAULT '{}'`,
+      `ALTER TABLE automation_settings ADD COLUMN scheduled_date TEXT`,
+      `ALTER TABLE automation_settings ADD COLUMN schedule_date_mode TEXT NOT NULL DEFAULT 'daily_from_date'`,
+      `ALTER TABLE products ADD COLUMN pdf_format TEXT NOT NULL DEFAULT 'auto'`,
+      `ALTER TABLE automation_settings ADD COLUMN custom_image_prompt TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE automation_settings ADD COLUMN generator_custom_image_prompt TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE automation_settings ADD COLUMN universal_prompt_seeded INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE automation_settings ADD COLUMN universal_prompt_v2_seeded INTEGER NOT NULL DEFAULT 0`,
+    ];
+
+    for (const stmt of alterStatements) {
+      try {
+        sqlite.exec(stmt);
+      } catch {
+        // Column already exists
+      }
+    }
+
+    sqlite
+      .prepare(
+        `INSERT OR IGNORE INTO automation_settings (id, enabled, pins_per_day, run_time_utc, timezone_label, publishing_mode, auto_publish_confirmed, preferred_image_mode)
+         VALUES (1, 0, 2, '19:00', 'PKT', 'manual', 0, 'editorial_composite')`
+      )
+      .run();
+
+    const seedRow = sqlite
+      .prepare(`SELECT universal_prompt_seeded, generator_custom_image_prompt FROM automation_settings WHERE id = 1`)
+      .get() as { universal_prompt_seeded?: number; generator_custom_image_prompt?: string } | undefined;
+    if (seedRow && !seedRow.universal_prompt_seeded) {
+      if (!String(seedRow.generator_custom_image_prompt || '').trim()) {
+        sqlite
+          .prepare(`UPDATE automation_settings SET generator_custom_image_prompt = ?, universal_prompt_seeded = 1 WHERE id = 1`)
+          .run(clampCustomImagePrompt(UNIVERSAL_PLANNER_IMAGE_PROMPT));
+      } else {
+        sqlite.prepare(`UPDATE automation_settings SET universal_prompt_seeded = 1 WHERE id = 1`).run();
+      }
+    }
+
+    const seedV2Row = sqlite
+      .prepare(`SELECT universal_prompt_v2_seeded, generator_custom_image_prompt FROM automation_settings WHERE id = 1`)
+      .get() as { universal_prompt_v2_seeded?: number; generator_custom_image_prompt?: string } | undefined;
+    if (seedV2Row && !seedV2Row.universal_prompt_v2_seeded) {
+      const currentPrompt = String(seedV2Row.generator_custom_image_prompt || '').trim();
+      if (!currentPrompt || currentPrompt === LEGACY_UNIVERSAL_PLANNER_IMAGE_PROMPT.trim()) {
+        sqlite
+          .prepare(
+            `UPDATE automation_settings
+             SET generator_custom_image_prompt = ?, universal_prompt_seeded = 1, universal_prompt_v2_seeded = 1
+             WHERE id = 1`
+          )
+          .run(clampCustomImagePrompt(UNIVERSAL_PLANNER_IMAGE_PROMPT));
+      } else {
+        sqlite.prepare(`UPDATE automation_settings SET universal_prompt_v2_seeded = 1 WHERE id = 1`).run();
+      }
+    }
+
+    const row = sqlite
+      .prepare(`SELECT run_time_utc, timezone_label FROM automation_settings WHERE id = 1`)
+      .get() as { run_time_utc?: string; timezone_label?: string } | undefined;
+    if (row && String(row.timezone_label || 'UTC').toUpperCase() === 'UTC') {
+      const parts = String(row.run_time_utc || '14:00').split(':');
+      const utcH = Number(parts[0] ?? 14);
+      const utcM = Number(parts[1] ?? 0);
+      const pktTotalMin = (((Number.isFinite(utcH) ? utcH : 14) * 60 + (Number.isFinite(utcM) ? utcM : 0) + 300) % 1440 + 1440) % 1440;
+      const pktTime = `${String(Math.floor(pktTotalMin / 60)).padStart(2, '0')}:${String(pktTotalMin % 60).padStart(2, '0')}`;
+      sqlite.prepare(`UPDATE automation_settings SET run_time_utc = ?, timezone_label = 'PKT' WHERE id = 1`).run(pktTime);
+    }
+
+    sqlite.prepare(`INSERT OR IGNORE INTO pinterest_auth (id) VALUES (1)`).run();
+    return sqlite;
+  } catch (err) {
+    console.warn('[db] better-sqlite3 unavailable:', err instanceof Error ? err.message : err);
+    return null;
   }
 }
 
-// One-time migration: convert legacy UTC schedule time (+05:00) to Pakistan Standard Time (PKT)
-{
-  const row = db.prepare(`SELECT run_time_utc, timezone_label FROM automation_settings WHERE id = 1`).get() as
-    | { run_time_utc?: string; timezone_label?: string }
-    | undefined;
-  if (row && String(row.timezone_label || 'UTC').toUpperCase() === 'UTC') {
-    const parts = String(row.run_time_utc || '14:00').split(':');
-    const utcH = Number(parts[0] ?? 14);
-    const utcM = Number(parts[1] ?? 0);
-    const pktTotalMin = (((Number.isFinite(utcH) ? utcH : 14) * 60 + (Number.isFinite(utcM) ? utcM : 0) + 300) % 1440 + 1440) % 1440;
-    const pktTime = `${String(Math.floor(pktTotalMin / 60)).padStart(2, '0')}:${String(pktTotalMin % 60).padStart(2, '0')}`;
-    db.prepare(`UPDATE automation_settings SET run_time_utc = ?, timezone_label = 'PKT' WHERE id = 1`).run(pktTime);
-  }
-}
-
-db.prepare(`
-  INSERT OR IGNORE INTO pinterest_auth (id) VALUES (1)
-`).run();
+export const db: AppDatabase = initSqliteDb() ?? createInMemoryDb();
 
 function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
   if (!raw) return fallback;
@@ -1213,70 +1565,4 @@ export function getDashboardSummary(): DashboardSummary {
     pinterestConnected: Boolean(authRow?.access_token),
     selectedBoardName: authRow?.selected_board_name || null,
   };
-}
-
-function mapCustomPromptRow(row: Record<string, unknown>): CustomImagePromptPreset {
-  return {
-    id: Number(row.id),
-    name: String(row.name),
-    promptText: String(row.prompt_text),
-    isBuiltin: Boolean(row.is_builtin),
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at),
-  };
-}
-
-export function listCustomPrompts(): CustomImagePromptPreset[] {
-  const rows = db
-    .prepare(`SELECT * FROM custom_prompts ORDER BY is_builtin DESC, id ASC`)
-    .all() as Record<string, unknown>[];
-  return rows.map(mapCustomPromptRow);
-}
-
-export function createCustomPrompt(name: string, promptText: string): CustomImagePromptPreset {
-  const cleanName = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 80);
-  const cleanText = clampCustomImagePrompt(promptText);
-  if (!cleanName || !cleanText) {
-    throw new Error('Prompt name and text are required.');
-  }
-  const info = db
-    .prepare(`INSERT INTO custom_prompts (name, prompt_text, is_builtin) VALUES (?, ?, 0)`)
-    .run(cleanName, cleanText);
-  const row = db.prepare(`SELECT * FROM custom_prompts WHERE id = ?`).get(Number(info.lastInsertRowid)) as Record<
-    string,
-    unknown
-  >;
-  return mapCustomPromptRow(row);
-}
-
-export function updateCustomPrompt(
-  id: number,
-  patch: { name?: string; promptText?: string }
-): CustomImagePromptPreset | null {
-  const existing = db.prepare(`SELECT * FROM custom_prompts WHERE id = ?`).get(id) as
-    | Record<string, unknown>
-    | undefined;
-  if (!existing) return null;
-
-  const nextName =
-    patch.name !== undefined
-      ? String(patch.name).replace(/\s+/g, ' ').trim().slice(0, 80)
-      : String(existing.name);
-  const nextText =
-    patch.promptText !== undefined ? clampCustomImagePrompt(patch.promptText) : String(existing.prompt_text);
-
-  if (!nextName || !nextText) {
-    throw new Error('Prompt name and text cannot be empty.');
-  }
-
-  db.prepare(
-    `UPDATE custom_prompts SET name = ?, prompt_text = ?, updated_at = datetime('now') WHERE id = ?`
-  ).run(nextName, nextText, id);
-  const updated = db.prepare(`SELECT * FROM custom_prompts WHERE id = ?`).get(id) as Record<string, unknown>;
-  return mapCustomPromptRow(updated);
-}
-
-export function deleteCustomPrompt(id: number): boolean {
-  const info = db.prepare(`DELETE FROM custom_prompts WHERE id = ?`).run(id);
-  return info.changes > 0;
 }

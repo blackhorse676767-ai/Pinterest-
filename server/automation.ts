@@ -32,7 +32,14 @@ import {
   tryGetGeminiClient,
   type ConceptGenerationPlan,
 } from './gemini.ts';
-import { CURATED_PIN_STYLES, pickRandomPagesForProduct, pickVariedStyles } from './pinStyles.ts';
+import {
+  CURATED_PIN_STYLES,
+  detectCustomPromptStylePlan,
+  inferStyleModeFromStyleName,
+  pickRandomPagesForProduct,
+  pickVariedStyles,
+  promptAllowsHumanHands,
+} from './pinStyles.ts';
 import { inspectPinImageQuality, readPinFileBuffer, type PinQualityReport } from './pinQualityCheck.ts';
 import { getPinterestStatus, publishPinToPinterest } from './pinterest.ts';
 import { resolveBoardForAutomation } from './boardSelector.ts';
@@ -45,10 +52,19 @@ export async function ensurePinPassesQualityCheck(pin: GeneratedPin): Promise<{
   const ai = tryGetGeminiClient();
   const product = getProductById(pin.productId);
   const medium = product ? resolvePresentationMedium(product, undefined, pin.conceptIndex) : 'tablet';
+  const settings = getAutomationSettings();
   const pinBuf = readPinFileBuffer(pin.imagePath);
+  const effectivePrompt = settings.customImagePrompt || settings.generatorCustomImagePrompt || null;
+  const inferredStyleMode = inferStyleModeFromStyleName(pin.styleName);
+  const initialQaOptions = {
+    styleMode: inferredStyleMode,
+    allowHumanHands: promptAllowsHumanHands(effectivePrompt, inferredStyleMode),
+    expectBottomHeadline: (inferredStyleMode ?? 'minimalist_ad') === 'minimalist_ad',
+    customPromptHint: effectivePrompt,
+  };
 
   const report: PinQualityReport = pinBuf
-    ? await inspectPinImageQuality(ai, pinBuf, pin.productName, pin.headlineOverlay, medium)
+    ? await inspectPinImageQuality(ai, pinBuf, pin.productName, pin.headlineOverlay, medium, initialQaOptions)
     : {
         approved: false,
         score: 1,
@@ -65,11 +81,13 @@ export async function ensurePinPassesQualityCheck(pin: GeneratedPin): Promise<{
     return { pin, report, regenerated: false };
   }
 
-  const cleanStyles = CURATED_PIN_STYLES.filter((s) => !s.hasHumanHands && s.name !== pin.styleName);
+  const cleanStyles =
+    inferredStyleMode === 'lifestyle_mockup'
+      ? CURATED_PIN_STYLES.filter((s) => s.name !== pin.styleName)
+      : CURATED_PIN_STYLES.filter((s) => !s.hasHumanHands && s.name !== pin.styleName);
   const chosenStyle =
     cleanStyles[0] ?? CURATED_PIN_STYLES.find((s) => !s.hasHumanHands) ?? CURATED_PIN_STYLES[0];
   const pagePick = pickRandomPagesForProduct(product, 1, [pin.sourcePageLabel])[0];
-  const settings = getAutomationSettings();
 
   const regenOutcome = await generatePinImageWithQuality({
     product,
@@ -93,7 +111,8 @@ export async function ensurePinPassesQualityCheck(pin: GeneratedPin): Promise<{
     visualStyle: chosenStyle,
     cloudflareModel: settings.cloudflareModel,
     pollinationsModel: settings.pollinationsModel,
-    customImagePrompt: settings.customImagePrompt || null,
+    customImagePrompt: effectivePrompt,
+    styleMode: inferredStyleMode,
     skipQualityCheck: false,
   });
 
@@ -122,8 +141,14 @@ export async function ensurePinPassesQualityCheck(pin: GeneratedPin): Promise<{
   let finalReport = regenOutcome.qualityReport;
   if (!finalReport) {
     const updatedBuf = readPinFileBuffer(updatedPin.imagePath);
+    const updatedStyleMode = inferStyleModeFromStyleName(updatedPin.styleName) ?? inferredStyleMode;
     finalReport = updatedBuf
-      ? await inspectPinImageQuality(ai, updatedBuf, updatedPin.productName, updatedPin.headlineOverlay, medium)
+      ? await inspectPinImageQuality(ai, updatedBuf, updatedPin.productName, updatedPin.headlineOverlay, medium, {
+          styleMode: updatedStyleMode,
+          allowHumanHands: promptAllowsHumanHands(effectivePrompt, updatedStyleMode),
+          expectBottomHeadline: (updatedStyleMode ?? 'minimalist_ad') === 'minimalist_ad',
+          customPromptHint: effectivePrompt,
+        })
       : {
           approved: true,
           score: 8,
@@ -215,11 +240,19 @@ export async function runPinGenerationForProduct(options: {
   const pickedStyles = pickVariedStyles(count);
 
   const customRefUrl = options.referenceImageUrl?.trim() || null;
+  const hasProductVisual = Boolean(customRefUrl || product.pdfPages.length > 0 || product.images.length > 0);
+  const stylePlan = detectCustomPromptStylePlan(
+    cleanCustomImagePrompt,
+    count,
+    existingSignatures.length,
+    hasProductVisual
+  );
   const conceptPlans: ConceptGenerationPlan[] = Array.from({ length: count }, (_, idx) => ({
     pageLabel: customRefUrl ? 'Custom Reference Image' : pickedPages[idx]?.pageLabel ?? null,
     sourceUrl: customRefUrl || (pickedPages[idx]?.sourceUrl ?? null),
     style: pickedStyles[idx % pickedStyles.length],
     medium: resolvePresentationMedium(product, undefined, idx + 1),
+    styleMode: stylePlan[idx],
   }));
 
   const analysis = await analyzeProductAndCreateConcepts(
@@ -265,14 +298,12 @@ export async function runPinGenerationForProduct(options: {
   for (let i = 0; i < analysis.concepts.length; i++) {
     const concept = analysis.concepts[i];
     const plan = conceptPlans[i] ?? conceptPlans[0];
-    const cleanSeo = stripPinNumberingSuffix(concept.seoTitle);
-    const cleanHead = stripPinNumberingSuffix(concept.headlineOverlay);
     const rawCandidate =
-      cleanSeo ||
-      cleanHead ||
-      (concept.seoTitle && !/^(?:pic|photo|image|page)\s*#?\d+$/i.test(concept.seoTitle.trim()) ? concept.seoTitle : '') ||
-      (concept.headlineOverlay && !/^(?:pic|photo|image|page)\s*#?\d+$/i.test(concept.headlineOverlay.trim()) ? concept.headlineOverlay : '') ||
-      `${product.name} - Printable PDF`;
+      stripPinNumberingSuffix(concept.seoTitle) ||
+      concept.seoTitle ||
+      stripPinNumberingSuffix(concept.headlineOverlay) ||
+      concept.headlineOverlay ||
+      `${product.name} · Printable PDF`;
     let candidateTitle = rawCandidate.replace(/\s+/g, ' ').trim().slice(0, 95);
     if (!candidateTitle || /^(?:null|undefined)$/i.test(candidateTitle)) {
       candidateTitle = `${product.name} Printable`.slice(0, 95);
@@ -318,6 +349,7 @@ export async function runPinGenerationForProduct(options: {
       cloudflareModel: resolvedCloudflareModel,
       pollinationsModel: resolvedPollinationsModel,
       customImagePrompt: cleanCustomImagePrompt,
+      styleMode: plan?.styleMode,
       skipQualityCheck: settings.autoQualityCheck === false,
     });
 
@@ -506,19 +538,15 @@ export async function runDailyAutomationCycle(
       settings.scheduledDate === todayStr;
 
     const boardSuffix = result.boardName ? ` → Board: "${result.boardName}"` : '';
-    const titlePreview =
-      result.pins.length > 0
-        ? ` — Titles: ${result.pins.map((p) => `"${p.seoTitle}"`).join(', ')}`
-        : '';
     const baseSummary = slotInfo
       ? `Time ${slotInfo.slotIndex + 1}/${slotInfo.totalSlots} (${slotInfo.slotTimePkt} PKT): Generated 1 pin for "${result.product.name}" (${
           result.publishedCount > 0 ? 'published via schedule' : 'awaiting approval'
-        }${boardSuffix})${titlePreview}.`
+        }${boardSuffix}).`
       : `Generated ${result.pins.length} pins for "${result.product.name}" (${
           result.publishedCount > 0
             ? `${result.publishedCount} published via ${isScheduledTrigger ? 'schedule' : 'manual batch'}`
             : 'awaiting approval'
-        }${boardSuffix})${titlePreview}.`;
+        }${boardSuffix}).`;
     const summary = isSingleDateDone
       ? `${baseSummary} (One-time scheduled date ${settings.scheduledDate} completed — scheduler paused.)`
       : baseSummary;

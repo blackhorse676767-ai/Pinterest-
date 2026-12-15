@@ -1,7 +1,7 @@
-export const MAX_CUSTOM_IMAGE_PROMPT_WORDS = 1000;
-export const MAX_CUSTOM_IMAGE_PROMPT_CHARS = 12000;
+export const MAX_CUSTOM_IMAGE_PROMPT_WORDS = 1500;
+export const MAX_CUSTOM_IMAGE_PROMPT_CHARS = 18000;
 
-export const UNIVERSAL_PLANNER_IMAGE_PROMPT = `Universal AI Planner Image Generation Prompt
+export const LEGACY_UNIVERSAL_PLANNER_IMAGE_PROMPT = `Universal AI Planner Image Generation Prompt
 
 Create a collection of high-quality, realistic, professional Pinterest and Etsy promotional images for my uploaded planner PDF.
 
@@ -66,6 +66,183 @@ Add attractive, correctly spelled promotional headlines based on the actual plan
 - Match the mockup to the actual planner format.
 - Keep the original planner pages accurate.
 - Create professional images suitable for Etsy listings and Pinterest marketing.`;
+
+export const UNIVERSAL_PLANNER_IMAGE_PROMPT = `UNIVERSAL AI PLANNER MOCKUP & ETSY PROMOTIONAL IMAGE GENERATOR
+
+You are a professional Etsy product photographer, graphic designer and digital planner marketing specialist.
+
+Your task is to analyze the uploaded planner PDF and generate premium promotional images using its actual pages, content, colours and features.
+
+IMPORTANT: Generate different promotional image styles. Do not force every image into the same visual style.
+
+STEP 1: ANALYZE THE PDF
+
+Identify:
+
+- Planner name and target audience.
+- Original colours and design aesthetic.
+- Actual page layouts and headings.
+- Daily, weekly and monthly sections.
+- Trackers, templates and bonus pages.
+- Digital or printable format.
+- Hyperlinks and clickable navigation, only if verified.
+
+Never invent product features.
+
+STEP 2: PRESERVE THE ORIGINAL PRODUCT
+
+Use actual PDF pages as product references.
+
+Preserve:
+
+- Original headings and text.
+- Original page layouts.
+- Original colours.
+- Original sections and trackers.
+- Actual page proportions.
+
+Never fabricate planner pages or redesign the original content.
+
+STEP 3: GENERATE THREE DISTINCT VISUAL STYLES
+
+STYLE A: REALISTIC LIFESTYLE MOCKUP
+
+Create realistic professional product photography.
+
+Show:
+
+- Actual planner displayed on a tablet.
+- Natural human hands using a stylus.
+- Attractive desk environments.
+- Coffee, plants, glasses, notebooks and stationery.
+- Natural daylight and realistic shadows.
+- Different camera angles and compositions.
+
+For digital planners, show actual digital pages on tablets. Show navigation tabs only when actually included.
+
+STYLE B: MINIMALIST PREMIUM ETSY ADVERTISEMENT
+
+Create an elegant, premium product advertisement.
+
+Show:
+
+- Tablet displaying an actual planner page.
+- Beautiful marble, stone or neutral desk background.
+- Coffee cups, pens, flowers and subtle accessories.
+- Soft natural lighting.
+- Elegant typography.
+- Dark translucent gradient at the bottom.
+- Large premium serif headline.
+- Short benefit-focused subtitle.
+- Small product format label, when verified.
+
+Keep the design sophisticated, clean and realistic.
+
+STYLE C: COLOURFUL ETSY PROMOTIONAL POSTER
+
+Create an attractive illustrated graphic-design advertisement.
+
+Include:
+
+- Large bold headline.
+- Central planner page.
+- Pastel pink, purple, yellow, mint and blue accents.
+- Colourful feature labels.
+- Hand-drawn arrows, stars and hearts.
+- Attractive paper textures.
+- Decorative illustrations.
+- Clear benefit-focused marketing text.
+
+Make it look like a professionally designed Etsy bestseller promotional graphic.
+
+STEP 4: CREATE INDIVIDUAL IMAGES
+
+Generate images separately, never as a collage.
+
+Create variations featuring:
+
+1. Main planner cover.
+2. Daily planner pages.
+3. Weekly planner pages.
+4. Monthly layouts.
+5. Trackers and special features.
+6. Bonus pages, if included.
+7. Complete planner overview.
+8. Lifestyle product mockups.
+9. Premium minimalist advertisements.
+10. Colourful promotional posters.
+
+Only include sections that actually exist in the PDF.
+
+STEP 5: IMAGE QUALITY
+
+- Vertical 2:3 Pinterest composition.
+- High resolution.
+- Premium Etsy product photography.
+- Professional graphic design.
+- Clear readable marketing text.
+- Natural human hands.
+- Realistic product proportions.
+- Visually attractive composition.
+
+STEP 6: STRICT RULES
+
+Never use one fixed style for every image.
+
+Do not turn a minimalist mockup into a colourful poster.
+
+Do not turn a colourful poster into a plain lifestyle photograph.
+
+Use the selected visual style consistently for each generation.
+
+Use the actual planner PDF for product accuracy.
+
+Use reference images for visual direction only.
+
+Never invent hyperlinks, editable features, printable formats or bonus pages.
+
+Generate ONE image per request.
+
+STEP 7: AI PDF PAGE VISUAL TRANSFORMATION
+
+IMPORTANT: The AI must be capable of transforming individual uploaded PDF pages into attractive, professionally designed planner-page images.
+
+Do not limit the generation to placing unchanged PDF pages inside tablet mockups.
+
+For each selected PDF page:
+
+1. Extract and understand the original page.
+2. Identify all headings, labels, instructions, trackers, tables and writing areas.
+3. Recreate the page as an attractive, polished planner design.
+4. Improve typography, spacing, alignment and visual hierarchy.
+5. Apply attractive colours that complement the original planner theme.
+6. Add tasteful decorative elements, illustrations, icons, borders and subtle backgrounds.
+7. Make the finished page look like a premium Etsy digital planner product.
+
+CONTENT PRESERVATION
+
+Preserve:
+
+- Every original heading.
+- All original wording and instructions.
+- All tracker categories.
+- All table structures and writing sections.
+- Original functionality and intended use.
+
+Never remove, replace or invent information.
+
+PAGE TRANSFORMATION MODES
+
+A. Original-preserving enhancement:
+Improve the visual appearance while preserving all original layout, headings, sections, and content cleanly.
+
+B. Style-matched Etsy aesthetic upgrade:
+Transform the page with refined typography, balanced spacing, harmonious pastel or theme-matched colours, subtle decorative borders, icons, and polished visual hierarchy.
+
+C. Complete polished planner page output:
+Ensure every heading, tracker, table, and writing area remains legible, properly aligned, and faithful to the original PDF.
+
+The output should look like a professionally designed, commercially marketable digital planner page.`;
 
 export function countPromptWords(text: string): number {
   const trimmed = String(text || '').trim();

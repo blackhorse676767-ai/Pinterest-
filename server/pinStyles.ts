@@ -3,6 +3,13 @@ import type { EtsyProduct } from '../src/types.ts';
 
 export type PinPresentationMedium = 'tablet' | 'paper';
 
+export type PromotionalStyleMode =
+  | 'lifestyle_mockup'
+  | 'minimalist_ad'
+  | 'colourful_poster'
+  | 'page_transform'
+  | 'custom_freeform';
+
 export interface PinVisualStyle {
   id: string;
   name: string;
@@ -427,4 +434,108 @@ export function pickRandomPagesForProduct(
     picked.push(prioritizedPool[i % prioritizedPool.length]);
   }
   return picked;
+}
+
+export function promptAllowsHumanHands(
+  customPrompt?: string | null,
+  styleMode?: PromotionalStyleMode | null
+): boolean {
+  if (styleMode === 'lifestyle_mockup') return true;
+  if (!customPrompt || !customPrompt.trim()) return false;
+  const text = customPrompt.trim();
+  if (/\b(?:no\s+(?:human\s+)?hands?|without\s+hands?|no\s+fingers?)\b/i.test(text)) {
+    return false;
+  }
+  return /\b(?:hand|hands|holding|stylus|writing|using\s+the\s+planner|person\s+using|fingers?|human\s+touch)\b/i.test(
+    text
+  );
+}
+
+export function detectCustomPromptStylePlan(
+  customPrompt: string | null | undefined,
+  count: number,
+  rotationOffset = 0,
+  hasProductVisual = true
+): PromotionalStyleMode[] {
+  const raw = String(customPrompt || '').trim();
+  if (!raw) {
+    return Array.from({ length: count }, () => 'minimalist_ad');
+  }
+
+  const hasLifestyle =
+    /\bSTYLE\s*A\b|\bREALISTIC\s+LIFESTYLE\s+MOCKUP\b|\blifestyle\s+(?:product\s+)?mockup|\bhuman\s+hands?\s+using\s+a\s+stylus\b/i.test(
+      raw
+    );
+  const hasMinimalist =
+    /\bSTYLE\s*B\b|\bMINIMALIST\s+PREMIUM\s+ETSY|\bdark\s+translucent\s+gradient\b|\bmarble,\s*stone\s+or\s+neutral\b/i.test(
+      raw
+    );
+  const hasColourful =
+    /\bSTYLE\s*C\b|\bCOLOU?RFUL\s+ETSY\s+PROMOTIONAL\s+POSTER\b|\bhand-drawn\s+arrows,\s*stars\s+and\s+hearts\b|\bpastel\s+pink,\s*purple,\s*yellow,\s*mint\b/i.test(
+      raw
+    );
+  const hasPageTransform =
+    hasProductVisual &&
+    /\bSTEP\s*7\b|\bAI\s+PDF\s+PAGE\s+VISUAL\s+TRANSFORMATION\b|\bPAGE\s+TRANSFORMATION\s+MODES\b|\brecreate\s+the\s+page\s+as\s+an?\s+attractive\b/i.test(
+      raw
+    );
+
+  const pool: PromotionalStyleMode[] = [];
+  if (hasLifestyle) pool.push('lifestyle_mockup');
+  if (hasMinimalist) pool.push('minimalist_ad');
+  if (hasColourful) pool.push('colourful_poster');
+  if (hasPageTransform) pool.push('page_transform');
+
+  if (pool.length >= 2) {
+    const startIdx = Math.abs(rotationOffset) % pool.length;
+    return Array.from({ length: count }, (_, idx) => pool[(startIdx + idx) % pool.length]);
+  }
+
+  if (pool.length === 1) {
+    const only = pool[0];
+    return Array.from({ length: count }, () => only);
+  }
+
+  // Fallback checks for shorter custom prompts targeting a specific look
+  if (
+    hasProductVisual &&
+    /\b(transform|redesign|recreate|enhance)\s+(?:the\s+|this\s+)?(?:pdf\s+)?page\b/i.test(raw) &&
+    !/\b(tablet|desk|coffee|mockup)\b/i.test(raw)
+  ) {
+    return Array.from({ length: count }, () => 'page_transform');
+  }
+
+  if (/\b(colou?rful\s+(?:etsy\s+)?poster|promotional\s+poster|illustrated\s+poster|stickers?\s+and\s+arrows)\b/i.test(raw)) {
+    return Array.from({ length: count }, () => 'colourful_poster');
+  }
+
+  return Array.from({ length: count }, () => 'custom_freeform');
+}
+
+export function getStyleModeLabel(mode: PromotionalStyleMode, baseStyleName?: string): string {
+  switch (mode) {
+    case 'lifestyle_mockup':
+      return baseStyleName ? `Style A · Lifestyle Mockup (${baseStyleName})` : 'Style A · Lifestyle Mockup';
+    case 'minimalist_ad':
+      return baseStyleName ? `Style B · Minimalist Etsy Ad (${baseStyleName})` : 'Style B · Minimalist Etsy Ad';
+    case 'colourful_poster':
+      return 'Style C · Colourful Etsy Poster';
+    case 'page_transform':
+      return 'Step 7 · Transformed Planner Page';
+    case 'custom_freeform':
+      return baseStyleName ? `Custom Prompt · ${baseStyleName}` : 'Custom Prompt Design';
+  }
+}
+
+export function inferStyleModeFromStyleName(styleName?: string | null): PromotionalStyleMode | undefined {
+  const s = String(styleName || '').toLowerCase();
+  if (!s) return undefined;
+  if (s.includes('style a') || s.includes('lifestyle mockup')) return 'lifestyle_mockup';
+  if (s.includes('style b') || s.includes('minimalist etsy ad')) return 'minimalist_ad';
+  if (s.includes('style c') || s.includes('colourful etsy poster') || s.includes('colorful etsy poster')) {
+    return 'colourful_poster';
+  }
+  if (s.includes('step 7') || s.includes('transformed planner page')) return 'page_transform';
+  if (s.includes('custom prompt')) return 'custom_freeform';
+  return undefined;
 }

@@ -1,10 +1,15 @@
 import { useState, useEffect, type ChangeEvent } from 'react';
-import { AlertCircle, CheckCircle2, Dices, ExternalLink, ImagePlus, Layers, RefreshCw, Sparkles, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Dices, ExternalLink, ImagePlus, Layers, RefreshCw, RotateCcw, Save, Sparkles, Trash2, X } from 'lucide-react';
 import { api } from '../api';
 import { CLOUDFLARE_MODEL_OPTIONS, POLLINATIONS_MODEL_OPTIONS } from '../modelCatalog';
-import { clampCustomImagePrompt } from '../promptLimits';
-import { SavedPromptManager } from './SavedPromptManager';
-import type { CustomImagePromptPreset, EtsyProduct, GeneratedPin, ImageSourceMode } from '../types';
+import {
+  clampCustomImagePrompt,
+  countPromptWords,
+  enforceWordLimitWhileTyping,
+  MAX_CUSTOM_IMAGE_PROMPT_WORDS,
+  UNIVERSAL_PLANNER_IMAGE_PROMPT,
+} from '../promptLimits';
+import type { EtsyProduct, GeneratedPin, ImageSourceMode } from '../types';
 
 interface PinGeneratorViewProps {
   products: EtsyProduct[];
@@ -19,8 +24,6 @@ interface PinGeneratorViewProps {
   defaultBoardName?: string | null;
   autoPublishDefault?: boolean;
   savedCustomImagePrompt?: string;
-  savedPrompts?: CustomImagePromptPreset[];
-  onPromptsChanged?: () => Promise<void>;
   onClearPreselect: () => void;
   onGenerated: () => Promise<void>;
   onOpenGallery: () => void;
@@ -64,8 +67,6 @@ export function PinGeneratorView({
   defaultBoardName = null,
   autoPublishDefault = false,
   savedCustomImagePrompt = '',
-  savedPrompts = [],
-  onPromptsChanged,
   onClearPreselect,
   onGenerated,
   onOpenGallery,
@@ -183,6 +184,12 @@ export function PinGeneratorView({
     } finally {
       setSavingPrompt(false);
     }
+  };
+
+  const handleLoadUniversalPrompt = () => {
+    setCustomImagePrompt(UNIVERSAL_PLANNER_IMAGE_PROMPT);
+    setPromptFeedback('Universal prompt loaded — click Save to keep.');
+    setTimeout(() => setPromptFeedback(null), 3500);
   };
   const [result, setResult] = useState<{
     product: EtsyProduct;
@@ -583,24 +590,73 @@ export function PinGeneratorView({
               </div>
 
               {/* Custom AI Image Prompt (Optional) */}
-              <SavedPromptManager
-                idPrefix="generator-custom-prompt"
-                label="Custom AI Image Prompt (Optional)"
-                helperText="Edit, save, remove, or add other prompts (up to 1,000 words). Leave empty for automatic styles."
-                placeholder="e.g., Warm oak desk with soft morning sunlight, iced matcha latte, fresh eucalyptus leaves, cozy minimalist aesthetic"
-                rows={6}
-                value={customImagePrompt}
-                savedActiveValue={savedCustomImagePrompt}
-                savedPrompts={savedPrompts}
-                disabled={generating}
-                saving={savingPrompt}
-                feedback={promptFeedback}
-                onChange={setCustomImagePrompt}
-                onSaveActive={handleSaveCustomPrompt}
-                onRemoveActive={handleDeleteCustomPrompt}
-                onPromptsChanged={onPromptsChanged ?? onGenerated}
-                onError={(msg) => setError(msg)}
-              />
+              <div className="rounded-xl border border-[#EAE0D8] bg-[#FCF9F6] p-3.5 space-y-2">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label htmlFor="custom-image-prompt" className="block text-xs font-semibold text-[#22181C]">
+                        Custom AI Image Prompt (Optional)
+                      </label>
+                      <span className="text-[10px] font-medium text-[#7D6A72]">
+                        {countPromptWords(customImagePrompt)} / {MAX_CUSTOM_IMAGE_PROMPT_WORDS.toLocaleString()} words
+                      </span>
+                      {customImagePrompt.trim() !== savedCustomImagePrompt.trim() && (
+                        <span className="text-[10px] font-semibold text-[#B45309]">
+                          Modified (click Save to keep)
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-[#6B5860]">
+                      Edit, save, or remove your image generation prompt anytime (up to {MAX_CUSTOM_IMAGE_PROMPT_WORDS.toLocaleString()} words). Leave empty for automatic styles.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {promptFeedback && (
+                      <span className="text-[11px] font-semibold text-[#15803D]">{promptFeedback}</span>
+                    )}
+                    {customImagePrompt.trim() !== UNIVERSAL_PLANNER_IMAGE_PROMPT.trim() && (
+                      <button
+                        type="button"
+                        onClick={handleLoadUniversalPrompt}
+                        disabled={generating || savingPrompt}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#DFD2C8] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#22181C] hover:bg-[#FAF6F2] disabled:opacity-45"
+                      >
+                        <RotateCcw className="h-3 w-3 text-[#C83E6B]" />
+                        Load Universal
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleSaveCustomPrompt}
+                      disabled={generating || savingPrompt || !customImagePrompt.trim()}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#DFD2C8] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#22181C] hover:bg-[#FAF6F2] disabled:opacity-45"
+                    >
+                      <Save className="h-3 w-3 text-[#C83E6B]" />
+                      Save
+                    </button>
+                    {(customImagePrompt.trim() || savedCustomImagePrompt.trim()) && (
+                      <button
+                        type="button"
+                        onClick={handleDeleteCustomPrompt}
+                        disabled={generating || savingPrompt}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#F3D0DC] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#B91C1C] hover:bg-[#FDF2F6] disabled:opacity-45"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <textarea
+                  id="custom-image-prompt"
+                  rows={6}
+                  value={customImagePrompt}
+                  onChange={(e) => setCustomImagePrompt(enforceWordLimitWhileTyping(e.target.value))}
+                  disabled={generating || savingPrompt}
+                  placeholder="e.g., Warm oak desk with soft morning sunlight, iced matcha latte, fresh eucalyptus leaves, cozy minimalist aesthetic"
+                  className="w-full rounded-lg border border-[#DFD2C8] bg-white px-3 py-2 text-xs leading-relaxed text-[#22181C] placeholder:text-[#9A8890] focus:border-[#C83E6B] focus:outline-none disabled:opacity-60"
+                />
+              </div>
 
               {/* Auto-Publish Option */}
               <div className="flex items-center justify-between gap-4 rounded-xl border border-[#EAE0D8] bg-[#FAF6F2] p-3.5">

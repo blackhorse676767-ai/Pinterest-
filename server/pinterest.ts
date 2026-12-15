@@ -441,10 +441,6 @@ function buildPinterestSafeTitle(pin: GeneratedPin): string {
   const cleanCandidate = (val: string | null | undefined): string => {
     const cleaned = String(val || '')
       .replace(/[\u0000-\u001F\u007F\u200B-\u200D\uFEFF]/g, ' ')
-      .replace(/[\u2013\u2014]/g, '-')
-      .replace(/\u2022|\u00B7/g, '|')
-      .replace(/[\u2018\u2019]/g, "'")
-      .replace(/[\u201C\u201D]/g, '"')
       .replace(/\s+/g, ' ')
       .trim();
     if (!cleaned || /^(?:null|undefined|none|n\/a)$/i.test(cleaned)) {
@@ -561,54 +557,34 @@ export async function publishPinToPinterest(
     const pinterestUrl = `https://www.pinterest.com/pin/${pinterestPinId}/`;
     let confirmedTitle = typeof data.title === 'string' ? data.title.trim() : '';
 
-    // Verify Pinterest actually saved the Pin title; wait briefly for indexing, check GET, and enforce via PATCH /v5/pins/{id} with retry
+    // Verify Pinterest actually saved the Pin title; if Pinterest returned null/blank, enforce it via PATCH /v5/pins/{id}
     if (!confirmedTitle) {
-      await new Promise((r) => setTimeout(r, 1200));
       try {
-        const getRes = await fetch(`${apiBase}/v5/pins/${encodeURIComponent(pinterestPinId)}`, {
+        const patchRes = await fetch(`${apiBase}/v5/pins/${encodeURIComponent(pinterestPinId)}`, {
+          method: 'PATCH',
           headers: {
             Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
             Accept: 'application/json',
           },
+          body: JSON.stringify({
+            title: cleanTitle,
+            ...(fullDescription ? { description: fullDescription } : {}),
+          }),
         });
-        const getData = (await getRes.json().catch(() => ({}))) as Record<string, unknown>;
-        if (getRes.ok && typeof getData.title === 'string' && getData.title.trim()) {
-          confirmedTitle = getData.title.trim();
-        }
-      } catch {
-        // Proceed to PATCH attempt below
-      }
-    }
-
-    if (!confirmedTitle) {
-      for (let patchAttempt = 0; patchAttempt < 2 && !confirmedTitle; patchAttempt++) {
-        if (patchAttempt > 0) {
-          await new Promise((r) => setTimeout(r, 1500));
-        }
-        try {
-          const patchRes = await fetch(`${apiBase}/v5/pins/${encodeURIComponent(pinterestPinId)}`, {
-            method: 'PATCH',
-            headers: {
-              Authorization: `Bearer ${token}`,
-              'Content-Type': 'application/json',
-              Accept: 'application/json',
-            },
-            body: JSON.stringify({ title: cleanTitle }),
-          });
-          const patchData = (await patchRes.json().catch(() => ({}))) as Record<string, unknown>;
-          if (patchRes.ok && typeof patchData.title === 'string' && patchData.title.trim()) {
-            confirmedTitle = patchData.title.trim();
-          } else {
-            console.warn(
-              `[pinterest] PATCH /v5/pins/${pinterestPinId} attempt=${patchAttempt + 1} status=${patchRes.status} title=${String(patchData.title ?? '')} msg=${String(patchData.message ?? '')}`
-            );
-          }
-        } catch (patchErr) {
+        const patchData = (await patchRes.json().catch(() => ({}))) as Record<string, unknown>;
+        if (patchRes.ok && typeof patchData.title === 'string' && patchData.title.trim()) {
+          confirmedTitle = patchData.title.trim();
+        } else {
           console.warn(
-            `[pinterest] Follow-up PATCH title check failed for pin ${pinterestPinId} (attempt ${patchAttempt + 1}):`,
-            patchErr instanceof Error ? patchErr.message : patchErr
+            `[pinterest] PATCH /v5/pins/${pinterestPinId} title check status=${patchRes.status} title=${String(patchData.title ?? '')}`
           );
         }
+      } catch (patchErr) {
+        console.warn(
+          `[pinterest] Follow-up PATCH title check failed for pin ${pinterestPinId}:`,
+          patchErr instanceof Error ? patchErr.message : patchErr
+        );
       }
     }
 
