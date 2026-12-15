@@ -16,7 +16,7 @@ import type {
   ScheduleDateMode,
   ScheduleTimingMode,
 } from '../src/types.ts';
-import { clampCustomImagePrompt } from '../src/promptLimits.ts';
+import { clampCustomImagePrompt, UNIVERSAL_PLANNER_IMAGE_PROMPT } from '../src/promptLimits.ts';
 import { getEffectiveCronKey, signMediaUrl } from './auth.ts';
 import { computeNextCycleCandidates, getOrderedCycleQueue } from './pdfRotationGuard.ts';
 
@@ -280,11 +280,33 @@ try {
   // Column already exists
 }
 
+try {
+  db.exec(`ALTER TABLE automation_settings ADD COLUMN universal_prompt_seeded INTEGER NOT NULL DEFAULT 0`);
+} catch {
+  // Column already exists
+}
+
 // Ensure singleton rows exist (default 19:00 PKT = 14:00 UTC)
 db.prepare(`
   INSERT OR IGNORE INTO automation_settings (id, enabled, pins_per_day, run_time_utc, timezone_label, publishing_mode, auto_publish_confirmed, preferred_image_mode)
   VALUES (1, 0, 2, '19:00', 'PKT', 'manual', 0, 'editorial_composite')
 `).run();
+
+// One-time seed of Universal AI Planner Image Generation Prompt in Pin Generator (never overwrites user edits or deletion)
+{
+  const seedRow = db
+    .prepare(`SELECT universal_prompt_seeded, generator_custom_image_prompt FROM automation_settings WHERE id = 1`)
+    .get() as { universal_prompt_seeded?: number; generator_custom_image_prompt?: string } | undefined;
+  if (seedRow && !seedRow.universal_prompt_seeded) {
+    if (!String(seedRow.generator_custom_image_prompt || '').trim()) {
+      db.prepare(
+        `UPDATE automation_settings SET generator_custom_image_prompt = ?, universal_prompt_seeded = 1 WHERE id = 1`
+      ).run(clampCustomImagePrompt(UNIVERSAL_PLANNER_IMAGE_PROMPT));
+    } else {
+      db.prepare(`UPDATE automation_settings SET universal_prompt_seeded = 1 WHERE id = 1`).run();
+    }
+  }
+}
 
 // One-time migration: convert legacy UTC schedule time (+05:00) to Pakistan Standard Time (PKT)
 {

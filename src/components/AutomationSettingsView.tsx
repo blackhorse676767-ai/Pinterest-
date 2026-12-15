@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { AlertCircle, CalendarClock, Check, Copy, ExternalLink, Play, RefreshCw, Save, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
+import { AlertCircle, CalendarClock, Check, Copy, ExternalLink, Play, RefreshCw, RotateCcw, Save, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import { CLOUDFLARE_MODEL_OPTIONS, POLLINATIONS_MODEL_OPTIONS } from '../modelCatalog';
 import {
@@ -7,6 +7,7 @@ import {
   countPromptWords,
   enforceWordLimitWhileTyping,
   MAX_CUSTOM_IMAGE_PROMPT_WORDS,
+  UNIVERSAL_PLANNER_IMAGE_PROMPT,
 } from '../promptLimits';
 import type {
   AutomationSettings,
@@ -267,13 +268,19 @@ export function AutomationSettingsView({
       await api.updateAutomation({ customImagePrompt: '' });
       setCustomImagePrompt('');
       await onRefresh();
-      setPromptFeedback('Deleted.');
+      setPromptFeedback('Removed.');
       setTimeout(() => setPromptFeedback(null), 2500);
     } catch (err) {
-      setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Unable to delete prompt.' });
+      setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Unable to remove prompt.' });
     } finally {
       setSavingPrompt(false);
     }
+  };
+
+  const handleLoadUniversalPrompt = () => {
+    setCustomImagePrompt(UNIVERSAL_PLANNER_IMAGE_PROMPT);
+    setPromptFeedback('Universal prompt loaded — click Save to keep.');
+    setTimeout(() => setPromptFeedback(null), 3500);
   };
 
   const handleRunNow = async () => {
@@ -811,7 +818,7 @@ export function AutomationSettingsView({
             <div className="mt-3 rounded-xl border border-[#EAE0D8] bg-[#FAF6F2] p-3 space-y-2">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <label htmlFor="auto-custom-image-prompt" className="block text-xs font-semibold text-[#22181C]">
                       Automatic Custom AI Image Prompt (Optional)
                     </label>
@@ -820,12 +827,23 @@ export function AutomationSettingsView({
                     </span>
                   </div>
                   <p className="text-[11px] text-[#6B5860]">
-                    Up to 1,000 words. Save or delete this prompt anytime without changing your other automation settings.
+                    Up to 1,000 words. Save or remove this prompt anytime without changing your other automation settings.
                   </p>
                 </div>
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   {promptFeedback && (
                     <span className="text-[11px] font-semibold text-[#15803D]">{promptFeedback}</span>
+                  )}
+                  {customImagePrompt.trim() !== UNIVERSAL_PLANNER_IMAGE_PROMPT.trim() && (
+                    <button
+                      type="button"
+                      onClick={handleLoadUniversalPrompt}
+                      disabled={savingPrompt || saving}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#DFD2C8] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#22181C] hover:bg-[#FCF9F6] disabled:opacity-45"
+                    >
+                      <RotateCcw className="h-3 w-3 text-[#C83E6B]" />
+                      Load Universal
+                    </button>
                   )}
                   <button
                     type="button"
@@ -844,19 +862,19 @@ export function AutomationSettingsView({
                       className="inline-flex items-center gap-1 rounded-lg border border-[#F3D0DC] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#B91C1C] hover:bg-[#FDF2F6] disabled:opacity-45"
                     >
                       <Trash2 className="h-3 w-3" />
-                      Delete
+                      Remove
                     </button>
                   )}
                 </div>
               </div>
               <textarea
                 id="auto-custom-image-prompt"
-                rows={3}
+                rows={4}
                 value={customImagePrompt}
                 onChange={(e) => setCustomImagePrompt(enforceWordLimitWhileTyping(e.target.value))}
                 disabled={savingPrompt}
                 placeholder="Optional: describe how scheduled & Run Now AI images should look (e.g., cozy oak desk, warm sunlight, matcha mug). Leave blank for varied automatic styles."
-                className="w-full rounded-lg border border-[#DFD2C8] bg-white px-3 py-2 text-xs text-[#22181C] placeholder:text-[#9A8890] focus:border-[#C83E6B] focus:outline-none disabled:opacity-60"
+                className="w-full rounded-lg border border-[#DFD2C8] bg-white px-3 py-2 text-xs leading-relaxed text-[#22181C] placeholder:text-[#9A8890] focus:border-[#C83E6B] focus:outline-none disabled:opacity-60"
               />
             </div>
           </div>

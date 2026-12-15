@@ -916,15 +916,42 @@ export async function generatePinImageWithQuality(params: {
       .replace(/\s{2,}/g, ' ')
       .trim();
 
-    const cleanCustomImagePrompt = (
-      typeof customImagePrompt === 'string' ? clampCustomImagePrompt(customImagePrompt) : ''
-    )
-      .replace(
-        /\b(typography|text\s+overlay|watermark|watermarks|hand|hands|finger|fingers|wrist|sleeve|face|faces)\b/gi,
-        ''
-      )
-      .replace(/\s{2,}/g, ' ')
-      .trim();
+    const extractSceneVisualDirection = (rawPrompt: string | null | undefined): string => {
+      const clamped = typeof rawPrompt === 'string' ? clampCustomImagePrompt(rawPrompt) : '';
+      if (!clamped) return '';
+
+      const isStructuredDoc =
+        clamped.length > 480 ||
+        /\n\s*(?:1\.|2\.|3\.|4\.|5\.|6\.)/.test(clamped) ||
+        /\b(?:Important Instructions|Preserve the Original|Create Realistic Lifestyle Mockups)\b/i.test(clamped);
+
+      if (!isStructuredDoc) {
+        return clamped
+          .replace(/\b(typography|text\s+overlay|watermark|watermarks|hand|hands|finger|fingers|wrist|sleeve|face|faces)\b/gi, '')
+          .replace(/\s{2,}/g, ' ')
+          .trim();
+      }
+
+      // For structured multi-section instruction prompts, extract visual scene/prop/lighting cues cleanly
+      // so diffusion models do not hallucinate collages, gibberish headlines, or extra hands.
+      const cues: string[] = [];
+      if (/\b(coffee|espresso|latte|tea|mug)\b/i.test(clamped)) cues.push('coffee mug');
+      if (/\b(stationery|pen|stylus|pencil|notebook|binder)\b/i.test(clamped)) cues.push('sleek stationery and pen');
+      if (/\b(plant|plants|botanical|leaf|leaves|eucalyptus)\b/i.test(clamped)) cues.push('fresh desk greenery');
+      if (/\b(book|books)\b/i.test(clamped)) cues.push('styled desk books');
+      if (/\b(natural lighting|shadows|sunlight|morning)\b/i.test(clamped)) {
+        cues.push('soft natural window lighting with crisp realistic shadows');
+      }
+      if (/\b(camera angles|compositions|varied|different scenes)\b/i.test(clamped)) {
+        cues.push('premium Etsy/Pinterest editorial lifestyle desk composition');
+      }
+      if (/\b(high resolution|sharp details|product photography|realistic)\b/i.test(clamped)) {
+        cues.push('high-resolution photorealistic studio product photography');
+      }
+      return cues.join(', ');
+    };
+
+    const cleanCustomImagePrompt = extractSceneVisualDirection(customImagePrompt);
 
     const buildScenePrompt = (targetStyle: PinVisualStyle, extraStrictFraming = false): string => {
       const sceneVariation = targetStyle.buildSceneDescription(subjectOrientationHint, presentationMedium);
