@@ -7,18 +7,22 @@ import sharp from 'sharp';
 import { createServer as createViteServer } from 'vite';
 import {
   addHistoryEntry,
+  createCustomPrompt,
   db,
+  deleteCustomPrompt,
   getAutomationSettings,
   getDashboardSummary,
   getPinById,
   getProductById,
   getRotationQueue,
+  listCustomPrompts,
   listHistory,
   listPins,
   listProducts,
   PINS_DIR,
   resetPdfRotationCycle,
   updateAutomationSettings,
+  updateCustomPrompt,
   UPLOADS_DIR,
 } from './server/db.ts';
 import { generatePinImageWithQuality, tryGetGeminiClient } from './server/gemini.ts';
@@ -933,6 +937,46 @@ async function startServer() {
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Scheduler tick failed.' });
     }
+  });
+
+  // Saved Custom Image Prompts Library
+  app.get('/api/prompts', requireOwnerAuth, (_req, res) => {
+    res.json({ prompts: listCustomPrompts() });
+  });
+
+  app.post('/api/prompts', requireOwnerAuth, (req, res) => {
+    try {
+      const { name, promptText } = req.body as { name?: string; promptText?: string };
+      const prompt = createCustomPrompt(name || '', promptText || '');
+      res.status(201).json({ prompt });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to save prompt.' });
+    }
+  });
+
+  app.put('/api/prompts/:id', requireOwnerAuth, (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      const { name, promptText } = req.body as { name?: string; promptText?: string };
+      const prompt = updateCustomPrompt(id, { name, promptText });
+      if (!prompt) {
+        res.status(404).json({ error: 'Prompt not found.' });
+        return;
+      }
+      res.json({ prompt });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update prompt.' });
+    }
+  });
+
+  app.delete('/api/prompts/:id', requireOwnerAuth, (req, res) => {
+    const id = Number(req.params.id);
+    const deleted = deleteCustomPrompt(id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Prompt not found.' });
+      return;
+    }
+    res.json({ deleted: true });
   });
 
   // History Log

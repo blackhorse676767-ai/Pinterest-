@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import type {
   AutomationSettings,
   BoardSelectionMode,
+  CustomImagePromptPreset,
   DashboardSummary,
   EtsyProduct,
   GeneratedPin,
@@ -146,6 +147,15 @@ db.exec(`
     redirect_uri TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+
+  CREATE TABLE IF NOT EXISTS custom_prompts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    prompt_text TEXT NOT NULL,
+    is_builtin INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
 `);
 
 try {
@@ -286,6 +296,12 @@ try {
   // Column already exists
 }
 
+try {
+  db.exec(`ALTER TABLE automation_settings ADD COLUMN custom_prompts_seeded INTEGER NOT NULL DEFAULT 0`);
+} catch {
+  // Column already exists
+}
+
 // Ensure singleton rows exist (default 19:00 PKT = 14:00 UTC)
 db.prepare(`
   INSERT OR IGNORE INTO automation_settings (id, enabled, pins_per_day, run_time_utc, timezone_label, publishing_mode, auto_publish_confirmed, preferred_image_mode)
@@ -295,8 +311,8 @@ db.prepare(`
 // One-time seed of Universal AI Planner Image Generation Prompt in Pin Generator (never overwrites user edits or deletion)
 {
   const seedRow = db
-    .prepare(`SELECT universal_prompt_seeded, generator_custom_image_prompt FROM automation_settings WHERE id = 1`)
-    .get() as { universal_prompt_seeded?: number; generator_custom_image_prompt?: string } | undefined;
+    .prepare(`SELECT universal_prompt_seeded, custom_prompts_seeded, generator_custom_image_prompt FROM automation_settings WHERE id = 1`)
+    .get() as { universal_prompt_seeded?: number; custom_prompts_seeded?: number; generator_custom_image_prompt?: string } | undefined;
   if (seedRow && !seedRow.universal_prompt_seeded) {
     if (!String(seedRow.generator_custom_image_prompt || '').trim()) {
       db.prepare(
@@ -305,6 +321,15 @@ db.prepare(`
     } else {
       db.prepare(`UPDATE automation_settings SET universal_prompt_seeded = 1 WHERE id = 1`).run();
     }
+  }
+  if (seedRow && !seedRow.custom_prompts_seeded) {
+    const existingCountRow = db.prepare(`SELECT COUNT(*) AS count FROM custom_prompts`).get() as { count: number };
+    if (Number(existingCountRow?.count ?? 0) === 0) {
+      db.prepare(
+        `INSERT INTO custom_prompts (name, prompt_text, is_builtin) VALUES (?, ?, 1)`
+      ).run('Universal AI Planner Image Generation Prompt', clampCustomImagePrompt(UNIVERSAL_PLANNER_IMAGE_PROMPT));
+    }
+    db.prepare(`UPDATE automation_settings SET custom_prompts_seeded = 1 WHERE id = 1`).run();
   }
 }
 
@@ -1188,4 +1213,70 @@ export function getDashboardSummary(): DashboardSummary {
     pinterestConnected: Boolean(authRow?.access_token),
     selectedBoardName: authRow?.selected_board_name || null,
   };
+}
+
+function mapCustomPromptRow(row: Record<string, unknown>): CustomImagePromptPreset {
+  return {
+    id: Number(row.id),
+    name: String(row.name),
+    promptText: String(row.prompt_text),
+    isBuiltin: Boolean(row.is_builtin),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+export function listCustomPrompts(): CustomImagePromptPreset[] {
+  const rows = db
+    .prepare(`SELECT * FROM custom_prompts ORDER BY is_builtin DESC, id ASC`)
+    .all() as Record<string, unknown>[];
+  return rows.map(mapCustomPromptRow);
+}
+
+export function createCustomPrompt(name: string, promptText: string): CustomImagePromptPreset {
+  const cleanName = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  const cleanText = clampCustomImagePrompt(promptText);
+  if (!cleanName || !cleanText) {
+    throw new Error('Prompt name and text are required.');
+  }
+  const info = db
+    .prepare(`INSERT INTO custom_prompts (name, prompt_text, is_builtin) VALUES (?, ?, 0)`)
+    .run(cleanName, cleanText);
+  const row = db.prepare(`SELECT * FROM custom_prompts WHERE id = ?`).get(Number(info.lastInsertRowid)) as Record<
+    string,
+    unknown
+  >;
+  return mapCustomPromptRow(row);
+}
+
+export function updateCustomPrompt(
+  id: number,
+  patch: { name?: string; promptText?: string }
+): CustomImagePromptPreset | null {
+  const existing = db.prepare(`SELECT * FROM custom_prompts WHERE id = ?`).get(id) as
+    | Record<string, unknown>
+    | undefined;
+  if (!existing) return null;
+
+  const nextName =
+    patch.name !== undefined
+      ? String(patch.name).replace(/\s+/g, ' ').trim().slice(0, 80)
+      : String(existing.name);
+  const nextText =
+    patch.promptText !== undefined ? clampCustomImagePrompt(patch.promptText) : String(existing.prompt_text);
+
+  if (!nextName || !nextText) {
+    throw new Error('Prompt name and text cannot be empty.');
+  }
+
+  db.prepare(
+    `UPDATE custom_prompts SET name = ?, prompt_text = ?, updated_at = datetime('now') WHERE id = ?`
+  ).run(nextName, nextText, id);
+  const updated = db.prepare(`SELECT * FROM custom_prompts WHERE id = ?`).get(id) as Record<string, unknown>;
+  return mapCustomPromptRow(updated);
+}
+
+export function deleteCustomPrompt(id: number): boolean {
+  const info = db.prepare(`DELETE FROM custom_prompts WHERE id = ?`).run(id);
+  return info.changes > 0;
 }

@@ -1,6 +1,7 @@
 import type {
   AuthStatus,
   AutomationSettings,
+  CustomImagePromptPreset,
   DashboardSummary,
   EtsyProduct,
   GeneratedPin,
@@ -250,6 +251,25 @@ export const api = {
   resetRotationCycle: () =>
     apiRequest<{ settings: AutomationSettings; rotationQueue: EtsyProduct[] }>('/api/automation/reset-rotation', {
       method: 'POST',
+    }),
+
+  getPrompts: () => apiRequest<{ prompts: CustomImagePromptPreset[] }>('/api/prompts'),
+
+  createPrompt: (payload: { name: string; promptText: string }) =>
+    apiRequest<{ prompt: CustomImagePromptPreset }>('/api/prompts', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updatePrompt: (id: number, payload: { name?: string; promptText?: string }) =>
+    apiRequest<{ prompt: CustomImagePromptPreset }>(`/api/prompts/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  deletePrompt: (id: number) =>
+    apiRequest<{ deleted: boolean }>(`/api/prompts/${id}`, {
+      method: 'DELETE',
     }),
 
   getHistory: (limit = 100) => apiRequest<{ history: HistoryEntry[] }>(`/api/history?limit=${limit}`),

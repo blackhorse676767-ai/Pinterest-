@@ -98,6 +98,15 @@ export interface PinQualityReport {
   checkedWithAi: boolean;
 }
 
+export interface CustomImagePromptPreset {
+  id: number;
+  name: string;
+  promptText: string;
+  isBuiltin: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface AutomationSettings {
   enabled: boolean;
   pinsPerDay: 2 | 3;

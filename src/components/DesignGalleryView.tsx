@@ -12,7 +12,7 @@ import {
 import { api } from '../api';
 import { CLOUDFLARE_MODEL_OPTIONS, POLLINATIONS_MODEL_OPTIONS } from '../modelCatalog';
 import { countPromptWords, enforceWordLimitWhileTyping, MAX_CUSTOM_IMAGE_PROMPT_WORDS } from '../promptLimits';
-import type { EtsyProduct, GeneratedPin, ImageSourceMode, PinStatus, PinterestBoard } from '../types';
+import type { CustomImagePromptPreset, EtsyProduct, GeneratedPin, ImageSourceMode, PinStatus, PinterestBoard } from '../types';
 
 interface DesignGalleryViewProps {
   pins: GeneratedPin[];
@@ -23,6 +23,7 @@ interface DesignGalleryViewProps {
   defaultBoardName: string | null;
   defaultCloudflareModel?: string;
   defaultPollinationsModel?: string;
+  savedPrompts?: CustomImagePromptPreset[];
   onRefresh: () => Promise<void>;
   onGoToPinterest: () => void;
 }
@@ -60,6 +61,7 @@ export function DesignGalleryView({
   defaultBoardName,
   defaultCloudflareModel = '',
   defaultPollinationsModel = '',
+  savedPrompts = [],
   onRefresh,
   onGoToPinterest,
 }: DesignGalleryViewProps) {
@@ -559,7 +561,7 @@ export function DesignGalleryView({
                     </select>
                   </div>
                 </div>
-                <div>
+                <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <label className="block text-[10px] font-semibold text-[#6B5860]">
                       Custom AI Image Prompt (Optional)
@@ -568,13 +570,31 @@ export function DesignGalleryView({
                       {countPromptWords(regenPrompt)} / {MAX_CUSTOM_IMAGE_PROMPT_WORDS.toLocaleString()} words
                     </span>
                   </div>
+                  {savedPrompts.length > 0 && (
+                    <select
+                      value=""
+                      onChange={(e) => {
+                        const found = savedPrompts.find((p) => String(p.id) === e.target.value);
+                        if (found) setRegenPrompt(found.promptText);
+                      }}
+                      disabled={regenerating || checkingQuality}
+                      className="w-full rounded-lg border border-[#DFD2C8] bg-[#FCF9F6] px-2.5 py-1 text-[11px] text-[#22181C] focus:border-[#C83E6B] focus:outline-none"
+                    >
+                      <option value="">Load a saved prompt...</option>
+                      {savedPrompts.map((p) => (
+                        <option key={p.id} value={String(p.id)}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   <textarea
                     rows={2}
                     value={regenPrompt}
                     onChange={(e) => setRegenPrompt(enforceWordLimitWhileTyping(e.target.value))}
                     disabled={regenerating || checkingQuality}
                     placeholder="Optional: describe desk, lighting, colors, props (up to 1,000 words)..."
-                    className="mt-1 w-full rounded-lg border border-[#DFD2C8] bg-white px-2.5 py-1.5 text-[11px] text-[#22181C] placeholder:text-[#9A8890] focus:border-[#C83E6B] focus:outline-none"
+                    className="w-full rounded-lg border border-[#DFD2C8] bg-white px-2.5 py-1.5 text-[11px] text-[#22181C] placeholder:text-[#9A8890] focus:border-[#C83E6B] focus:outline-none"
                   />
                 </div>
               </div>

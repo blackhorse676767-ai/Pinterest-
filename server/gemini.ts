@@ -783,11 +783,17 @@ export async function generatePinImageWithQuality(params: {
     return wordSafe || combined.slice(0, 132).trim();
   };
 
-  const effectiveHeadline =
+  const rawHeadlineCandidate =
     String(concept.headlineOverlay || '').trim() ||
     String(concept.seoTitle || '').trim() ||
     String(product.name || '').trim() ||
     'Digital PDF Printable';
+  const effectiveHeadline =
+    sanitizeForFont(fonts.display, rawHeadlineCandidate)
+      ? rawHeadlineCandidate
+      : sanitizeForFont(fonts.display, String(product.name || '').trim())
+      ? String(product.name || '').trim()
+      : 'Digital PDF Printable';
 
   const renderBottomEditorialScrimSvg = (photoDesc: string): string => {
     const headlineFit = fitWrappedText(fonts.display, effectiveHeadline, [54, 48, 44], 800, 2);

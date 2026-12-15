@@ -265,12 +265,14 @@ export async function runPinGenerationForProduct(options: {
   for (let i = 0; i < analysis.concepts.length; i++) {
     const concept = analysis.concepts[i];
     const plan = conceptPlans[i] ?? conceptPlans[0];
+    const cleanSeo = stripPinNumberingSuffix(concept.seoTitle);
+    const cleanHead = stripPinNumberingSuffix(concept.headlineOverlay);
     const rawCandidate =
-      stripPinNumberingSuffix(concept.seoTitle) ||
-      concept.seoTitle ||
-      stripPinNumberingSuffix(concept.headlineOverlay) ||
-      concept.headlineOverlay ||
-      `${product.name} · Printable PDF`;
+      cleanSeo ||
+      cleanHead ||
+      (concept.seoTitle && !/^(?:pic|photo|image|page)\s*#?\d+$/i.test(concept.seoTitle.trim()) ? concept.seoTitle : '') ||
+      (concept.headlineOverlay && !/^(?:pic|photo|image|page)\s*#?\d+$/i.test(concept.headlineOverlay.trim()) ? concept.headlineOverlay : '') ||
+      `${product.name} - Printable PDF`;
     let candidateTitle = rawCandidate.replace(/\s+/g, ' ').trim().slice(0, 95);
     if (!candidateTitle || /^(?:null|undefined)$/i.test(candidateTitle)) {
       candidateTitle = `${product.name} Printable`.slice(0, 95);
@@ -504,15 +506,19 @@ export async function runDailyAutomationCycle(
       settings.scheduledDate === todayStr;
 
     const boardSuffix = result.boardName ? ` → Board: "${result.boardName}"` : '';
+    const titlePreview =
+      result.pins.length > 0
+        ? ` — Titles: ${result.pins.map((p) => `"${p.seoTitle}"`).join(', ')}`
+        : '';
     const baseSummary = slotInfo
       ? `Time ${slotInfo.slotIndex + 1}/${slotInfo.totalSlots} (${slotInfo.slotTimePkt} PKT): Generated 1 pin for "${result.product.name}" (${
           result.publishedCount > 0 ? 'published via schedule' : 'awaiting approval'
-        }${boardSuffix}).`
+        }${boardSuffix})${titlePreview}.`
       : `Generated ${result.pins.length} pins for "${result.product.name}" (${
           result.publishedCount > 0
             ? `${result.publishedCount} published via ${isScheduledTrigger ? 'schedule' : 'manual batch'}`
             : 'awaiting approval'
-        }${boardSuffix}).`;
+        }${boardSuffix})${titlePreview}.`;
     const summary = isSingleDateDone
       ? `${baseSummary} (One-time scheduled date ${settings.scheduledDate} completed — scheduler paused.)`
       : baseSummary;
