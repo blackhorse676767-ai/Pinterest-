@@ -21,14 +21,15 @@ import {
   updateAutomationSettings,
   UPLOADS_DIR,
 } from './server/db.ts';
-import { generatePinImageWithQuality, tryGetGeminiClient } from './server/gemini.ts';
+import { generatePinImageWithQuality, recommendStylesForPdfPages, tryGetGeminiClient } from './server/gemini.ts';
 import {
+  extractAllowedStyleModes,
   inferStyleModeFromStyleName,
   pickRandomPagesForProduct,
   pickVariedStyles,
   promptAllowsHumanHands,
 } from './server/pinStyles.ts';
-import { clampCustomImagePrompt } from './src/promptLimits.ts';
+import { clampCustomImagePrompt, UNIVERSAL_PLANNER_IMAGE_PROMPT } from './src/promptLimits.ts';
 import { formatReadableAiError } from './server/geminiRetry.ts';
 import { inspectPinImageQuality, readPinFileBuffer } from './server/pinQualityCheck.ts';
 import {
@@ -429,7 +430,9 @@ async function startServer() {
       const settings = getAutomationSettings();
       const resolvedCustomPrompt =
         customImagePrompt === undefined
-          ? settings.generatorCustomImagePrompt || settings.customImagePrompt || null
+          ? settings.generatorCustomImagePrompt ||
+            settings.customImagePrompt ||
+            clampCustomImagePrompt(UNIVERSAL_PLANNER_IMAGE_PROMPT)
           : typeof customImagePrompt === 'string'
           ? clampCustomImagePrompt(customImagePrompt) || null
           : null;
@@ -569,6 +572,17 @@ async function startServer() {
       const inferredStyleMode = inferStyleModeFromStyleName(pin.styleName);
       const freshStyle = pickVariedStyles(1)[0];
       const randomPagePick = pickRandomPagesForProduct(product, 1, [pin.sourcePageLabel])[0];
+      const hasVisual = Boolean(randomPagePick?.sourceUrl || product.pdfPages.length > 0 || product.images.length > 0);
+      const allowedModes = extractAllowedStyleModes(effectiveCustomPrompt, hasVisual);
+      const regenFit = await recommendStylesForPdfPages({
+        product,
+        pages: [{ pageLabel: randomPagePick?.pageLabel ?? pin.sourcePageLabel, sourceUrl: randomPagePick?.sourceUrl ?? null }],
+        allowedModes,
+        rotationOffset: Math.floor(Math.random() * Math.max(1, allowedModes.length)),
+        allowAiVision: settings.autoQualityCheck !== false,
+        excludeMode: inferredStyleMode ?? null,
+      });
+      const resolvedStyleMode = regenFit[0]?.styleMode ?? inferredStyleMode;
       const imageOutcome = await generatePinImageWithQuality({
         product,
         concept: {
@@ -592,7 +606,7 @@ async function startServer() {
         cloudflareModel: typeof cloudflareModel === 'string' ? cloudflareModel.trim().slice(0, 120) : settings.cloudflareModel,
         pollinationsModel: typeof pollinationsModel === 'string' ? pollinationsModel.trim().slice(0, 120) : settings.pollinationsModel,
         customImagePrompt: effectiveCustomPrompt,
-        styleMode: inferredStyleMode,
+        styleMode: resolvedStyleMode,
         skipQualityCheck: settings.autoQualityCheck === false,
       });
 

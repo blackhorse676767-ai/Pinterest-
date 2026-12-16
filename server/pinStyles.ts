@@ -451,65 +451,89 @@ export function promptAllowsHumanHands(
   );
 }
 
-export function detectCustomPromptStylePlan(
+export function extractAllowedStyleModes(
   customPrompt: string | null | undefined,
-  count: number,
-  rotationOffset = 0,
   hasProductVisual = true
 ): PromotionalStyleMode[] {
+  const allDistinctModes: PromotionalStyleMode[] = hasProductVisual
+    ? ['lifestyle_mockup', 'minimalist_ad', 'colourful_poster', 'page_transform']
+    : ['lifestyle_mockup', 'minimalist_ad', 'colourful_poster'];
+
   const raw = String(customPrompt || '').trim();
   if (!raw) {
-    return Array.from({ length: count }, () => 'minimalist_ad');
+    return allDistinctModes;
   }
+
+  const wantsVariedStyles =
+    /\b(?:different\s+(?:promotional\s+)?(?:image\s+)?styles?|do\s+not\s+force\s+every\s+image|make\s+every\s+image\s+visually\s+different|varied\s+styles?|multiple\s+styles?|three\s+distinct\s+visual\s+styles?|universal\s+ai\s+planner)\b/i.test(
+      raw
+    );
 
   const hasLifestyle =
     /\bSTYLE\s*A\b|\bREALISTIC\s+LIFESTYLE\s+MOCKUP\b|\blifestyle\s+(?:product\s+)?mockup|\bhuman\s+hands?\s+using\s+a\s+stylus\b/i.test(
       raw
     );
   const hasMinimalist =
-    /\bSTYLE\s*B\b|\bMINIMALIST\s+PREMIUM\s+ETSY|\bdark\s+translucent\s+gradient\b|\bmarble,\s*stone\s+or\s+neutral\b/i.test(
+    /\bSTYLE\s*B\b|\bMINIMALIST\s+PREMIUM\s+ETSY|\bdark\s+translucent\s+gradient\b|\bmarble,\s*stone\s+or\s+neutral\b|\bminimalist\s+(?:ad|advertisement)\b/i.test(
       raw
     );
   const hasColourful =
-    /\bSTYLE\s*C\b|\bCOLOU?RFUL\s+ETSY\s+PROMOTIONAL\s+POSTER\b|\bhand-drawn\s+arrows,\s*stars\s+and\s+hearts\b|\bpastel\s+pink,\s*purple,\s*yellow,\s*mint\b/i.test(
+    /\bSTYLE\s*C\b|\bCOLOU?RFUL\s+ETSY\s+PROMOTIONAL\s+POSTER\b|\bhand-drawn\s+arrows,\s*stars\s+and\s+hearts\b|\bpastel\s+pink,\s*purple,\s*yellow,\s*mint\b|\bcolou?rful\s+(?:etsy\s+)?poster/i.test(
       raw
     );
   const hasPageTransform =
     hasProductVisual &&
-    /\bSTEP\s*7\b|\bAI\s+PDF\s+PAGE\s+VISUAL\s+TRANSFORMATION\b|\bPAGE\s+TRANSFORMATION\s+MODES\b|\brecreate\s+the\s+page\s+as\s+an?\s+attractive\b/i.test(
+    /\bSTEP\s*7\b|\bAI\s+PDF\s+PAGE\s+VISUAL\s+TRANSFORMATION\b|\bPAGE\s+TRANSFORMATION\s+MODES\b|\brecreate\s+the\s+page\s+as\s+an?\s+attractive\b|\btransform(?:ing)?\s+(?:individual\s+)?(?:uploaded\s+)?pdf\s+pages?\b/i.test(
       raw
     );
 
   const pool: PromotionalStyleMode[] = [];
   if (hasLifestyle) pool.push('lifestyle_mockup');
+  if (hasMinimalist) pool.push('minimalist_ad');
   if (hasColourful) pool.push('colourful_poster');
   if (hasPageTransform) pool.push('page_transform');
-  if (hasMinimalist) pool.push('minimalist_ad');
 
   if (pool.length >= 2) {
-    const startIdx = Math.abs(rotationOffset) % pool.length;
-    return Array.from({ length: count }, (_, idx) => pool[(startIdx + idx) % pool.length]);
+    return pool;
+  }
+
+  if (wantsVariedStyles) {
+    return allDistinctModes;
   }
 
   if (pool.length === 1) {
-    const only = pool[0];
-    return Array.from({ length: count }, () => only);
+    return [pool[0]];
   }
 
-  // Fallback checks for shorter custom prompts targeting a specific look
+  // Shorter single-intent prompts
   if (
     hasProductVisual &&
     /\b(transform|redesign|recreate|enhance|modify|upgrade|beautify|restyle)\s+(?:the\s+|this\s+|my\s+)?(?:pdf\s+)?page\b/i.test(raw) &&
     !/\b(tablet|desk|coffee|mockup)\b/i.test(raw)
   ) {
-    return Array.from({ length: count }, () => 'page_transform');
+    return ['page_transform'];
   }
 
   if (/\b(colou?rful\s+(?:etsy\s+)?poster|promotional\s+poster|illustrated\s+poster|stickers?\s+and\s+arrows)\b/i.test(raw)) {
-    return Array.from({ length: count }, () => 'colourful_poster');
+    return ['colourful_poster'];
   }
 
-  return Array.from({ length: count }, () => 'custom_freeform');
+  return ['custom_freeform'];
+}
+
+export function detectCustomPromptStylePlan(
+  customPrompt: string | null | undefined,
+  count: number,
+  rotationOffset = 0,
+  hasProductVisual = true
+): PromotionalStyleMode[] {
+  const allowed = extractAllowedStyleModes(customPrompt, hasProductVisual);
+  if (allowed.length >= 2) {
+    const startIdx = Math.abs(rotationOffset) % allowed.length;
+    return Array.from({ length: count }, (_, idx) => allowed[(startIdx + idx) % allowed.length]);
+  }
+  const only = allowed[0] ?? 'minimalist_ad';
+  return Array.from({ length: count }, () => only);
 }
 
 export function getStyleModeLabel(mode: PromotionalStyleMode, baseStyleName?: string): string {

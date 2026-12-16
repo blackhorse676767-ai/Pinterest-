@@ -27,6 +27,7 @@ import {
 import {
   analyzeProductAndCreateConcepts,
   generatePinImageWithQuality,
+  recommendStylesForPdfPages,
   resolvePresentationMedium,
   stripPinNumberingSuffix,
   tryGetGeminiClient,
@@ -34,7 +35,7 @@ import {
 } from './gemini.ts';
 import {
   CURATED_PIN_STYLES,
-  detectCustomPromptStylePlan,
+  extractAllowedStyleModes,
   inferStyleModeFromStyleName,
   pickRandomPagesForProduct,
   pickVariedStyles,
@@ -244,18 +245,25 @@ export async function runPinGenerationForProduct(options: {
 
   const customRefUrl = options.referenceImageUrl?.trim() || null;
   const hasProductVisual = Boolean(customRefUrl || product.pdfPages.length > 0 || product.images.length > 0);
-  const stylePlan = detectCustomPromptStylePlan(
-    cleanCustomImagePrompt,
-    count,
-    existingSignatures.length,
-    hasProductVisual
-  );
-  const conceptPlans: ConceptGenerationPlan[] = Array.from({ length: count }, (_, idx) => ({
+  const allowedModes = extractAllowedStyleModes(cleanCustomImagePrompt, hasProductVisual);
+  const targetPages = Array.from({ length: count }, (_, idx) => ({
     pageLabel: customRefUrl ? 'Custom Reference Image' : pickedPages[idx]?.pageLabel ?? null,
     sourceUrl: customRefUrl || (pickedPages[idx]?.sourceUrl ?? null),
+  }));
+  const pageStyleRecommendations = await recommendStylesForPdfPages({
+    product,
+    pages: targetPages,
+    allowedModes,
+    rotationOffset: existingSignatures.length,
+    allowAiVision: settings.autoQualityCheck !== false,
+  });
+  const conceptPlans: ConceptGenerationPlan[] = targetPages.map((pg, idx) => ({
+    pageLabel: pg.pageLabel,
+    sourceUrl: pg.sourceUrl,
     style: pickedStyles[idx % pickedStyles.length],
     medium: resolvePresentationMedium(product, undefined, idx + 1),
-    styleMode: stylePlan[idx],
+    styleMode: pageStyleRecommendations[idx]?.styleMode ?? allowedModes[idx % allowedModes.length],
+    styleFitReason: pageStyleRecommendations[idx]?.fitReason,
   }));
 
   const analysis = await analyzeProductAndCreateConcepts(

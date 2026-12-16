@@ -44,6 +44,13 @@ export interface VectorTextTools {
   ) => string;
 }
 
+function clampAtWordBoundary(text: string, maxLen: number): string {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLen) return clean;
+  const wordSafe = clean.slice(0, maxLen).replace(/\s+\S*$/, '').trim();
+  return wordSafe || clean.slice(0, maxLen).trim();
+}
+
 export async function extractPlannerPageStructure(
   ai: GoogleGenAI,
   pageBuf: Buffer
@@ -55,10 +62,10 @@ export async function extractPlannerPageStructure(
         parts: [
           { inlineData: { data: thumb.toString('base64'), mimeType: 'image/png' } },
           {
-            text: `Extract the exact text structure of this digital/printable planner PDF page so it can be visually redesigned with zero spelling mistakes.
+            text: `Extract the exact text structure of this digital/printable planner PDF page so it can be visually redesigned with ZERO spelling mistakes.
 
 CRITICAL RULES:
-1. Copy EVERY visible heading, label, prompt, tracker category, day name, and column header VERBATIM with 100% accurate spelling. Never invent, rename, or fabricate content.
+1. Read and copy EVERY visible heading, label, prompt, tracker category, day name, and column header VERBATIM with 100% accurate English spelling. Proofread every single letter before returning. Never invent, rename, truncate, or fabricate content.
 2. If this image is purely a decorative cover graphic or photograph without structured planner sections/tables/checklists/writing lines, set isVisualCoverOnly = true.
 3. For each visible section (max 8 sections), classify kind as:
    - "checklist": checkboxes or bulleted tasks
@@ -119,13 +126,13 @@ CRITICAL RULES:
     const cleanSections = parsed.sections
       .slice(0, 8)
       .map((sec) => ({
-        heading: String(sec.heading || '').replace(/\s+/g, ' ').trim().slice(0, 56),
+        heading: clampAtWordBoundary(String(sec.heading || ''), 56),
         kind: sec.kind || 'lines',
         items: Array.isArray(sec.items)
-          ? sec.items.map((item) => String(item || '').replace(/\s+/g, ' ').trim().slice(0, 48)).filter(Boolean).slice(0, 12)
+          ? sec.items.map((item) => clampAtWordBoundary(String(item || ''), 52)).filter(Boolean).slice(0, 12)
           : [],
         columns: Array.isArray(sec.columns)
-          ? sec.columns.map((col) => String(col || '').replace(/\s+/g, ' ').trim().slice(0, 16)).filter(Boolean).slice(0, 10)
+          ? sec.columns.map((col) => clampAtWordBoundary(String(col || ''), 18)).filter(Boolean).slice(0, 10)
           : undefined,
         lineCount: Number.isFinite(sec.lineCount) ? Math.max(2, Math.min(10, Number(sec.lineCount))) : undefined,
         widthSpan: sec.widthSpan === 'half' ? ('half' as const) : ('full' as const),
@@ -137,8 +144,8 @@ CRITICAL RULES:
     }
 
     return {
-      pageTitle: String(parsed.pageTitle || '').replace(/\s+/g, ' ').trim().slice(0, 64),
-      subtitle: String(parsed.subtitle || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+      pageTitle: clampAtWordBoundary(String(parsed.pageTitle || ''), 64),
+      subtitle: clampAtWordBoundary(String(parsed.subtitle || ''), 80),
       isVisualCoverOnly: false,
       sections: cleanSections,
     };
@@ -157,7 +164,7 @@ export async function renderTransformedPlannerSheet(options: {
   height?: number;
 }): Promise<Buffer> {
   const { structure, style, textTools, fallbackTitle, width = 840, height = 1150 } = options;
-  const { fonts, wrapLinesForFont, fitWrappedText, renderVectorText } = textTools;
+  const { fonts, fitWrappedText, renderVectorText } = textTools;
 
   const accent = style.accentHex || '#C84B78';
   const bgTint = style.bgTintHex || '#FAF3EE';
@@ -167,8 +174,8 @@ export async function renderTransformedPlannerSheet(options: {
 
   const padX = 44;
   const contentW = width - padX * 2;
-  const titleText = structure.pageTitle || fallbackTitle.slice(0, 48) || 'Planner Page';
-  const titleFit = fitWrappedText(fonts.display, titleText, [38, 32, 28], contentW - 60, 2);
+  const titleText = structure.pageTitle || clampAtWordBoundary(fallbackTitle, 48) || 'Planner Page';
+  const titleFit = fitWrappedText(fonts.display, titleText, [38, 32, 27, 23], contentW - 60, 2);
   const titlePaths = titleFit.lines
     .map((line, idx) =>
       renderVectorText(
@@ -184,9 +191,12 @@ export async function renderTransformedPlannerSheet(options: {
     .join('\n');
 
   const afterTitleY = 74 + Math.max(1, titleFit.lines.length) * Math.round(titleFit.fontSize * 1.15);
-  const subText = structure.subtitle ? wrapLinesForFont(fonts.bold, structure.subtitle.toUpperCase(), 13, contentW - 80, 1)[0] || '' : '';
+  const subFit = structure.subtitle
+    ? fitWrappedText(fonts.bold, structure.subtitle.toUpperCase(), [13, 11.5, 10], contentW - 80, 1)
+    : { lines: [], fontSize: 13 };
+  const subText = subFit.lines[0] || '';
   const subPath = subText
-    ? renderVectorText(fonts.bold, subText, width / 2, afterTitleY + 12, 13, accent, 'center', 2.5)
+    ? renderVectorText(fonts.bold, subText, width / 2, afterTitleY + 12, subFit.fontSize, accent, 'center', 2.0)
     : '';
   const gridTopY = subText ? afterTitleY + 40 : afterTitleY + 24;
   const bottomPad = 34;
@@ -246,10 +256,11 @@ export async function renderTransformedPlannerSheet(options: {
         <circle cx="${cardX + 18}" cy="${cardY + headerH / 2}" r="4.5" fill="${accent}" opacity="0.85" />
       `);
 
-      const headingLine = wrapLinesForFont(fonts.bold, sec.heading || 'Section', 15, cardW - 44, 1)[0] || '';
+      const headingFit = fitWrappedText(fonts.bold, sec.heading || 'Section', [15, 13.5, 12, 10.5], cardW - 44, 1);
+      const headingLine = headingFit.lines[0] || '';
       if (headingLine) {
         sectionSvgParts.push(
-          renderVectorText(fonts.bold, headingLine, cardX + 30, cardY + 25, 15, textHex, 'left', 0.4)
+          renderVectorText(fonts.bold, headingLine, cardX + 30, cardY + 25, headingFit.fontSize, textHex, 'left', 0.4)
         );
       }
 
@@ -273,10 +284,11 @@ export async function renderTransformedPlannerSheet(options: {
         // Column headers
         cols.forEach((colLabel, ci) => {
           const cx = cardX + 14 + labelColW + ci * colStep + colStep / 2;
-          const cleanCol = wrapLinesForFont(fonts.bold, colLabel, 11, colStep - 4, 1)[0] || '';
+          const colFit = fitWrappedText(fonts.bold, colLabel, [11, 9.5, 8], Math.max(12, colStep - 4), 1);
+          const cleanCol = colFit.lines[0] || '';
           if (cleanCol) {
             sectionSvgParts.push(
-              renderVectorText(fonts.bold, cleanCol, cx, bodyTop + 8, 11, mutedHex, 'center')
+              renderVectorText(fonts.bold, cleanCol, cx, bodyTop + 8, colFit.fontSize, mutedHex, 'center')
             );
           }
         });
@@ -285,10 +297,13 @@ export async function renderTransformedPlannerSheet(options: {
           const ry = bodyTop + 22 + ri * rowStep;
           const lbl = labelRows[ri] || '';
           if (lbl) {
-            const fitLbl = wrapLinesForFont(fonts.body, lbl, 12.5, labelColW - 10, 1)[0] || '';
-            sectionSvgParts.push(
-              renderVectorText(fonts.body, fitLbl, cardX + 14, ry + Math.min(14, rowStep - 6), 12.5, textHex, 'left')
-            );
+            const lblFit = fitWrappedText(fonts.body, lbl, [12.5, 11, 9.5], Math.max(40, labelColW - 10), 1);
+            const fitLbl = lblFit.lines[0] || '';
+            if (fitLbl) {
+              sectionSvgParts.push(
+                renderVectorText(fonts.body, fitLbl, cardX + 14, ry + Math.min(14, rowStep - 6), lblFit.fontSize, textHex, 'left')
+              );
+            }
           }
           sectionSvgParts.push(
             `<line x1="${cardX + 14}" y1="${ry + rowStep - 3}" x2="${cardX + cardW - 14}" y2="${ry + rowStep - 3}" stroke="${accent}" stroke-opacity="0.16" stroke-width="1" />`
@@ -324,10 +339,11 @@ export async function renderTransformedPlannerSheet(options: {
           const gr = Math.floor(bi / gridCols);
           const bx = cardX + 14 + gc * (subW + innerGap);
           const by = bodyTop + gr * (subH + innerGap);
-          const cleanBoxTitle = wrapLinesForFont(fonts.bold, boxTitle, 12, subW - 16, 1)[0] || '';
+          const boxFit = fitWrappedText(fonts.bold, boxTitle, [12, 10.5, 9.5], Math.max(40, subW - 16), 1);
+          const cleanBoxTitle = boxFit.lines[0] || '';
           sectionSvgParts.push(`
             <rect x="${bx}" y="${by}" width="${subW}" height="${subH}" rx="10" fill="${surface}" stroke="${accent}" stroke-opacity="0.22" stroke-width="1.1" />
-            ${cleanBoxTitle ? renderVectorText(fonts.bold, cleanBoxTitle, bx + 10, by + 20, 12, accent, 'left') : ''}
+            ${cleanBoxTitle ? renderVectorText(fonts.bold, cleanBoxTitle, bx + 10, by + 20, boxFit.fontSize, accent, 'left') : ''}
           `);
           const subLines = Math.max(2, Math.floor((subH - 30) / 18));
           for (let li = 0; li < subLines; li++) {
@@ -361,10 +377,11 @@ export async function renderTransformedPlannerSheet(options: {
 
           const textStartX = isCheck ? cardX + 38 : cardX + 16;
           if (itemLabel) {
-            const cleanItem = wrapLinesForFont(fonts.body, itemLabel, 13, cardW - (textStartX - cardX) - 18, 1)[0] || '';
+            const itemFit = fitWrappedText(fonts.body, itemLabel, [13, 11.5, 10], Math.max(60, cardW - (textStartX - cardX) - 18), 1);
+            const cleanItem = itemFit.lines[0] || '';
             if (cleanItem) {
               sectionSvgParts.push(
-                renderVectorText(fonts.body, cleanItem, textStartX, lineY - 1, 13, textHex, 'left')
+                renderVectorText(fonts.body, cleanItem, textStartX, lineY - 1, itemFit.fontSize, textHex, 'left')
               );
             }
           }
