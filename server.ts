@@ -714,6 +714,8 @@ async function startServer() {
       pinterestPinId: result.pinterestPinId,
       pinterestUrl: result.pinterestUrl,
       publishedTitle: result.publishedTitle,
+      titleConfirmed: result.titleConfirmed,
+      titleWarning: result.titleWarning,
       pin: updatedPin,
       autoFixed,
       qualityReport,
@@ -744,6 +746,7 @@ async function startServer() {
     let failedCount = 0;
     let autoFixedCount = 0;
     const errors: string[] = [];
+    const warnings: string[] = [];
 
     for (const row of rows) {
       let pin = getPinById(row.id);
@@ -770,6 +773,9 @@ async function startServer() {
       const pubRes = await publishPinToPinterest(pin, targetBoardId, targetBoardName);
       if (pubRes.success) {
         publishedCount += 1;
+        if (pubRes.titleWarning) {
+          warnings.push(`Pin #${pin.id}: ${pubRes.titleWarning}`);
+        }
       } else {
         failedCount += 1;
         if (pubRes.error) errors.push(`Pin #${pin.id}: ${pubRes.error}`);
@@ -781,6 +787,7 @@ async function startServer() {
       failedCount,
       autoFixedCount,
       errors,
+      warnings,
     });
   });
 

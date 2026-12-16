@@ -13,6 +13,7 @@ import type {
   AutomationSettings,
   BoardSelectionMode,
   EtsyProduct,
+  GeneratedPin,
   ImageSourceMode,
   PinterestBoard,
   PublishingMode,
@@ -96,6 +97,11 @@ export function AutomationSettingsView({
   const [runningNow, setRunningNow] = useState(false);
   const [copiedTick, setCopiedTick] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
+  const [latestBatch, setLatestBatch] = useState<{
+    productName: string;
+    boardName?: string | null;
+    pins: GeneratedPin[];
+  } | null>(null);
 
   const cronTickPath = settings?.cronKey
     ? `/api/automation/tick?key=${encodeURIComponent(settings.cronKey)}`
@@ -289,6 +295,13 @@ export function AutomationSettingsView({
     try {
       const res = await api.runAutomationNow();
       await onRefresh();
+      if (res.result?.pins?.length) {
+        setLatestBatch({
+          productName: res.result.product.name,
+          boardName: res.result.boardName,
+          pins: res.result.pins,
+        });
+      }
       setFeedback({ type: 'success', message: res.summary });
     } catch (err) {
       setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Scheduled run failed.' });
@@ -373,6 +386,61 @@ export function AutomationSettingsView({
               }`}
             >
               {feedback.message}
+            </div>
+          )}
+
+          {latestBatch && latestBatch.pins.length > 0 && (
+            <div className="rounded-xl border border-[#EAE0D8] bg-[#FAF6F2] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-semibold text-[#22181C]">
+                    Latest Automatic Batch ({latestBatch.pins.length} {latestBatch.pins.length === 1 ? 'Pin' : 'Pins'})
+                  </div>
+                  <div className="text-[11px] text-[#6B5860]">
+                    Product: {latestBatch.productName}
+                    {latestBatch.boardName ? ` · Board: ${latestBatch.boardName}` : ''}
+                  </div>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {latestBatch.pins.map((pin) => (
+                  <div key={pin.id} className="overflow-hidden rounded-lg border border-[#EAE0D8] bg-white">
+                    <div className="aspect-[2/3] w-full bg-[#F5EDE6] overflow-hidden">
+                      <img
+                        src={pin.imagePath}
+                        alt={pin.seoTitle}
+                        className="h-full w-full object-cover"
+                      />
+                    </div>
+                    <div className="p-3 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 text-[10px] font-semibold uppercase tracking-wide text-[#8C7A80]">
+                        <span className="truncate">{pin.styleName || pin.conceptName}</span>
+                        <span className={pin.status === 'published' ? 'text-[#15803D]' : 'text-[#B45309]'}>
+                          {pin.status === 'published' ? 'Published' : 'Awaiting Approval'}
+                        </span>
+                      </div>
+                      <div className="text-xs font-semibold text-[#22181C] leading-snug">
+                        {pin.seoTitle}
+                      </div>
+                      {pin.headlineOverlay && (
+                        <div className="text-[11px] text-[#6B5860] truncate">
+                          On-image title: {pin.headlineOverlay}
+                        </div>
+                      )}
+                      {pin.pinterestUrl && (
+                        <a
+                          href={pin.pinterestUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 pt-0.5 text-[11px] font-semibold text-[#C83E6B] hover:underline"
+                        >
+                          View on Pinterest <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 

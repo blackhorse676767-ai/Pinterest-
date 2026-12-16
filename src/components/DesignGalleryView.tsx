@@ -205,11 +205,12 @@ export function DesignGalleryView({
       const res = await api.publishPin(pin.id, targetBoardId, targetBoardName);
       if (selectedPin?.id === pin.id) setSelectedPin(res.pin);
       const titleNote = res.publishedTitle ? ` with title "${res.publishedTitle}"` : '';
+      const baseSuccess = res.autoFixed
+        ? `AI Quality Guard auto-fixed the image, then published to Pinterest${titleNote}! Pin URL: ${res.pinterestUrl}`
+        : `Published to Pinterest${titleNote}! Pin URL: ${res.pinterestUrl}`;
       setFeedback({
-        type: 'success',
-        message: res.autoFixed
-          ? `AI Quality Guard auto-fixed the image, then published to Pinterest${titleNote}! Pin URL: ${res.pinterestUrl}`
-          : `Published to Pinterest${titleNote}! Pin URL: ${res.pinterestUrl}`,
+        type: res.titleWarning ? 'error' : 'success',
+        message: res.titleWarning ? `${baseSuccess} Note: ${res.titleWarning}` : baseSuccess,
       });
       await onRefresh();
     } catch (err) {
@@ -238,11 +239,16 @@ export function DesignGalleryView({
         res.autoFixedCount && res.autoFixedCount > 0
           ? ` (${res.autoFixedCount} flawed ${res.autoFixedCount === 1 ? 'image' : 'images'} auto-regenerated before publishing)`
           : '';
+      const warningNote =
+        res.warnings && res.warnings.length > 0 ? ` Warning: ${res.warnings[0]}` : '';
       setFeedback({
-        type: res.failedCount > 0 && res.publishedCount === 0 ? 'error' : 'success',
+        type:
+          (res.failedCount > 0 && res.publishedCount === 0) || (res.warnings && res.warnings.length > 0)
+            ? 'error'
+            : 'success',
         message: `Published ${res.publishedCount} ${res.publishedCount === 1 ? 'pin' : 'pins'} automatically to Pinterest${fixedNote}${
           res.failedCount > 0 ? ` — ${res.failedCount} failed: ${res.errors[0] || ''}` : '.'
-        }`,
+        }${warningNote}`,
       });
     } catch (err) {
       setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Batch publish failed.' });
@@ -359,7 +365,13 @@ export function DesignGalleryView({
                       </div>
                     )}
                     {pin.publishError && (
-                      <p className="text-xs text-[#B91C1C] line-clamp-2">{pin.publishError}</p>
+                      <p
+                        className={`text-xs line-clamp-2 ${
+                          pin.status === 'published' ? 'text-[#B45309]' : 'text-[#B91C1C]'
+                        }`}
+                      >
+                        {pin.publishError}
+                      </p>
                     )}
                     {pin.pinterestUrl && (
                       <a

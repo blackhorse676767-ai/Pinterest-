@@ -560,6 +560,14 @@ ${visualPromptRule}
       'Reusable Across Devices',
     ];
 
+    const fallbackFocusVariations = [
+      { angleTag: 'Daily Planning In Real Life', descTag: 'visualize calm daily planning in action' },
+      { angleTag: 'Clean Organized Layout', descTag: 'organize priorities and schedules effortlessly' },
+      { angleTag: 'Structured Printable Spread', descTag: 'keep goals, tasks, and habits on one clear page' },
+      { angleTag: 'Calm Focused Routine', descTag: 'turn daily planning into a simple, stress-free habit' },
+      { angleTag: 'Refined Digital Edition', descTag: 'enjoy crisp typography and balanced spacing on every page' },
+    ];
+
     const styleCopyMap: Record<
       PromotionalStyleMode,
       { conceptPrefix: string; angle: string; visual: string; headlineSuffix: string }
@@ -602,15 +610,28 @@ ${visualPromptRule}
       },
     };
 
+    const usedFallbackTitles = new Set<string>();
     const concepts: GeneratedPinConcept[] = Array.from({ length: count }, (_, idx) => {
       const plan = conceptPlans?.[idx];
       const sMode: PromotionalStyleMode = plan?.styleMode ?? 'minimalist_ad';
       const styleMeta = plan?.style ?? CURATED_PIN_STYLES[idx % CURATED_PIN_STYLES.length];
       const tpl = styleCopyMap[sMode];
-      const pageHint = plan?.pageLabel && !/^page\s*\d+/i.test(plan.pageLabel) ? plan.pageLabel : '';
-      const seoTitle = wordSafeClamp(`${shortName} — ${pageHint || tpl.headlineSuffix}`, 95);
+      const variation = fallbackFocusVariations[idx % fallbackFocusVariations.length];
+      const pageHint = plan?.pageLabel && !/^(?:page|photo|image)\s*\d+/i.test(plan.pageLabel) ? plan.pageLabel : '';
+
+      let titleTag = pageHint || (idx === 0 ? tpl.headlineSuffix : variation.angleTag);
+      let seoTitle = wordSafeClamp(`${shortName} — ${titleTag}`, 95);
+      if (usedFallbackTitles.has(seoTitle.toLowerCase())) {
+        titleTag = variation.angleTag;
+        seoTitle = wordSafeClamp(`${shortName} — ${titleTag}`, 95);
+        if (usedFallbackTitles.has(seoTitle.toLowerCase())) {
+          seoTitle = wordSafeClamp(`${shortName} · ${tpl.conceptPrefix}`, 95);
+        }
+      }
+      usedFallbackTitles.add(seoTitle.toLowerCase());
+
       const seoDescription = wordSafeClamp(
-        `${wordSafeClamp(firstSentence, 160)} Tailored for ${audience}, this instant digital PDF download keeps your goals, notes, and schedule clear and easy to follow. Explore the full listing today!`,
+        `${wordSafeClamp(firstSentence, 160)} Tailored for ${audience} to ${variation.descTag}, this instant digital PDF download keeps your goals, notes, and schedule clear and easy to follow. Explore the full listing today!`,
         400
       )
         .replace(/https?:\/\/\S+/gi, '')
@@ -622,7 +643,7 @@ ${visualPromptRule}
         conceptName: wordSafeClamp(`${tpl.conceptPrefix}${pageHint ? ` · ${pageHint}` : ''}`, 60),
         conceptAngle: tpl.angle,
         visualPrompt: tpl.visual,
-        headlineOverlay: wordSafeClamp(`${wordSafeClamp(shortName, 36)} · ${tpl.headlineSuffix}`, 64),
+        headlineOverlay: wordSafeClamp(`${wordSafeClamp(shortName, 36)} · ${titleTag}`, 64),
         subheadlineOverlay: wordSafeClamp(firstSentence, 120),
         seoTitle,
         seoDescription,
@@ -713,10 +734,37 @@ ${visualPromptRule}
     throw new Error('Gemini returned an empty response while analyzing the product.');
   }
 
-  const parsed = JSON.parse(rawText) as ProductPinAnalysis;
-  if (!Array.isArray(parsed.concepts) || parsed.concepts.length === 0) {
-    if (allowFallback) return buildFallbackAnalysis();
-    throw new Error('Gemini did not return any pin concepts.');
+  let parsed: ProductPinAnalysis | null = null;
+  try {
+    parsed = JSON.parse(rawText) as ProductPinAnalysis;
+  } catch {
+    const firstBrace = rawText.indexOf('{');
+    const lastBrace = rawText.lastIndexOf('}');
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      try {
+        parsed = JSON.parse(rawText.slice(firstBrace, lastBrace + 1)) as ProductPinAnalysis;
+      } catch {
+        parsed = null;
+      }
+    }
+  }
+
+  if (!parsed || !Array.isArray(parsed.concepts) || parsed.concepts.length === 0) {
+    if (allowFallback) {
+      console.warn('[analyzeProductAndCreateConcepts] Gemini returned invalid/empty JSON; using structured local concept builder.');
+      return buildFallbackAnalysis();
+    }
+    throw new Error('Gemini returned malformed concept JSON while analyzing the product.');
+  }
+
+  const fallbackAnalysis = buildFallbackAnalysis();
+  const normalizedRawConcepts = parsed.concepts.slice(0, count);
+  if (normalizedRawConcepts.length < count) {
+    for (let k = normalizedRawConcepts.length; k < count; k++) {
+      if (fallbackAnalysis.concepts[k]) {
+        normalizedRawConcepts.push(fallbackAnalysis.concepts[k]);
+      }
+    }
   }
 
   const sanitizeTitleCandidate = (value: unknown): string => {
@@ -736,37 +784,64 @@ ${visualPromptRule}
     return cut.length >= 12 ? cut : text.slice(0, maxLen).trim();
   };
 
+  const batchSeenSeoTitles = new Set<string>();
+  const batchSeenHeadlines = new Set<string>();
+
   return {
-    sellingPoints: (parsed.sellingPoints || []).slice(0, 5),
-    concepts: parsed.concepts.slice(0, count).map((c, idx) => {
+    sellingPoints: (parsed.sellingPoints?.length ? parsed.sellingPoints : fallbackAnalysis.sellingPoints).slice(0, 5),
+    concepts: normalizedRawConcepts.map((c, idx) => {
+      const fb = fallbackAnalysis.concepts[idx % fallbackAnalysis.concepts.length];
       const planPage = conceptPlans?.[idx]?.pageLabel;
-      const fallbackTopic = sanitizeTitleCandidate(c.conceptName) || (planPage && !/^page\s*\d+$/i.test(planPage) ? planPage : '');
+      const fallbackTopic =
+        sanitizeTitleCandidate(c.conceptName) ||
+        (planPage && !/^(?:page|photo|image)\s*\d+/i.test(planPage) ? planPage : '') ||
+        sanitizeTitleCandidate(fb?.conceptName);
       const rawHeadline = sanitizeTitleCandidate(c.headlineOverlay);
       const rawSeo = sanitizeTitleCandidate(c.seoTitle);
-      const cleanHeadline =
+
+      let cleanHeadline =
         stripPinNumberingSuffix(rawHeadline) ||
         stripPinNumberingSuffix(rawSeo) ||
         rawHeadline ||
+        fb?.headlineOverlay ||
         (fallbackTopic ? `${product.name} · ${fallbackTopic}` : `${product.name} Guide`);
+      if (batchSeenHeadlines.has(cleanHeadline.toLowerCase()) && fb?.headlineOverlay) {
+        cleanHeadline = fb.headlineOverlay;
+      }
+      batchSeenHeadlines.add(cleanHeadline.toLowerCase());
+
       const resolvedSeoBase =
         stripPinNumberingSuffix(rawSeo) ||
         cleanHeadline ||
+        fb?.seoTitle ||
         (fallbackTopic ? `${product.name} — ${fallbackTopic}` : `${product.name} · Printable PDF`) ||
         'Instant Digital PDF Printable';
-      const cleanSeoTitle = wordSafeSlice(resolvedSeoBase, 95) || `${product.name} Printable`.slice(0, 95);
+      let cleanSeoTitle = wordSafeSlice(resolvedSeoBase, 95) || `${product.name} Printable`.slice(0, 95);
+      if (batchSeenSeoTitles.has(cleanSeoTitle.toLowerCase()) && fb?.seoTitle) {
+        cleanSeoTitle = fb.seoTitle;
+      }
+      batchSeenSeoTitles.add(cleanSeoTitle.toLowerCase());
+
+      const cleanDesc = String(c.seoDescription || fb?.seoDescription || '')
+        .replace(/https?:\/\/\S+/gi, '')
+        .replace(/(?:^|\s)#[\w-]+/g, '')
+        .replace(/\s{2,}/g, ' ')
+        .replace(/\s+([.,!?;:])/g, '$1')
+        .trim();
+
       return {
         ...c,
+        conceptName: sanitizeTitleCandidate(c.conceptName) || fb?.conceptName || `Pin Concept ${idx + 1}`,
+        conceptAngle: sanitizeTitleCandidate(c.conceptAngle) || fb?.conceptAngle || '',
+        visualPrompt: sanitizeTitleCandidate(c.visualPrompt) || fb?.visualPrompt || '',
         headlineOverlay: cleanHeadline,
+        subheadlineOverlay: sanitizeTitleCandidate(c.subheadlineOverlay) || fb?.subheadlineOverlay || '',
         seoTitle: cleanSeoTitle,
-        seoDescription: String(c.seoDescription || '')
-          .replace(/https?:\/\/\S+/gi, '')
-          .replace(/(?:^|\s)#[\w-]+/g, '')
-          .replace(/\s{2,}/g, ' ')
-          .replace(/\s+([.,!?;:])/g, '$1')
-          .trim(),
+        seoDescription: cleanDesc || fb?.seoDescription || '',
+        keywords: Array.isArray(c.keywords) && c.keywords.length > 0 ? c.keywords : fb?.keywords || [],
         hashtags: [],
-        accentHex: /^#[0-9A-Fa-f]{6}$/.test(c.accentHex) ? c.accentHex : '#C84B78',
-        bgTintHex: /^#[0-9A-Fa-f]{6}$/.test(c.bgTintHex) ? c.bgTintHex : '#FAF3EE',
+        accentHex: /^#[0-9A-Fa-f]{6}$/.test(c.accentHex) ? c.accentHex : fb?.accentHex || '#C84B78',
+        bgTintHex: /^#[0-9A-Fa-f]{6}$/.test(c.bgTintHex) ? c.bgTintHex : fb?.bgTintHex || '#FAF3EE',
       };
     }),
   };
@@ -1221,10 +1296,15 @@ export async function generatePinImageWithQuality(params: {
     return wordSafe || combined.slice(0, 132).trim();
   };
 
-  const effectiveHeadline =
+  const rawHeadlineCandidate =
     String(concept.headlineOverlay || '').trim() ||
     String(concept.seoTitle || '').trim() ||
     String(product.name || '').trim() ||
+    'Digital PDF Printable';
+  const effectiveHeadline =
+    sanitizeForFont(fonts.display, rawHeadlineCandidate) ||
+    sanitizeForFont(fonts.display, String(concept.seoTitle || '')) ||
+    sanitizeForFont(fonts.display, String(product.name || '')) ||
     'Digital PDF Printable';
 
   const sharedGeminiVision = tryGetGeminiClient();
@@ -1514,7 +1594,7 @@ export async function generatePinImageWithQuality(params: {
         const handClause = allowHands
           ? 'Keep any hands on the outer bezel or desk edge so the screen/page face and all 4 corners remain completely unobstructed.'
           : 'No unwanted text watermarks or deformed artifacts.';
-        return `${focusedUserDirection ? `FOLLOW USER CUSTOM PROMPT CAREFULLY: ${focusedUserDirection}. ` : ''}${cleanSceneMood ? `Scene direction: ${cleanSceneMood}. ` : ''}Vertical 2:3 Pinterest promotional visual showcasing "${product.name}" (${refContentDesc}) with all 4 corners of the displayed page or dark-bezel tablet clearly visible and unobstructed. Color harmony: ${targetStyle.paletteName}. ${handClause} High resolution, sharp details, blank unprinted props only, strictly NO added headlines, NO text banners, NO stray gibberish labels on props, NO misspelled words, single cohesive image (not a collage).`.slice(
+        return `${focusedUserDirection ? `FOLLOW USER CUSTOM PROMPT CAREFULLY: ${focusedUserDirection}. ` : ''}${cleanSceneMood ? `Scene direction: ${cleanSceneMood}. ` : ''}Vertical 2:3 Pinterest promotional visual showcasing "${product.name}" (${refContentDesc}) with all 4 corners of the displayed page or dark-bezel tablet clearly visible in the upper 65% of the frame and an uncluttered lower surface for typography. Color harmony: ${targetStyle.paletteName}. ${handClause} High resolution, sharp details, blank unprinted props only, strictly NO added AI text overlays, NO text banners, NO stray gibberish labels on props, NO misspelled words, single cohesive image (not a collage).`.slice(
           0,
           8000
         );
@@ -1615,7 +1695,7 @@ export async function generatePinImageWithQuality(params: {
 
       if (activeStyleMode === 'custom_freeform') {
         return clampWords(
-          `${shortDirection ? `${shortDirection}. ` : ''}Vertical 2:3 high-resolution Etsy promotional visual for "${shortName}". Keep screen or planner sheet flat with all 4 corners unobstructed. Blank unprinted props only. Palette: ${targetStyle.paletteName}. ${shortMood} Strictly NO added headlines, NO text banners, NO misspelled words, NO garbled letters. Single cohesive image.`,
+          `${shortDirection ? `${shortDirection}. ` : ''}Vertical 2:3 high-resolution Etsy promotional visual for "${shortName}". Keep screen or planner sheet flat in upper 65% with all 4 corners unobstructed and clean uncluttered lower margin. Blank unprinted props only. Palette: ${targetStyle.paletteName}. ${shortMood} Strictly NO AI text overlays, NO text banners, NO misspelled words, NO garbled letters. Single cohesive image.`,
           maxChars
         );
       }
@@ -2148,7 +2228,18 @@ export async function generatePinImageWithQuality(params: {
 
     const alternateStyles = CURATED_PIN_STYLES.filter((s) => s.id !== style.id);
     const maxQaAttempts = !skipQualityCheck && geminiAi ? 3 : 2;
-    const applyBottomScrim = activeStyleMode === 'minimalist_ad';
+    const customPromptForbidsText =
+      activeStyleMode === 'custom_freeform' &&
+      /\b(?:no\s+text|no\s+title|no\s+headline|without\s+text|no\s+overlay|text[\s-]?free|no\s+words)\b/i.test(
+        rawCustomPrompt
+      );
+    const applyBottomScrim =
+      activeStyleMode === 'minimalist_ad' ||
+      (activeStyleMode === 'custom_freeform' && !customPromptForbidsText) ||
+      ((activeStyleMode === 'colourful_poster' ||
+        activeStyleMode === 'desk_feature_poster' ||
+        activeStyleMode === 'page_transform') &&
+        !useVectorPosterAndPageComposite);
     const overlaySvg = applyBottomScrim ? renderBottomEditorialScrimSvg(buildPhotoDescription()) : null;
     const enforceZeroDiffusionText = mode !== 'gemini_ai' || skipQualityCheck || !geminiAi;
     const shouldRequireScreenRestore =

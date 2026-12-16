@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import sharp from 'sharp';
 import type { GeneratedPin, PinterestBoard, PinterestStatus } from '../src/types.ts';
+import { signMediaUrl } from './auth.ts';
 import { addHistoryEntry, db, PINS_DIR } from './db.ts';
 import { stripPinNumberingSuffix } from './gemini.ts';
 
@@ -437,16 +439,33 @@ export function disconnectPinterest(): void {
   ).run();
 }
 
-function buildPinterestSafeTitle(pin: GeneratedPin): string {
+function normalizePinterestTitleText(input: string): string {
+  return String(input || '')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/(?:^|\s)#[\w-]+/g, ' ')
+    .replace(/[\u0000-\u001F\u007F\u200B-\u200F\uFE0E\uFE0F\uFEFF]/g, ' ')
+    .replace(/[\u2014\u2013\u2015]/g, '-')
+    .replace(/[\u00B7\u2022\u2219]/g, '|')
+    .replace(/[\u2018\u2019\u201A\u201B]/g, "'")
+    .replace(/[\u201C\u201D\u201E\u201F]/g, '"')
+    .replace(/\u2026/g, '...')
+    .replace(/\p{Extended_Pictographic}/gu, ' ')
+    .replace(/\s*\|\s*/g, ' | ')
+    .replace(/\s+-\s+/g, ' - ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function buildPinterestSafeTitle(
+  pin: Pick<GeneratedPin, 'seoTitle' | 'headlineOverlay' | 'productName'>
+): string {
   const cleanCandidate = (val: string | null | undefined): string => {
-    const cleaned = String(val || '')
-      .replace(/[\u0000-\u001F\u007F\u200B-\u200D\uFEFF]/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (!cleaned || /^(?:null|undefined|none|n\/a)$/i.test(cleaned)) {
+    const normalized = normalizePinterestTitleText(val || '');
+    if (!normalized || /^(?:null|undefined|none|n\/a)$/i.test(normalized)) {
       return '';
     }
-    return stripPinNumberingSuffix(cleaned) || cleaned;
+    const stripped = stripPinNumberingSuffix(normalized);
+    return normalizePinterestTitleText(stripped || normalized);
   };
 
   const rawTitle =
@@ -456,21 +475,108 @@ function buildPinterestSafeTitle(pin: GeneratedPin): string {
     'Instant Digital PDF Printable';
 
   if (rawTitle.length <= 95) {
-    return rawTitle;
+    return rawTitle.replace(/[-|,:;]+$/, '').trim() || 'Instant Digital PDF Printable';
   }
   const wordSafe = rawTitle
     .slice(0, 95)
     .replace(/\s+\S*$/, '')
-    .replace(/[-—–·|,:;]+$/, '')
+    .replace(/[-|,:;]+$/, '')
     .trim();
   return wordSafe.length >= 12 ? wordSafe : rawTitle.slice(0, 95).trim();
+}
+
+function isPublicHttpsBaseUrl(baseUrl: string): boolean {
+  try {
+    const parsed = new URL(baseUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return host !== 'localhost' && host !== '127.0.0.1' && host !== '0.0.0.0';
+  } catch {
+    return false;
+  }
+}
+
+function sanitizePinterestLink(rawUrl: string | null | undefined): string | undefined {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    // Ignore malformed link rather than breaking pin creation
+  }
+  return undefined;
+}
+
+async function prepareImageBase64Source(pngBuffer: Buffer): Promise<{
+  source_type: 'image_base64';
+  content_type: 'image/png' | 'image/jpeg';
+  data: string;
+}> {
+  if (pngBuffer.length > 900 * 1024) {
+    try {
+      const jpegBuffer = await sharp(pngBuffer).jpeg({ quality: 92, mozjpeg: true }).toBuffer();
+      if (jpegBuffer.length < pngBuffer.length) {
+        return {
+          source_type: 'image_base64',
+          content_type: 'image/jpeg',
+          data: jpegBuffer.toString('base64'),
+        };
+      }
+    } catch {
+      // Fall back to original PNG buffer
+    }
+  }
+  return {
+    source_type: 'image_base64',
+    content_type: 'image/png',
+    data: pngBuffer.toString('base64'),
+  };
+}
+
+async function fetchPinterestPinTitle(
+  apiBase: string,
+  token: string,
+  pinterestPinId: string
+): Promise<string> {
+  try {
+    const getRes = await fetch(`${apiBase}/v5/pins/${encodeURIComponent(pinterestPinId)}`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/json',
+      },
+    });
+    const getData = (await getRes.json().catch(() => ({}))) as Record<string, unknown>;
+    if (getRes.ok && typeof getData.title === 'string' && getData.title.trim()) {
+      return getData.title.trim();
+    }
+  } catch (err) {
+    console.warn(
+      `[pinterest] GET /v5/pins/${pinterestPinId} title check failed:`,
+      err instanceof Error ? err.message : err
+    );
+  }
+  return '';
+}
+
+export interface PublishPinResult {
+  success: boolean;
+  pinterestPinId?: string;
+  pinterestUrl?: string;
+  publishedTitle?: string;
+  titleConfirmed?: boolean;
+  titleWarning?: string;
+  error?: string;
 }
 
 export async function publishPinToPinterest(
   pin: GeneratedPin,
   overrideBoardId?: string | null,
   overrideBoardName?: string | null
-): Promise<{ success: boolean; pinterestPinId?: string; pinterestUrl?: string; publishedTitle?: string; error?: string }> {
+): Promise<PublishPinResult> {
   const auth = getAuthRow();
   const targetBoardId = overrideBoardId || pin.boardId || auth.selected_board_id;
   const targetBoardName = overrideBoardName || pin.boardName || auth.selected_board_name || 'Selected Board';
@@ -495,12 +601,11 @@ export async function publishPinToPinterest(
     }
 
     const pngBuffer = fs.readFileSync(resolvedPath);
-    const base64Data = pngBuffer.toString('base64');
-
     const token = await getValidAccessToken();
     const apiBase = getPinterestApiBase();
+    const appBaseUrl = getAppBaseUrl();
 
-    const fullDescription = pin.seoDescription
+    const fullDescription = String(pin.seoDescription || '')
       .replace(/https?:\/\/\S+/gi, '')
       .replace(/(?:^|\s)#[\w-]+/g, '')
       .replace(/\s{2,}/g, ' ')
@@ -509,33 +614,75 @@ export async function publishPinToPinterest(
       .slice(0, 800);
 
     const cleanTitle = buildPinterestSafeTitle(pin);
+    const validLink = sanitizePinterestLink(pin.etsyUrl);
+    const altText = normalizePinterestTitleText(`${pin.productName} - ${pin.headlineOverlay || cleanTitle}`).slice(
+      0,
+      500
+    );
 
-    const payload = {
+    const basePayload: Record<string, unknown> = {
       board_id: targetBoardId,
       title: cleanTitle,
-      description: fullDescription,
-      link: pin.etsyUrl,
-      alt_text: `${pin.productName} - ${pin.headlineOverlay || cleanTitle}`.slice(0, 500),
-      media_source: {
-        source_type: 'image_base64',
-        content_type: 'image/png',
-        data: base64Data,
-      },
+      ...(fullDescription ? { description: fullDescription } : {}),
+      ...(validLink ? { link: validLink } : {}),
+      ...(altText ? { alt_text: altText } : {}),
     };
 
-    const res = await fetch(`${apiBase}/v5/pins`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: JSON.stringify(payload),
-    });
+    let postRes: Response | null = null;
+    let postData: Record<string, unknown> = {};
+    let mediaSourceUsed: 'image_url' | 'image_base64' = 'image_base64';
 
-    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    if (!res.ok || !data.id) {
-      const apiErr = String(data.message || data.error || `Pinterest API rejected publish (HTTP ${res.status})`);
+    if (isPublicHttpsBaseUrl(appBaseUrl)) {
+      const signedMediaPath = signMediaUrl(`/media/pins/${filename}`);
+      const publicImageUrl = `${appBaseUrl}${signedMediaPath}`;
+      mediaSourceUsed = 'image_url';
+      postRes = await fetch(`${apiBase}/v5/pins`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          ...basePayload,
+          media_source: {
+            source_type: 'image_url',
+            url: publicImageUrl,
+          },
+        }),
+      });
+      postData = (await postRes.json().catch(() => ({}))) as Record<string, unknown>;
+
+      if (!postRes.ok || !postData.id) {
+        const urlErr = String(postData.message || postData.error || `HTTP ${postRes.status}`);
+        console.warn(
+          `[pinterest] POST /v5/pins with image_url failed (${urlErr}); retrying with image_base64.`
+        );
+        postRes = null;
+        postData = {};
+      }
+    }
+
+    if (!postRes) {
+      mediaSourceUsed = 'image_base64';
+      const base64Media = await prepareImageBase64Source(pngBuffer);
+      postRes = await fetch(`${apiBase}/v5/pins`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          ...basePayload,
+          media_source: base64Media,
+        }),
+      });
+      postData = (await postRes.json().catch(() => ({}))) as Record<string, unknown>;
+    }
+
+    if (!postRes.ok || !postData.id) {
+      const apiErr = String(postData.message || postData.error || `Pinterest API rejected publish (HTTP ${postRes.status})`);
       db.prepare(
         `UPDATE pins SET status = 'failed', publish_error = ?, board_id = ?, board_name = ? WHERE id = ?`
       ).run(apiErr, targetBoardId, targetBoardName, pin.id);
@@ -553,42 +700,88 @@ export async function publishPinToPinterest(
       return { success: false, error: apiErr };
     }
 
-    const pinterestPinId = String(data.id);
+    const pinterestPinId = String(postData.id);
     const pinterestUrl = `https://www.pinterest.com/pin/${pinterestPinId}/`;
-    let confirmedTitle = typeof data.title === 'string' ? data.title.trim() : '';
+    const postReturnedTitle = typeof postData.title === 'string' ? postData.title.trim() : '';
+    let confirmedTitle = postReturnedTitle;
 
-    // Verify Pinterest actually saved the Pin title; if Pinterest returned null/blank, enforce it via PATCH /v5/pins/{id}
+    console.info(
+      `[pinterest] Created pin ${pinterestPinId} via ${mediaSourceUsed} (sentTitle=${JSON.stringify(
+        cleanTitle
+      )}, returnedTitle=${JSON.stringify(postReturnedTitle)})`
+    );
+
+    // Pause briefly for Pinterest's async media / Rich Pin processing, then verify via GET /v5/pins/{id}
+    await new Promise((r) => setTimeout(r, 850));
+    const verifiedTitleAfterPost = await fetchPinterestPinTitle(apiBase, token, pinterestPinId);
+    if (verifiedTitleAfterPost) {
+      confirmedTitle = verifiedTitleAfterPost;
+    } else if (postReturnedTitle && validLink && /etsy\.com/i.test(validLink)) {
+      // Etsy Rich Pin link ingestion may have cleared the initially returned title
+      confirmedTitle = '';
+    }
+
+    let lastPatchError = '';
     if (!confirmedTitle) {
-      try {
-        const patchRes = await fetch(`${apiBase}/v5/pins/${encodeURIComponent(pinterestPinId)}`, {
-          method: 'PATCH',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-          },
-          body: JSON.stringify({
-            title: cleanTitle,
-            ...(fullDescription ? { description: fullDescription } : {}),
-          }),
-        });
-        const patchData = (await patchRes.json().catch(() => ({}))) as Record<string, unknown>;
-        if (patchRes.ok && typeof patchData.title === 'string' && patchData.title.trim()) {
-          confirmedTitle = patchData.title.trim();
-        } else {
+      for (let patchAttempt = 0; patchAttempt < 2; patchAttempt++) {
+        await new Promise((r) => setTimeout(r, patchAttempt === 0 ? 750 : 1500));
+        try {
+          const patchRes = await fetch(`${apiBase}/v5/pins/${encodeURIComponent(pinterestPinId)}`, {
+            method: 'PATCH',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+            },
+            body: JSON.stringify({ title: cleanTitle }),
+          });
+          const patchData = (await patchRes.json().catch(() => ({}))) as Record<string, unknown>;
+          if (patchRes.ok && typeof patchData.title === 'string' && patchData.title.trim()) {
+            confirmedTitle = patchData.title.trim();
+            break;
+          }
+          if (patchRes.ok) {
+            const postPatchVerified = await fetchPinterestPinTitle(apiBase, token, pinterestPinId);
+            if (postPatchVerified) {
+              confirmedTitle = postPatchVerified;
+              break;
+            }
+          } else {
+            const errDetail = String(patchData.message || patchData.error || '').trim();
+            lastPatchError = `HTTP ${patchRes.status}${errDetail ? `: ${errDetail}` : ''}`;
+          }
           console.warn(
-            `[pinterest] PATCH /v5/pins/${pinterestPinId} title check status=${patchRes.status} title=${String(patchData.title ?? '')}`
+            `[pinterest] PATCH /v5/pins/${pinterestPinId} title attempt ${patchAttempt + 1} status=${patchRes.status} returnedTitle=${JSON.stringify(
+              patchData.title ?? ''
+            )}`
+          );
+        } catch (patchErr) {
+          lastPatchError = patchErr instanceof Error ? patchErr.message : String(patchErr);
+          console.warn(
+            `[pinterest] Follow-up PATCH title check failed for pin ${pinterestPinId}:`,
+            lastPatchError
           );
         }
-      } catch (patchErr) {
-        console.warn(
-          `[pinterest] Follow-up PATCH title check failed for pin ${pinterestPinId}:`,
-          patchErr instanceof Error ? patchErr.message : patchErr
-        );
       }
     }
 
+    const titleConfirmed = Boolean(confirmedTitle);
     const effectiveSavedTitle = confirmedTitle || cleanTitle;
+    let titleWarning: string | undefined;
+
+    if (!titleConfirmed) {
+      if (lastPatchError && /\b(?:401|403)\b/.test(lastPatchError)) {
+        titleWarning = `Pinterest created Pin #${pinterestPinId}, but returned an empty title and denied PATCH title update (${lastPatchError}). Confirm your Pinterest app has pins:write / pin_edit access.`;
+      } else if (validLink && /etsy\.com/i.test(validLink)) {
+        titleWarning = `Pinterest created Pin #${pinterestPinId}, but returned no confirmed title (Etsy Rich Pin link metadata or Sandbox API mode may be overriding or delaying the Pin title on Pinterest).`;
+      } else {
+        titleWarning = `Pinterest created Pin #${pinterestPinId}, but did not confirm saving the title on GET/PATCH${
+          lastPatchError ? ` (${lastPatchError})` : ''
+        }.`;
+      }
+      console.warn(`[pinterest] ${titleWarning}`);
+    }
+
     const shouldBackfillTitle = !String(pin.seoTitle || '').trim();
 
     db.prepare(
@@ -599,7 +792,7 @@ export async function publishPinToPinterest(
            board_name = ?,
            pinterest_pin_id = ?,
            pinterest_url = ?,
-           publish_error = NULL,
+           publish_error = ?,
            published_at = datetime('now')
        WHERE id = ?`
     ).run(
@@ -608,6 +801,7 @@ export async function publishPinToPinterest(
       targetBoardName,
       pinterestPinId,
       pinterestUrl,
+      titleWarning ?? null,
       pin.id
     );
 
@@ -618,11 +812,20 @@ export async function publishPinToPinterest(
       designConcept: pin.conceptName,
       seoTitle: effectiveSavedTitle,
       eventType: 'published',
-      details: `Published to board "${targetBoardName}" with title "${effectiveSavedTitle}" via Pinterest API v5`,
+      details: titleConfirmed
+        ? `Published to board "${targetBoardName}" — Pinterest confirmed title "${effectiveSavedTitle}" (${mediaSourceUsed})`
+        : `Published to board "${targetBoardName}" (${mediaSourceUsed}) with title warning: ${titleWarning}`,
       pinterestUrl,
     });
 
-    return { success: true, pinterestPinId, pinterestUrl, publishedTitle: effectiveSavedTitle };
+    return {
+      success: true,
+      pinterestPinId,
+      pinterestUrl,
+      publishedTitle: effectiveSavedTitle,
+      titleConfirmed,
+      titleWarning,
+    };
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : 'Unexpected Pinterest publishing error.';
     db.prepare(`UPDATE pins SET status = 'failed', publish_error = ? WHERE id = ?`).run(errMsg, pin.id);

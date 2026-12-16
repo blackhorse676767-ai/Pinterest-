@@ -57,11 +57,18 @@ export async function ensurePinPassesQualityCheck(pin: GeneratedPin): Promise<{
   const pinBuf = readPinFileBuffer(pin.imagePath);
   const effectivePrompt = settings.customImagePrompt || settings.generatorCustomImagePrompt || null;
   const inferredStyleMode = inferStyleModeFromStyleName(pin.styleName);
+  const customPromptForbidsText =
+    inferredStyleMode === 'custom_freeform' &&
+    /\b(?:no\s+text|no\s+title|no\s+headline|without\s+text|no\s+overlay|text[\s-]?free|no\s+words)\b/i.test(
+      effectivePrompt || ''
+    );
   const styleMinScore = inferredStyleMode && inferredStyleMode !== 'minimalist_ad' ? 6 : 8;
   const initialQaOptions = {
     styleMode: inferredStyleMode,
     allowHumanHands: promptAllowsHumanHands(effectivePrompt, inferredStyleMode),
-    expectBottomHeadline: (inferredStyleMode ?? 'minimalist_ad') === 'minimalist_ad',
+    expectBottomHeadline:
+      (inferredStyleMode ?? 'minimalist_ad') === 'minimalist_ad' ||
+      (inferredStyleMode === 'custom_freeform' && !customPromptForbidsText),
     customPromptHint: effectivePrompt,
     minScore: styleMinScore,
   };
@@ -149,7 +156,9 @@ export async function ensurePinPassesQualityCheck(pin: GeneratedPin): Promise<{
       ? await inspectPinImageQuality(ai, updatedBuf, updatedPin.productName, updatedPin.headlineOverlay, medium, {
           styleMode: updatedStyleMode,
           allowHumanHands: promptAllowsHumanHands(effectivePrompt, updatedStyleMode),
-          expectBottomHeadline: (updatedStyleMode ?? 'minimalist_ad') === 'minimalist_ad',
+          expectBottomHeadline:
+            (updatedStyleMode ?? 'minimalist_ad') === 'minimalist_ad' ||
+            (updatedStyleMode === 'custom_freeform' && !customPromptForbidsText),
           customPromptHint: effectivePrompt,
           minScore: updatedStyleMode && updatedStyleMode !== 'minimalist_ad' ? 6 : 8,
         })
@@ -470,6 +479,9 @@ export async function runPinGenerationForProduct(options: {
           );
           if (pubResult.success) {
             publishedCount += 1;
+            if (pubResult.titleWarning) {
+              warnings.push(`Pin #${savedPin.id}: ${pubResult.titleWarning}`);
+            }
           } else if (pubResult.error) {
             warnings.push(`Pin #${savedPin.id} saved, but auto-publish failed: ${pubResult.error}`);
           }
@@ -550,15 +562,18 @@ export async function runDailyAutomationCycle(
       settings.scheduledDate === todayStr;
 
     const boardSuffix = result.boardName ? ` → Board: "${result.boardName}"` : '';
+    const pinTitles = result.pins.map((p) => p.seoTitle.trim()).filter(Boolean);
+    const titlesSnippet =
+      pinTitles.length > 0 ? ` · Titles: ${pinTitles.map((t) => `"${t}"`).join(' | ')}` : '';
     const baseSummary = slotInfo
       ? `Time ${slotInfo.slotIndex + 1}/${slotInfo.totalSlots} (${slotInfo.slotTimePkt} PKT): Generated 1 pin for "${result.product.name}" (${
           result.publishedCount > 0 ? 'published via schedule' : 'awaiting approval'
-        }${boardSuffix}).`
+        }${boardSuffix})${titlesSnippet}.`
       : `Generated ${result.pins.length} pins for "${result.product.name}" (${
           result.publishedCount > 0
             ? `${result.publishedCount} published via ${isScheduledTrigger ? 'schedule' : 'manual batch'}`
             : 'awaiting approval'
-        }${boardSuffix}).`;
+        }${boardSuffix})${titlesSnippet}.`;
     const summary = isSingleDateDone
       ? `${baseSummary} (One-time scheduled date ${settings.scheduledDate} completed — scheduler paused.)`
       : baseSummary;
@@ -597,7 +612,7 @@ export async function runDailyAutomationCycle(
       designConcept: slotInfo
         ? `Scheduled Slot ${slotInfo.slotIndex + 1}/${slotInfo.totalSlots}`
         : `${result.pins.length} Daily Pins`,
-      seoTitle: summary,
+      seoTitle: pinTitles.join(' · ') || summary,
       eventType: 'scheduler_run',
       details: `${isScheduledTrigger ? 'Scheduled daily run' : 'Manual batch run'}: ${summary}`,
     });

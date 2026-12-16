@@ -194,6 +194,8 @@ export const api = {
       pinterestPinId: string;
       pinterestUrl: string;
       publishedTitle?: string;
+      titleConfirmed?: boolean;
+      titleWarning?: string;
       pin: GeneratedPin;
       autoFixed?: boolean;
       qualityReport?: PinQualityReport | null;
@@ -203,7 +205,13 @@ export const api = {
     }),
 
   publishAllPins: (includePending = false) =>
-    apiRequest<{ publishedCount: number; failedCount: number; autoFixedCount?: number; errors: string[] }>(
+    apiRequest<{
+      publishedCount: number;
+      failedCount: number;
+      autoFixedCount?: number;
+      errors: string[];
+      warnings?: string[];
+    }>(
       '/api/pins/publish-all',
       {
         method: 'POST',
@@ -243,7 +251,20 @@ export const api = {
     }),
 
   runAutomationNow: () =>
-    apiRequest<{ ran: boolean; summary: string; settings: AutomationSettings }>('/api/automation/run-now', {
+    apiRequest<{
+      ran: boolean;
+      summary: string;
+      result?: {
+        product: EtsyProduct;
+        sellingPoints: string[];
+        pins: GeneratedPin[];
+        publishedCount: number;
+        warnings: string[];
+        boardName?: string | null;
+        boardReason?: string;
+      };
+      settings: AutomationSettings;
+    }>('/api/automation/run-now', {
       method: 'POST',
     }),
 
