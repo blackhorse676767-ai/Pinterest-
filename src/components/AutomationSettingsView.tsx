@@ -302,7 +302,13 @@ export function AutomationSettingsView({
           pins: res.result.pins,
         });
       }
-      setFeedback({ type: 'success', message: res.summary });
+      const batchWarnings = res.result?.warnings ?? [];
+      setFeedback({
+        type: batchWarnings.length > 0 ? 'error' : 'success',
+        message: batchWarnings.length > 0 && !res.summary.includes(batchWarnings[0])
+          ? `${res.summary} ${batchWarnings[0]}`
+          : res.summary,
+      });
     } catch (err) {
       setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Scheduled run failed.' });
     } finally {
@@ -425,6 +431,11 @@ export function AutomationSettingsView({
                       {pin.headlineOverlay && (
                         <div className="text-[11px] text-[#6B5860] truncate">
                           On-image title: {pin.headlineOverlay}
+                        </div>
+                      )}
+                      {pin.publishError && (
+                        <div className="text-[11px] text-[#B45309] leading-snug">
+                          {pin.publishError}
                         </div>
                       )}
                       {pin.pinterestUrl && (

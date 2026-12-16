@@ -640,7 +640,7 @@ export async function publishPinToPinterest(
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
+          'Content-Type': 'application/json; charset=utf-8',
           Accept: 'application/json',
         },
         body: JSON.stringify({
@@ -670,7 +670,7 @@ export async function publishPinToPinterest(
         method: 'POST',
         headers: {
           Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
+          'Content-Type': 'application/json; charset=utf-8',
           Accept: 'application/json',
         },
         body: JSON.stringify({
@@ -712,7 +712,7 @@ export async function publishPinToPinterest(
     );
 
     // Pause briefly for Pinterest's async media / Rich Pin processing, then verify via GET /v5/pins/{id}
-    await new Promise((r) => setTimeout(r, 850));
+    await new Promise((r) => setTimeout(r, 1500));
     const verifiedTitleAfterPost = await fetchPinterestPinTitle(apiBase, token, pinterestPinId);
     if (verifiedTitleAfterPost) {
       confirmedTitle = verifiedTitleAfterPost;
@@ -724,16 +724,18 @@ export async function publishPinToPinterest(
     let lastPatchError = '';
     if (!confirmedTitle) {
       for (let patchAttempt = 0; patchAttempt < 2; patchAttempt++) {
-        await new Promise((r) => setTimeout(r, patchAttempt === 0 ? 750 : 1500));
+        await new Promise((r) => setTimeout(r, patchAttempt === 0 ? 800 : 1600));
         try {
+          const patchBody =
+            patchAttempt === 0 ? { title: cleanTitle } : { title: cleanTitle, board_id: targetBoardId };
           const patchRes = await fetch(`${apiBase}/v5/pins/${encodeURIComponent(pinterestPinId)}`, {
             method: 'PATCH',
             headers: {
               Authorization: `Bearer ${token}`,
-              'Content-Type': 'application/json',
+              'Content-Type': 'application/json; charset=utf-8',
               Accept: 'application/json',
             },
-            body: JSON.stringify({ title: cleanTitle }),
+            body: JSON.stringify(patchBody),
           });
           const patchData = (await patchRes.json().catch(() => ({}))) as Record<string, unknown>;
           if (patchRes.ok && typeof patchData.title === 'string' && patchData.title.trim()) {
@@ -840,4 +842,55 @@ export async function publishPinToPinterest(
     });
     return { success: false, error: errMsg };
   }
+}
+
+export async function verifyAndRepairPublishedPinTitle(pin: GeneratedPin): Promise<{
+  liveTitle: string;
+  titleConfirmed: boolean;
+  repaired: boolean;
+  warning?: string;
+}> {
+  if (!pin.pinterestPinId) {
+    throw new Error('This pin does not have a Pinterest Pin ID yet.');
+  }
+  const token = await getValidAccessToken();
+  const apiBase = getPinterestApiBase();
+  const cleanTitle = buildPinterestSafeTitle(pin);
+
+  let liveTitle = await fetchPinterestPinTitle(apiBase, token, pin.pinterestPinId);
+  if (liveTitle) {
+    db.prepare(`UPDATE pins SET publish_error = NULL WHERE id = ?`).run(pin.id);
+    return { liveTitle, titleConfirmed: true, repaired: false };
+  }
+
+  let patchError = '';
+  const patchRes = await fetch(`${apiBase}/v5/pins/${encodeURIComponent(pin.pinterestPinId)}`, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json; charset=utf-8',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({ title: cleanTitle }),
+  });
+  const patchData = (await patchRes.json().catch(() => ({}))) as Record<string, unknown>;
+  if (patchRes.ok && typeof patchData.title === 'string' && patchData.title.trim()) {
+    liveTitle = patchData.title.trim();
+  } else if (patchRes.ok) {
+    liveTitle = await fetchPinterestPinTitle(apiBase, token, pin.pinterestPinId);
+  } else {
+    const detail = String(patchData.message || patchData.error || '').trim();
+    patchError = `HTTP ${patchRes.status}${detail ? `: ${detail}` : ''}`;
+  }
+
+  if (liveTitle) {
+    db.prepare(`UPDATE pins SET publish_error = NULL WHERE id = ?`).run(pin.id);
+    return { liveTitle, titleConfirmed: true, repaired: true };
+  }
+
+  const warning = patchError
+    ? `Pinterest reports an empty title on Pin #${pin.pinterestPinId} and rejected PATCH update (${patchError}).`
+    : `Pinterest still reports an empty title on Pin #${pin.pinterestPinId} (Etsy Rich Pin link metadata or Pinterest Sandbox access may be blanking it).`;
+  db.prepare(`UPDATE pins SET publish_error = ? WHERE id = ?`).run(warning, pin.id);
+  return { liveTitle: '', titleConfirmed: false, repaired: false, warning };
 }

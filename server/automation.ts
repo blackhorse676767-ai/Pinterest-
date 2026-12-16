@@ -565,15 +565,17 @@ export async function runDailyAutomationCycle(
     const pinTitles = result.pins.map((p) => p.seoTitle.trim()).filter(Boolean);
     const titlesSnippet =
       pinTitles.length > 0 ? ` · Titles: ${pinTitles.map((t) => `"${t}"`).join(' | ')}` : '';
+    const warningsSnippet =
+      result.warnings.length > 0 ? ` · Note: ${result.warnings[0]}` : '';
     const baseSummary = slotInfo
       ? `Time ${slotInfo.slotIndex + 1}/${slotInfo.totalSlots} (${slotInfo.slotTimePkt} PKT): Generated 1 pin for "${result.product.name}" (${
           result.publishedCount > 0 ? 'published via schedule' : 'awaiting approval'
-        }${boardSuffix})${titlesSnippet}.`
+        }${boardSuffix})${titlesSnippet}.${warningsSnippet}`
       : `Generated ${result.pins.length} pins for "${result.product.name}" (${
           result.publishedCount > 0
             ? `${result.publishedCount} published via ${isScheduledTrigger ? 'schedule' : 'manual batch'}`
             : 'awaiting approval'
-        }${boardSuffix})${titlesSnippet}.`;
+        }${boardSuffix})${titlesSnippet}.${warningsSnippet}`;
     const summary = isSingleDateDone
       ? `${baseSummary} (One-time scheduled date ${settings.scheduledDate} completed — scheduler paused.)`
       : baseSummary;

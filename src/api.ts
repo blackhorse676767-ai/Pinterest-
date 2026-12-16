@@ -219,6 +219,15 @@ export const api = {
       }
     ),
 
+  verifyPinOnPinterest: (id: number) =>
+    apiRequest<{
+      liveTitle: string;
+      titleConfirmed: boolean;
+      repaired: boolean;
+      warning?: string;
+      pin: GeneratedPin;
+    }>(`/api/pins/${id}/verify-pinterest`, { method: 'POST' }),
+
   deletePin: (id: number) => apiRequest<{ deleted: boolean }>(`/api/pins/${id}`, { method: 'DELETE' }),
 
   getPinterestStatus: (includeBoards = false) =>

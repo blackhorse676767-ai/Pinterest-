@@ -41,6 +41,7 @@ import {
   getPinterestStatus,
   publishPinToPinterest,
   selectDefaultPinterestBoard,
+  verifyAndRepairPublishedPinTitle,
 } from './server/pinterest.ts';
 import {
   checkAndRunDueSchedule,
@@ -789,6 +790,24 @@ async function startServer() {
       errors,
       warnings,
     });
+  });
+
+  app.post('/api/pins/:id/verify-pinterest', requireOwnerAuth, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      const pin = getPinById(id);
+      if (!pin) {
+        res.status(404).json({ error: 'Pin not found.' });
+        return;
+      }
+      const verification = await verifyAndRepairPublishedPinTitle(pin);
+      res.json({
+        ...verification,
+        pin: getPinById(id),
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to verify pin on Pinterest.' });
+    }
   });
 
   app.delete('/api/pins/:id', requireOwnerAuth, (req, res) => {

@@ -940,6 +940,9 @@ export function PinGeneratorView({
                         </a>
                       </div>
                     )}
+                    {pin.publishError && (
+                      <div className="text-xs text-[#B45309] leading-snug">{pin.publishError}</div>
+                    )}
                     <div className="pt-1 text-xs text-[#6B5860] truncate">
                       Product Link:{' '}
                       <a

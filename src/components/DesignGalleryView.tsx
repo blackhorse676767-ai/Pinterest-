@@ -77,6 +77,7 @@ export function DesignGalleryView({
   const [publishingBatch, setPublishingBatch] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
   const [checkingQuality, setCheckingQuality] = useState(false);
+  const [verifyingPinterest, setVerifyingPinterest] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
 
   const approvedCount = pins.filter((p) => p.status === 'approved').length;
@@ -218,6 +219,32 @@ export function DesignGalleryView({
       await onRefresh();
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleVerifyPinterestTitle = async () => {
+    if (!selectedPin) return;
+    setVerifyingPinterest(true);
+    setFeedback(null);
+    try {
+      const res = await api.verifyPinOnPinterest(selectedPin.id);
+      setSelectedPin(res.pin);
+      await onRefresh();
+      setFeedback({
+        type: res.titleConfirmed ? 'success' : 'error',
+        message: res.titleConfirmed
+          ? res.repaired
+            ? `Re-saved and confirmed live title on Pinterest: "${res.liveTitle}"`
+            : `Confirmed live title saved on Pinterest: "${res.liveTitle}"`
+          : res.warning || 'Pinterest reported an empty title for this Pin.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Unable to verify Pin on Pinterest.',
+      });
+    } finally {
+      setVerifyingPinterest(false);
     }
   };
 
@@ -693,6 +720,18 @@ export function DesignGalleryView({
                       </>
                     )}
                   </div>
+
+                  {selectedPin.status === 'published' && selectedPin.pinterestPinId && (
+                    <button
+                      type="button"
+                      disabled={verifyingPinterest}
+                      onClick={handleVerifyPinterestTitle}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#DFD2C8] bg-[#FAF6F2] px-3.5 py-2 text-xs font-semibold text-[#22181C] hover:bg-[#F2EAE2] disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${verifyingPinterest ? 'animate-spin' : ''}`} />
+                      {verifyingPinterest ? 'Checking Pinterest...' : 'Verify Title on Pinterest'}
+                    </button>
+                  )}
 
                   {(selectedPin.status === 'approved' || selectedPin.status === 'failed') && (
                     <button
