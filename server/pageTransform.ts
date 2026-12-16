@@ -56,7 +56,7 @@ export async function extractPlannerPageStructure(
   pageBuf: Buffer
 ): Promise<ExtractedPlannerPage | null> {
   try {
-    const thumb = await sharp(pageBuf).resize(1024, 1400, { fit: 'inside' }).png().toBuffer();
+    const thumb = await sharp(pageBuf).resize(1400, 1900, { fit: 'inside' }).png().toBuffer();
     const res = await generateGeminiWithFallback(ai, {
       contents: {
         parts: [
@@ -65,7 +65,7 @@ export async function extractPlannerPageStructure(
             text: `Extract the exact text structure of this digital/printable planner PDF page so it can be visually redesigned with ZERO spelling mistakes.
 
 CRITICAL RULES:
-1. Read and copy EVERY visible heading, label, prompt, tracker category, day name, and column header VERBATIM with 100% accurate English spelling. Proofread every single letter before returning. Never invent, rename, truncate, or fabricate content.
+1. Read EVERY visible heading, label, prompt, tracker category, day name, and column header carefully at high resolution. Copy wording faithfully with 100% accurate standard English spelling. Never invent, guess illegible characters, rename, or truncate words.
 2. If this image is purely a decorative cover graphic or photograph without structured planner sections/tables/checklists/writing lines, set isVisualCoverOnly = true.
 3. For each visible section (max 8 sections), classify kind as:
    - "checklist": checkboxes or bulleted tasks
@@ -75,7 +75,7 @@ CRITICAL RULES:
    - "notes": open notes/reflection box
    - "lines": labeled prompts or lined writing area
 4. Set widthSpan = "half" if two sections sit side-by-side in the original layout, otherwise "full".
-5. Double-check every extracted word for exact English spelling.`,
+5. Proofread every extracted word letter by letter before returning JSON.`,
           },
         ],
       },

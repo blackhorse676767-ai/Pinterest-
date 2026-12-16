@@ -570,9 +570,11 @@ export async function restoreSharpScreenOntoScene(
   ai: GoogleGenAI,
   targetSceneBuf: Buffer,
   extracted: ExtractedScreen,
-  medium: PinPresentationMedium = 'tablet'
+  medium: PinPresentationMedium = 'tablet',
+  options?: { allowFullFrame?: boolean }
 ): Promise<{ restored: boolean; buf: Buffer; reason?: string }> {
   const isPaper = medium === 'paper';
+  const allowFullFrame = options?.allowFullFrame === true;
   const detectPrompt = isPaper
     ? `Locate the primary crisp white/cream printed paper sheet (A4 / US Letter printable page) resting flat on the desk in this 2:3 studio photograph.
 - Set found = true ONLY if a single flat printed paper sheet is clearly visible (NOT a tablet or iPad screen).
@@ -648,8 +650,18 @@ export async function restoreSharpScreenOntoScene(
     }
 
     const rawQuad = [parsed.topLeft, parsed.topRight, parsed.bottomRight, parsed.bottomLeft];
+    const minXBound = allowFullFrame ? 25 : 40;
+    const maxXBound = allowFullFrame ? 975 : 960;
+    const minYBound = allowFullFrame ? 30 : 40;
+    const maxYBound = allowFullFrame ? 970 : 735;
     const inBounds = rawQuad.every(
-      (p) => Number.isFinite(p.x) && Number.isFinite(p.y) && p.x >= 40 && p.x <= 960 && p.y >= 40 && p.y <= 735
+      (p) =>
+        Number.isFinite(p.x) &&
+        Number.isFinite(p.y) &&
+        p.x >= minXBound &&
+        p.x <= maxXBound &&
+        p.y >= minYBound &&
+        p.y <= maxYBound
     );
     if (!inBounds || !isConvexQuad(rawQuad) || quadArea(rawQuad) < 75000) {
       return { restored: false, buf: targetSceneBuf, reason: 'small_or_clipped' };

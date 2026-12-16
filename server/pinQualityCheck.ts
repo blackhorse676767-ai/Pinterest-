@@ -183,13 +183,15 @@ export async function inspectPinImageQuality(
   }
 
   try {
-    const thumb = await sharp(pinBuffer).resize(840, 1260, { fit: 'inside' }).png().toBuffer();
+    const thumb = await sharp(pinBuffer).resize(1000, 1500, { fit: 'inside' }).png().toBuffer();
     const res = await generateGeminiWithFallback(ai, {
       contents: {
         parts: [
           { inlineData: { data: thumb.toString('base64'), mimeType: 'image/png' } },
           {
-            text: buildQualityInspectionPrompt(productName, expectedHeadline, medium, options),
+            text: `${buildQualityInspectionPrompt(productName, expectedHeadline, medium, options)}
+
+List EVERY misspelled, garbled, truncated, or unreadable word you see in "misspelledWords" (return [] ONLY if every visible word is 100% accurately spelled English).`,
           },
         ],
       },
@@ -200,10 +202,11 @@ export async function inspectPinImageQuality(
           properties: {
             approved: { type: Type.BOOLEAN },
             score: { type: Type.INTEGER },
+            misspelledWords: { type: Type.ARRAY, items: { type: Type.STRING } },
             issues: { type: Type.ARRAY, items: { type: Type.STRING } },
             summary: { type: Type.STRING },
           },
-          required: ['approved', 'score', 'issues', 'summary'],
+          required: ['approved', 'score', 'misspelledWords', 'issues', 'summary'],
         },
       },
     });
@@ -216,20 +219,40 @@ export async function inspectPinImageQuality(
     const parsed = JSON.parse(raw) as {
       approved?: boolean;
       score?: number;
+      misspelledWords?: string[];
       issues?: string[];
       summary?: string;
     };
 
-    const score = Math.max(1, Math.min(10, Math.round(Number(parsed.score ?? 5))));
+    let score = Math.max(1, Math.min(10, Math.round(Number(parsed.score ?? 5))));
+    const misspelledWords = Array.isArray(parsed.misspelledWords)
+      ? parsed.misspelledWords.map(String).map((w) => w.trim()).filter(Boolean).slice(0, 10)
+      : [];
     const issues = Array.isArray(parsed.issues) ? parsed.issues.map(String).filter(Boolean).slice(0, 5) : [];
+    const hasTextIssueFlag =
+      misspelledWords.length > 0 ||
+      issues.some((iss) => /\b(spell|typo|gibberish|garbled|misspell|pseudo|illegible|truncated|cut[\s-]?off)\b/i.test(iss)) ||
+      /\b(spell|typo|gibberish|garbled|misspell|pseudo)\b/i.test(String(parsed.summary || ''));
+
+    if (misspelledWords.length > 0) {
+      issues.unshift(`Misspelled or garbled text detected: ${misspelledWords.slice(0, 4).join(', ')}`);
+      score = Math.min(score, 3);
+    } else if (hasTextIssueFlag) {
+      score = Math.min(score, 4);
+    }
+
     const effectiveMinScore = options?.minScore ?? 8;
-    const approved = Boolean(parsed.approved) && score >= effectiveMinScore;
+    const approved = !hasTextIssueFlag && Boolean(parsed.approved) && score >= effectiveMinScore;
 
     return {
       approved,
       score,
-      issues,
-      summary: String(parsed.summary || (approved ? 'Image looks clean and publish-ready.' : 'Visual defect detected.')),
+      issues: issues.slice(0, 5),
+      summary: String(
+        misspelledWords.length > 0
+          ? `Rejected for spelling/text defect: ${misspelledWords.slice(0, 3).join(', ')}`
+          : parsed.summary || (approved ? 'Image looks clean and publish-ready.' : 'Visual defect detected.')
+      ),
       checkedWithAi: true,
     };
   } catch (err) {

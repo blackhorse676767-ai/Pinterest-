@@ -624,7 +624,7 @@ ${visualPromptRule}
       contents: { parts: contentsParts },
       config: {
         systemInstruction:
-          'Return strictly valid JSON matching the schema. Keep titles crisp, human, and free of spammy all-caps shouting.',
+          'Return strictly valid JSON matching the schema. Keep titles crisp, human, and free of spammy all-caps shouting. Proofread every English word across all fields — strictly 100% accurate English spelling with zero typos.',
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
@@ -1420,9 +1420,12 @@ export async function generatePinImageWithQuality(params: {
         ];
         const cameraAngle = angles[(Math.max(1, conceptIndex) - 1) % angles.length];
         const deviceDesc = isPaperMedium
-          ? `printed planner pages (${refContentDesc}) resting on an attractive wooden or linen desk with a fine pen`
-          : `sleek modern tablet displaying the actual planner page (${refContentDesc}) with natural human hands holding a digital stylus actively using the planner`;
-        return `Realistic professional Etsy lifestyle product photography in vertical 2:3 composition (${cameraAngle}) for "${product.name}". ${cleanSceneMood ? `${cleanSceneMood}. ` : ''}Show a ${deviceDesc}. Surround with attractive desk environment (${targetStyle.name}, plain solid-color ceramic coffee cup with ZERO text, fresh plants, glasses, closed blank leather notebook with ZERO cover text, and stationery), natural daylight, crisp realistic shadows, natural human hands and realistic proportions. ${focusedUserDirection ? `Style guidance: ${focusedUserDirection.slice(0, 650)}. ` : ''}Single cohesive photograph (not a collage, strictly NO text overlays, NO printed words on mugs or notebooks, NO misspelled words, NO gibberish letters, no watermarks).`.slice(
+          ? `printed planner pages (${refContentDesc}) resting flat on an attractive wooden or linen desk beside a fine pen — keep all 4 paper corners crisp and 100% uncovered`
+          : `sleek dark-bezel tablet displaying the actual planner page (${refContentDesc}) with natural human hands holding ONLY the outer bezel edge or holding a stylus beside the tablet so the entire rectangular screen face and all 4 corners remain 100% visible and unobstructed`;
+        const framingClause = extraStrictFraming
+          ? 'CRITICAL FRAMING: Do NOT let fingers, stylus, pen, or cup touch or cover ANY part of the rectangular screen or paper sheet.'
+          : 'Keep hands/stylus strictly on the outer bezel or desk edge so they never cover the text area.';
+        return `Realistic professional Etsy lifestyle product photography in vertical 2:3 composition (${cameraAngle}) for "${product.name}". ${cleanSceneMood ? `${cleanSceneMood}. ` : ''}Show a ${deviceDesc}. ${framingClause} Surround with attractive desk environment (${targetStyle.name}, plain solid-color ceramic coffee cup with ZERO text, fresh plants, glasses, completely blank unprinted closed leather notebook with ZERO cover text, and stationery), natural daylight, crisp realistic shadows, natural human hands and realistic proportions. ${focusedUserDirection ? `Style guidance: ${focusedUserDirection.slice(0, 650)}. ` : ''}Single cohesive photograph (not a collage, strictly NO text overlays, NO printed words on mugs or notebooks, NO misspelled words, NO gibberish letters, no watermarks).`.slice(
           0,
           8000
         );
@@ -1430,7 +1433,7 @@ export async function generatePinImageWithQuality(params: {
 
       if (activeStyleMode === 'colourful_poster') {
         if (useVectorPosterAndPageComposite) {
-          return `Seamless pastel aesthetic watercolor and textured paper BACKGROUND ONLY in vertical 2:3 composition. Soft pastel pink, lavender purple, butter yellow, mint green and sky blue washes with delicate hand-drawn tiny stars, hearts, sparkles, botanical leaves and simple curved flourish lines strictly along the outer edges, leaving a wide completely smooth bright cream-white open center, top and bottom. ${cleanSceneMood ? `Art direction: ${cleanSceneMood}. ` : ''}CRITICAL RULE: strictly ZERO text, ZERO words, ZERO letters, ZERO numbers, ZERO typography, ZERO banners, ZERO paper sheets, ZERO tablets, and NO watermarks anywhere in the image.`.slice(
+          return `Soft seamless pastel abstract watercolor and bokeh paper wash BACKGROUND ONLY in vertical 2:3 composition. Gentle pastel pink, lavender purple, butter yellow, mint green and sky blue color gradients fading into a wide bright smooth cream-white center, top and bottom. ${cleanSceneMood ? `Color mood: ${cleanSceneMood}. ` : ''}CRITICAL RULE: strictly abstract soft color washes ONLY — NO drawings, NO icons, NO shapes, NO lines, NO banners, NO paper sheets, NO tablets, strictly ZERO text, ZERO words, ZERO letters, ZERO numbers, and NO watermarks anywhere.`.slice(
             0,
             8000
           );
@@ -1444,7 +1447,7 @@ export async function generatePinImageWithQuality(params: {
 
       if (activeStyleMode === 'page_transform') {
         if (useVectorPosterAndPageComposite) {
-          return `Aesthetic digital planner decorative STATIONERY FRAME & PAPER BACKGROUND ONLY in vertical 2:3 composition. Soft harmonious theme colors (${targetStyle.paletteName}), subtle paper grain texture, delicate tasteful botanical/geometric corner illustrations and soft border accents along the outer edges, leaving the entire middle 80% clean, bright, smooth and completely empty for crisp planner page overlay. ${cleanSceneMood ? `Theme notes: ${cleanSceneMood}. ` : ''}CRITICAL RULE: strictly ZERO text, ZERO words, ZERO letters, ZERO numbers, ZERO table lines, ZERO fake writing, and NO tablet/desk mockups.`.slice(
+          return `Soft seamless aesthetic watercolor paper wash and gentle outer corner tint BACKGROUND ONLY in vertical 2:3 composition (${targetStyle.paletteName}), subtle clean paper grain, leaving a wide bright smooth off-white center. ${cleanSceneMood ? `Palette notes: ${cleanSceneMood}. ` : ''}CRITICAL RULE: strictly abstract subtle stationery background ONLY — NO drawings, NO lines, NO fake handwriting, NO table grids, strictly ZERO text, ZERO words, ZERO letters, ZERO numbers, and NO tablet/desk mockups.`.slice(
             0,
             8000
           );
@@ -1457,9 +1460,9 @@ export async function generatePinImageWithQuality(params: {
 
       if (activeStyleMode === 'custom_freeform') {
         const handClause = allowHands
-          ? 'Natural human hands and proportions if included in the scene.'
+          ? 'Keep any hands on the outer bezel or desk edge so the screen/page face and all 4 corners remain completely unobstructed.'
           : 'No unwanted text watermarks or deformed artifacts.';
-        return `${focusedUserDirection ? `FOLLOW USER CUSTOM PROMPT CAREFULLY: ${focusedUserDirection}. ` : ''}${cleanSceneMood ? `Scene direction: ${cleanSceneMood}. ` : ''}Vertical 2:3 Pinterest promotional visual showcasing "${product.name}" (${refContentDesc}). Color harmony: ${targetStyle.paletteName}. ${handClause} High resolution, sharp details, strictly NO random text banners, NO stray gibberish labels on props, NO misspelled words, single cohesive image (not a collage).`.slice(
+        return `${focusedUserDirection ? `FOLLOW USER CUSTOM PROMPT CAREFULLY: ${focusedUserDirection}. ` : ''}${cleanSceneMood ? `Scene direction: ${cleanSceneMood}. ` : ''}Vertical 2:3 Pinterest promotional visual showcasing "${product.name}" (${refContentDesc}) with all 4 corners of the displayed page or dark-bezel tablet clearly visible and unobstructed. Color harmony: ${targetStyle.paletteName}. ${handClause} High resolution, sharp details, blank unprinted props only, strictly NO added headlines, NO text banners, NO stray gibberish labels on props, NO misspelled words, single cohesive image (not a collage).`.slice(
           0,
           8000
         );
@@ -1509,10 +1512,10 @@ export async function generatePinImageWithQuality(params: {
         const angles = ['3/4 perspective desk photo', 'cozy angled studio shot', 'warm sunlit side-angle close-up'];
         const angle = angles[(Math.max(1, conceptIndex) - 1) % angles.length];
         const subject = isPaperMedium
-          ? 'printed A4 planner sheet resting on desk with a fine pen'
-          : 'sleek tablet displaying planner page with natural human hands holding a digital stylus';
+          ? 'flat printed A4 planner sheet resting on desk beside a fine pen (all 4 paper corners completely visible)'
+          : 'sleek dark-bezel tablet displaying planner page with hands holding ONLY outer edge or stylus beside bezel (screen 100% uncovered)';
         return clampWords(
-          `Realistic Etsy lifestyle product photography, vertical 2:3 (${angle}) for "${shortName}". Show ${subject}, plain blank ceramic coffee cup, fresh plants, glasses, closed blank leather notebook, natural daylight, realistic shadows. Palette: ${targetStyle.paletteName}. ${shortDirection ? `${shortDirection}. ` : ''}${shortMood} Strictly NO text overlays, NO words on mugs or books, NO misspelled words, NO gibberish letters. Single photo.`,
+          `Realistic Etsy lifestyle product photography, vertical 2:3 (${angle}) for "${shortName}". Show ${subject}, plain blank ceramic coffee cup, fresh plants, glasses, completely blank unprinted leather notebook, natural daylight, realistic shadows. Palette: ${targetStyle.paletteName}. ${shortDirection ? `${shortDirection}. ` : ''}${shortMood} Strictly NO text overlays, NO words on mugs or books, NO misspelled words, NO gibberish letters. Single photo.`,
           maxChars
         );
       }
@@ -1520,7 +1523,7 @@ export async function generatePinImageWithQuality(params: {
       if (activeStyleMode === 'colourful_poster') {
         if (useVectorPosterAndPageComposite) {
           return clampWords(
-            `Seamless pastel watercolor paper texture BACKGROUND ONLY, vertical 2:3. Soft pink, lavender, mint, butter yellow and sky blue edge accents with tiny hand-drawn stars, hearts, sparkles and botanical leaves near outer corners, completely smooth bright cream-white open center. Strictly ZERO text, ZERO words, ZERO letters, ZERO numbers, ZERO banners, ZERO mockups.`,
+            `Soft pastel abstract watercolor bokeh wash BACKGROUND ONLY, vertical 2:3. Gentle pastel pink, lavender, mint, yellow and sky blue gradients fading into smooth bright cream-white center. Strictly abstract color washes ONLY — NO drawings, NO lines, ZERO text, ZERO words, ZERO letters, ZERO numbers, ZERO banners, ZERO mockups.`,
             maxChars
           );
         }
@@ -1535,7 +1538,7 @@ export async function generatePinImageWithQuality(params: {
       if (activeStyleMode === 'page_transform') {
         if (useVectorPosterAndPageComposite) {
           return clampWords(
-            `Aesthetic stationery border and paper background ONLY, vertical 2:3. Theme palette (${targetStyle.paletteName}), subtle paper texture, tasteful botanical/geometric corner illustrations along outer edges, completely clean bright empty center. Strictly ZERO text, ZERO words, ZERO letters, ZERO table lines, NO tablet.`,
+            `Soft abstract watercolor paper wash & subtle edge tint BACKGROUND ONLY, vertical 2:3. Theme palette (${targetStyle.paletteName}), smooth bright clean off-white center. Strictly abstract paper wash ONLY — NO drawings, NO lines, NO fake writing, ZERO text, ZERO words, ZERO letters, ZERO table grids, NO tablet.`,
             maxChars
           );
         }
@@ -1547,7 +1550,7 @@ export async function generatePinImageWithQuality(params: {
 
       if (activeStyleMode === 'custom_freeform') {
         return clampWords(
-          `${shortDirection ? `${shortDirection}. ` : ''}Vertical 2:3 high-resolution Etsy promotional visual for "${shortName}". Palette: ${targetStyle.paletteName}. ${shortMood} Strictly NO random text banners, NO misspelled words, NO garbled letters. Single cohesive image.`,
+          `${shortDirection ? `${shortDirection}. ` : ''}Vertical 2:3 high-resolution Etsy promotional visual for "${shortName}". Keep screen or planner sheet flat with all 4 corners unobstructed. Blank unprinted props only. Palette: ${targetStyle.paletteName}. ${shortMood} Strictly NO added headlines, NO text banners, NO misspelled words, NO garbled letters. Single cohesive image.`,
           maxChars
         );
       }
@@ -2082,9 +2085,16 @@ export async function generatePinImageWithQuality(params: {
     const maxQaAttempts = !skipQualityCheck && geminiAi ? 3 : 2;
     const applyBottomScrim = activeStyleMode === 'minimalist_ad';
     const overlaySvg = applyBottomScrim ? renderBottomEditorialScrimSvg(buildPhotoDescription()) : null;
-    const shouldRequireScreenRestore = activeStyleMode === 'minimalist_ad';
+    const enforceZeroDiffusionText = mode !== 'gemini_ai' || skipQualityCheck || !geminiAi;
+    const shouldRequireScreenRestore =
+      Boolean(extractedScreen) &&
+      (activeStyleMode === 'minimalist_ad' ||
+        (enforceZeroDiffusionText &&
+          (activeStyleMode === 'lifestyle_mockup' || activeStyleMode === 'custom_freeform')));
     const shouldAttemptSoftScreenRestore =
-      activeStyleMode === 'lifestyle_mockup' || activeStyleMode === 'custom_freeform';
+      Boolean(extractedScreen) &&
+      !shouldRequireScreenRestore &&
+      (activeStyleMode === 'lifestyle_mockup' || activeStyleMode === 'custom_freeform');
     const minPassScore = 8;
 
     let bestPinBuf: Buffer | null = null;
@@ -2114,13 +2124,14 @@ export async function generatePinImageWithQuality(params: {
             geminiAi,
             fullBleedBg,
             extractedScreen,
-            presentationMedium
+            presentationMedium,
+            { allowFullFrame: activeStyleMode !== 'minimalist_ad' }
           );
           if (restoreResult.restored) {
             fullBleedBg = restoreResult.buf;
-          } else if (shouldRequireScreenRestore) {
+          } else if (shouldRequireScreenRestore || restoreResult.reason !== 'occluded') {
             console.warn(
-              `[screenRestore] ${mode} attempt ${attempt + 1}/${maxQaAttempts} did not restore ${presentationMedium} (${restoreResult.reason}); retrying.`
+              `[screenRestore] ${mode} (${activeStyleMode}) attempt ${attempt + 1}/${maxQaAttempts} did not restore ${presentationMedium} (${restoreResult.reason}); retrying.`
             );
             if (attempt < maxQaAttempts - 1) {
               screenRestoredOk = false;
@@ -2135,7 +2146,11 @@ export async function generatePinImageWithQuality(params: {
                 : await compositeStudioTabletOntoBackdrop(blurredBg, extractedScreen);
             }
           }
-        } else if (shouldRequireScreenRestore || activeStyleMode === 'lifestyle_mockup') {
+        } else if (
+          shouldRequireScreenRestore ||
+          activeStyleMode === 'lifestyle_mockup' ||
+          activeStyleMode === 'custom_freeform'
+        ) {
           const blurredBg = await sharp(fullBleedBg)
             .blur(10)
             .modulate({ brightness: 0.86, saturation: 0.94 })
@@ -2191,6 +2206,7 @@ export async function generatePinImageWithQuality(params: {
               return `<rect x="${chip.x}" y="${chip.y}" width="410" height="68" rx="16" fill="${chip.fill}" fill-opacity="0.97" stroke="${chip.stroke}" stroke-width="2.5" />${textPath}`;
             })
             .join('\n');
+          const posterVeilOpacity = !geminiAi || skipQualityCheck ? '0.86' : '0.68';
 
           const posterOverlaySvg = `
           <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
@@ -2206,8 +2222,20 @@ export async function generatePinImageWithQuality(params: {
                 <stop offset="100%" stop-color="#FFF9FB" stop-opacity="0.98" />
               </linearGradient>
             </defs>
+            <rect x="26" y="26" width="948" height="1448" rx="28" fill="#FFFDFB" fill-opacity="${posterVeilOpacity}" stroke="#F1D4E0" stroke-width="2" />
             <rect x="0" y="0" width="1000" height="335" fill="url(#topPosterWash)" />
             <rect x="0" y="1175" width="1000" height="325" fill="url(#bottomPosterWash)" />
+            <!-- Crisp vector stars, hearts, sparkles & flourish arrows in outer margins -->
+            <path d="M108 400 L116 421 L138 422 L120 435 L127 456 L108 444 L89 456 L96 435 L78 422 L100 421 Z" fill="#F9C74F" stroke="#D99B26" stroke-width="2" />
+            <path d="M96 540 Q138 502 168 548" fill="none" stroke="#9B72CF" stroke-width="3.5" stroke-linecap="round" />
+            <path d="M152 548 L169 550 L165 533" fill="none" stroke="#9B72CF" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M112 795 Q118 820 142 826 Q118 832 112 857 Q106 832 82 826 Q106 820 112 795 Z" fill="#86D5AB" opacity="0.88" />
+            <circle cx="104" cy="968" r="10" fill="#FAD4E2" />
+            <path d="M892 435 C892 419 866 417 866 437 C866 453 892 469 892 469 C892 469 918 453 918 437 C918 417 892 419 892 435 Z" fill="#F48FB1" stroke="#D85C8A" stroke-width="2" />
+            <path d="M896 618 Q902 640 924 646 Q902 652 896 674 Q890 652 868 646 Q890 640 896 618 Z" fill="#E6D8FF" stroke="#9B72CF" stroke-width="1.5" />
+            <path d="M904 812 Q866 770 832 798" fill="none" stroke="#4CA984" stroke-width="3.5" stroke-linecap="round" />
+            <path d="M848 803 L831 799 L837 783" fill="none" stroke="#4CA984" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="894" cy="974" r="9" fill="#FFF2B8" stroke="#E8CB61" stroke-width="1.5" />
             ${headlinePaths}
             ${subPaths}
             <rect x="${pLeft + 12}" y="${pTop + 16}" width="${pw}" height="${ph}" rx="16" fill="#2B1B2E" fill-opacity="0.18" />
@@ -2261,7 +2289,8 @@ export async function generatePinImageWithQuality(params: {
           );
           const pageOverlaySvg = `
           <svg width="1000" height="1500" viewBox="0 0 1000 1500" xmlns="http://www.w3.org/2000/svg">
-            <rect x="42" y="42" width="916" height="1416" rx="24" fill="#FFFDFB" fill-opacity="0.92" stroke="${accent}" stroke-opacity="0.38" stroke-width="2.5" />
+            <rect width="1000" height="1500" fill="#FFFDFB" fill-opacity="0.28" />
+            <rect x="42" y="42" width="916" height="1416" rx="24" fill="#FFFDFB" fill-opacity="0.96" stroke="${accent}" stroke-opacity="0.38" stroke-width="2.5" />
             <rect x="56" y="56" width="888" height="1388" rx="18" fill="none" stroke="${accent}" stroke-opacity="0.18" stroke-width="1.5" />
             ${headerPath}
             ${subTagPath}
