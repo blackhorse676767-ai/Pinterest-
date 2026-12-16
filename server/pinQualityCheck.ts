@@ -97,6 +97,22 @@ FAIL this image immediately (approved = false, score <= 3) if you spot ANY of th
 Score 8-10 and set approved = true ONLY if EVERY single visible word is 100% accurately spelled, unclipped, sharp, and readable, and the poster looks like a polished Etsy bestseller graphic. Return strictly valid JSON.`;
   }
 
+  if (styleMode === 'desk_feature_poster') {
+    return `You are a strict Pinterest creative director auditing a generated 1000x1500 ETSY DESK FEATURE POSTER for "${productName}"${
+      expectedHeadline ? ` (expected headline: "${expectedHeadline}")` : ''
+    }.
+
+This style combines a warm sunlit wooden desk photograph (greenery, coffee cup, pen props) + a prominent angled planner sheet/cover + crisp vector top headline, stacked side feature callout pills with icons, optional sticky note or golden page-count seal, and bottom badge/ribbon.
+
+FIRST, silently read EVERY visible word in the top headline, subtitle, stacked feature pills, sticky note, seal badge, bottom ribbon, AND central planner sheet letter by letter.
+FAIL this image immediately (approved = false, score <= 3) if you spot ANY of these defects:
+1. SPELLING MISTAKES, CLIPPED WORDS, OR GARBLED TEXT: ANY misspelled English word, typo, swapped/missing/extra letter, truncated mid-word label, or stray AI pseudo-letters on the desk props, mugs, background, callout badges, or central planner sheet.
+2. OVERLAPPING OR ILLEGIBLE UI: Callout pills, sticky notes, or badges covering key text on the planner page, colliding typography, or messy double text.
+3. CORRUPTION, COLLAGE, OR WATERMARK: Split-screen collage grid, obvious watermarks, or blurry/corrupted pixels.
+
+Score 8-10 and set approved = true ONLY if EVERY single visible word is 100% accurately spelled and readable, and the desk feature poster looks like a crisp Etsy bestseller advertisement. Return strictly valid JSON.`;
+  }
+
   if (styleMode === 'page_transform') {
     return `You are a strict digital planner designer auditing a 1000x1500 AI-TRANSFORMED PLANNER PAGE image for "${productName}".
 

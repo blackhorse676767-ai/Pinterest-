@@ -7,6 +7,7 @@ export type PromotionalStyleMode =
   | 'lifestyle_mockup'
   | 'minimalist_ad'
   | 'colourful_poster'
+  | 'desk_feature_poster'
   | 'page_transform'
   | 'custom_freeform';
 
@@ -340,6 +341,34 @@ export const CURATED_PIN_STYLES: PinVisualStyle[] = [
         'Keep leaves completely away from the hero edges.'
       ),
   },
+  {
+    id: 'charcoal_lavender_cozy',
+    name: 'Charcoal Slate & Lavender Knit',
+    hasHumanHands: false,
+    paletteName: 'Charcoal Slate & Soft Lavender',
+    scrimHex: '#181421',
+    kickerHex: '#DAC7FA',
+    accentHex: '#7B5EA7',
+    bgTintHex: '#F3EFFA',
+    surfaceHex: '#FAF8FE',
+    textHex: '#1F1A2B',
+    mutedTextHex: '#5E5375',
+    geminiArtDirection:
+      'Cozy dark charcoal stone study desk with dappled afternoon window light beside a pastel lavender ceramic teacup on a cork coaster, closed blank purple notebook, wire-frame glasses, and fresh lavender sprigs (no faces).',
+    getArtDirection: (medium = 'tablet') =>
+      medium === 'paper'
+        ? 'Cozy dark charcoal stone study desk in soft window sunlight, crisp printed paper planner page resting cleanly beside a pastel lavender ceramic mug on a cork coaster, wire-frame glasses, closed blank purple notebook, and fresh lavender sprigs (no tablet, no hands, no faces).'
+        : 'Cozy dark charcoal stone study desk in soft window sunlight, sleek dark-bezel tablet beside a pastel lavender ceramic teacup on a cork coaster, round wire-frame glasses, closed blank purple leather notebook, and fresh lavender sprigs.',
+    buildSceneDescription: (hint, medium = 'tablet') =>
+      buildMediumScene(
+        'smooth dark charcoal matte slate stone',
+        'in soft afternoon window sunlight with gentle shadows',
+        'a pastel lavender ceramic mug on a cork coaster, round wire-frame glasses, closed blank purple notebook, and fresh lavender stems in the outer margin',
+        'continuous uncluttered dark charcoal stone',
+        hint,
+        medium
+      ),
+  },
 ];
 
 function shuffleCrypto<T>(items: T[]): T[] {
@@ -456,8 +485,8 @@ export function extractAllowedStyleModes(
   hasProductVisual = true
 ): PromotionalStyleMode[] {
   const allDistinctModes: PromotionalStyleMode[] = hasProductVisual
-    ? ['lifestyle_mockup', 'minimalist_ad', 'colourful_poster', 'page_transform']
-    : ['lifestyle_mockup', 'minimalist_ad', 'colourful_poster'];
+    ? ['lifestyle_mockup', 'minimalist_ad', 'colourful_poster', 'desk_feature_poster', 'page_transform']
+    : ['lifestyle_mockup', 'minimalist_ad', 'colourful_poster', 'desk_feature_poster'];
 
   const raw = String(customPrompt || '').trim();
   if (!raw) {
@@ -481,6 +510,10 @@ export function extractAllowedStyleModes(
     /\bSTYLE\s*C\b|\bCOLOU?RFUL\s+ETSY\s+PROMOTIONAL\s+POSTER\b|\bhand-drawn\s+arrows,\s*stars\s+and\s+hearts\b|\bpastel\s+pink,\s*purple,\s*yellow,\s*mint\b|\bcolou?rful\s+(?:etsy\s+)?poster/i.test(
       raw
     );
+  const hasDeskFeaturePoster =
+    /\bSTYLE\s*D\b|\bDESK\s+FEATURE\s+POSTER\b|\bCALLOUT\s+(?:BADGES?|PILLS?)\b|\bSTICKY\s+NOTE\b|\bSCALLOPED\b/i.test(
+      raw
+    );
   const hasPageTransform =
     hasProductVisual &&
     /\bSTEP\s*7\b|\bAI\s+PDF\s+PAGE\s+VISUAL\s+TRANSFORMATION\b|\bPAGE\s+TRANSFORMATION\s+MODES\b|\brecreate\s+the\s+page\s+as\s+an?\s+attractive\b|\btransform(?:ing)?\s+(?:individual\s+)?(?:uploaded\s+)?pdf\s+pages?\b/i.test(
@@ -491,9 +524,14 @@ export function extractAllowedStyleModes(
   if (hasLifestyle) pool.push('lifestyle_mockup');
   if (hasMinimalist) pool.push('minimalist_ad');
   if (hasColourful) pool.push('colourful_poster');
+  if (hasDeskFeaturePoster) pool.push('desk_feature_poster');
   if (hasPageTransform) pool.push('page_transform');
 
   if (pool.length >= 2) {
+    // Even if user saved the earlier v4 Universal prompt (Styles A, B, C, Step 7), automatically include Style D when all 3+ universal styles are active
+    if (pool.length >= 3 && !pool.includes('desk_feature_poster') && /\bSTYLE\s*A\b/i.test(raw) && /\bSTYLE\s*C\b/i.test(raw)) {
+      pool.push('desk_feature_poster');
+    }
     return pool;
   }
 
@@ -512,6 +550,10 @@ export function extractAllowedStyleModes(
     !/\b(tablet|desk|coffee|mockup)\b/i.test(raw)
   ) {
     return ['page_transform'];
+  }
+
+  if (/\b(desk\s+feature\s+poster|callout\s+badges?|sticky\s+note|seal\s+badge)\b/i.test(raw)) {
+    return ['desk_feature_poster'];
   }
 
   if (/\b(colou?rful\s+(?:etsy\s+)?poster|promotional\s+poster|illustrated\s+poster|stickers?\s+and\s+arrows)\b/i.test(raw)) {
@@ -544,6 +586,8 @@ export function getStyleModeLabel(mode: PromotionalStyleMode, baseStyleName?: st
       return baseStyleName ? `Style B · Minimalist Etsy Ad (${baseStyleName})` : 'Style B · Minimalist Etsy Ad';
     case 'colourful_poster':
       return 'Style C · Colourful Etsy Poster';
+    case 'desk_feature_poster':
+      return 'Style D · Etsy Desk Feature Poster';
     case 'page_transform':
       return 'Step 7 · Transformed Planner Page';
     case 'custom_freeform':
@@ -559,6 +603,7 @@ export function inferStyleModeFromStyleName(styleName?: string | null): Promotio
   if (s.includes('style c') || s.includes('colourful etsy poster') || s.includes('colorful etsy poster')) {
     return 'colourful_poster';
   }
+  if (s.includes('style d') || s.includes('desk feature poster')) return 'desk_feature_poster';
   if (s.includes('step 7') || s.includes('transformed planner page')) return 'page_transform';
   if (s.includes('custom prompt')) return 'custom_freeform';
   return undefined;

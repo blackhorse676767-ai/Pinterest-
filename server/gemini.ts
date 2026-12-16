@@ -25,6 +25,10 @@ import {
   renderTransformedPlannerSheet,
   type ExtractedPlannerPage,
 } from './pageTransform.ts';
+import {
+  renderDeskFeaturePosterOntoBackdrop,
+  type DeskPosterVariant,
+} from './deskFeaturePoster.ts';
 import { clampCustomImagePrompt } from '../src/promptLimits.ts';
 
 function getGeminiClient(): GoogleGenAI {
@@ -174,7 +178,9 @@ export async function recommendStylesForPdfPages(params: {
   } = params;
 
   const safeAllowed: PromotionalStyleMode[] =
-    allowedModes.length > 0 ? allowedModes : ['minimalist_ad', 'lifestyle_mockup', 'colourful_poster'];
+    allowedModes.length > 0
+      ? allowedModes
+      : ['minimalist_ad', 'lifestyle_mockup', 'colourful_poster', 'desk_feature_poster'];
 
   if (pages.length === 0) return [];
   if (safeAllowed.length === 1) {
@@ -218,11 +224,11 @@ export async function recommendStylesForPdfPages(params: {
       if (/\b(?:cover|title|overview|front)\b/i.test(label) || (idx === 0 && /\bpage\s*1\b/i.test(label) && isColorfulRich)) {
         const order: PromotionalStyleMode[] =
           (rotationOffset + idx) % 2 === 0
-            ? ['minimalist_ad', 'colourful_poster', 'lifestyle_mockup', 'page_transform']
-            : ['colourful_poster', 'minimalist_ad', 'lifestyle_mockup', 'page_transform'];
+            ? ['desk_feature_poster', 'minimalist_ad', 'colourful_poster', 'lifestyle_mockup', 'page_transform']
+            : ['minimalist_ad', 'desk_feature_poster', 'colourful_poster', 'lifestyle_mockup', 'page_transform'];
         return {
           ranked: order,
-          reason: 'Cover/overview artwork shines best as a crisp storefront ad or colourful poster showcase.',
+          reason: 'Cover/overview artwork shines as an Etsy desk feature poster or sleek storefront ad.',
         };
       }
 
@@ -233,23 +239,26 @@ export async function recommendStylesForPdfPages(params: {
         isBrightCleanSheet
       ) {
         const order: PromotionalStyleMode[] =
-          (rotationOffset + idx) % 2 === 0
-            ? ['page_transform', 'colourful_poster', 'lifestyle_mockup', 'minimalist_ad']
-            : ['colourful_poster', 'page_transform', 'lifestyle_mockup', 'minimalist_ad'];
+          (rotationOffset + idx) % 3 === 0
+            ? ['desk_feature_poster', 'page_transform', 'colourful_poster', 'lifestyle_mockup', 'minimalist_ad']
+            : (rotationOffset + idx) % 3 === 1
+            ? ['page_transform', 'desk_feature_poster', 'colourful_poster', 'lifestyle_mockup', 'minimalist_ad']
+            : ['colourful_poster', 'desk_feature_poster', 'page_transform', 'lifestyle_mockup', 'minimalist_ad'];
         return {
           ranked: order,
-          reason: 'Structured tracker/worksheet page fits an aesthetic page redesign or colourful benefit poster.',
+          reason: 'Structured tracker/worksheet page fits a feature-callout desk poster, redesign, or pastel poster.',
         };
       }
 
       if (/\b(?:daily|weekly|monthly|schedule|agenda|calendar|routine|plan)\b/i.test(label)) {
         return {
-          ranked: ['lifestyle_mockup', 'page_transform', 'minimalist_ad', 'colourful_poster'],
-          reason: 'Daily/weekly planning layout pairs naturally with an in-use stylus mockup or styled page upgrade.',
+          ranked: ['lifestyle_mockup', 'desk_feature_poster', 'page_transform', 'minimalist_ad', 'colourful_poster'],
+          reason: 'Daily/weekly planning layout pairs naturally with an in-use stylus mockup or desk feature showcase.',
         };
       }
 
       const rotatedBase: PromotionalStyleMode[] = [
+        'desk_feature_poster',
         'lifestyle_mockup',
         'minimalist_ad',
         'colourful_poster',
@@ -282,9 +291,10 @@ export async function recommendStylesForPdfPages(params: {
       }
       parts.push({
         text: `Analyze each attached PDF page for "${product.name}" FIRST, then rank which promotional styles from [${safeAllowed.join(', ')}] best fit EACH page visually and functionally:
-- "lifestyle_mockup": Best for daily/weekly/monthly planning spreads or calendars where showing hands holding a stylus/pen on a tablet or desk demonstrates real-life usability.
+- "lifestyle_mockup": Best for daily/weekly/monthly planning spreads or calendars where showing hands holding a stylus/pen on a cozy desk demonstrates real-life usability.
 - "minimalist_ad": Best for sleek covers, clean minimal templates, and high-contrast spreads that look premium on a marble/stone/neutral desk with editorial serif typography.
-- "colourful_poster": Best for bold covers, complete overviews, or feature-packed pages/trackers suited for pastel Etsy bestseller graphic posters with callout labels.
+- "colourful_poster": Best for bold covers or feature-rich sheets suited for soft pastel Etsy bestseller graphic posters.
+- "desk_feature_poster": Best for rich Etsy storefront showcases combining warm sunlit wooden desk photography with angled planner spreads, stacked icon feature callout pills, sticky notes, and page-count seal badges.
 - "page_transform": Best for plain, black-and-white, or functional interior planner sheets (trackers, checklists, tables, daily/weekly worksheets) that benefit from a polished visual layout redesign (NEVER rank "page_transform" #1 for an already-illustrated decorative cover!).
 
 Return a JSON array "recommendations" with one entry per page index (0..${pages.length - 1}), ranking all allowed modes from best fit to least fit in "rankedModes", and giving a concise 1-sentence "fitReason".`,
@@ -406,6 +416,8 @@ export async function analyzeProductAndCreateConcepts(
         return 'STYLE B (Minimalist Premium Etsy Advertisement): Clean marble/stone/neutral desk background with coffee cup, pen, subtle flowers, soft natural lighting, dark translucent gradient at the bottom with large serif headline and short benefit-focused subtitle (no hands).';
       case 'colourful_poster':
         return 'STYLE C (Colourful Etsy Promotional Poster): Vibrant illustrated graphic-design Etsy bestseller advertisement with central planner page, pastel pink/purple/yellow/mint/blue accents, colourful feature labels, hand-drawn arrows, stars & hearts, paper textures, decorative illustrations, and bold marketing headline.';
+      case 'desk_feature_poster':
+        return 'STYLE D (Etsy Desk Feature Poster): High-converting sunlit wooden desk photograph with coffee, plant, and pen props, featuring an angled planner page/cover with stacked icon benefit callouts, sticky note or scalloped seal badge, crisp top serif headline, and bottom tagline ribbon.';
       case 'page_transform':
         return 'STEP 7 (AI PDF Page Visual Transformation): Full-page upgraded planner page design recreating the exact attached PDF page—preserving every original heading, wording, tracker category, and table/writing layout while upgrading typography, spacing, visual hierarchy, complementary colours, tasteful decorative icons/borders, and subtle background.';
       case 'custom_freeform':
@@ -425,6 +437,8 @@ export async function analyzeProductAndCreateConcepts(
                 ? 'Presentation: Full-Page Transformed Planner Sheet'
                 : sMode === 'colourful_poster'
                 ? 'Presentation: Illustrated Etsy Promotional Poster'
+                : sMode === 'desk_feature_poster'
+                ? 'Presentation: Etsy Sunlit Desk Feature Poster'
                 : medium === 'paper'
                 ? 'Presentation: Printed A4/US Letter Paper Sheet'
                 : 'Presentation: Digital Tablet Mockup';
@@ -443,13 +457,17 @@ export async function analyzeProductAndCreateConcepts(
   );
   const hasPosterOrTransform = Boolean(
     conceptPlans?.some(
-      (p) => p.styleMode === 'colourful_poster' || p.styleMode === 'page_transform' || p.styleMode === 'custom_freeform'
+      (p) =>
+        p.styleMode === 'colourful_poster' ||
+        p.styleMode === 'desk_feature_poster' ||
+        p.styleMode === 'page_transform' ||
+        p.styleMode === 'custom_freeform'
     )
   );
 
   const visualPromptRule =
     hasAnyHandsMode || hasPosterOrTransform
-      ? '   - visualPrompt: Detailed art-direction prompt (2-4 sentences) specifically tailored to THIS concept’s assigned Style Mode and the user’s custom instructions. For Style A lifestyle mockups, include natural human hands using a stylus, angled desk photography, and real props. For Style B minimalist ads, describe the clean stone/neutral desk and NO hands/overlay text. For Style C colourful posters, describe pastel pink/purple/yellow/mint/blue accents, paper textures, hand-drawn arrows/stars/hearts, bold marketing layout around the central planner page. For Step 7 page transformation, describe how to visually upgrade this exact attached PDF page’s typography, spacing, theme colors, borders, and icons while preserving all original headings and structure.'
+      ? '   - visualPrompt: Detailed art-direction prompt (2-4 sentences) specifically tailored to THIS concept’s assigned Style Mode and the user’s custom instructions. For Style A lifestyle mockups, include natural human hands using a stylus, angled desk photography, and real props. For Style B minimalist ads, describe the clean stone/neutral desk and NO hands/overlay text. For Style C colourful posters, describe pastel pink/purple/yellow/mint/blue accents, paper textures, hand-drawn arrows/stars/hearts, bold marketing layout around the central planner page. For Style D desk feature posters, describe warm sunlit wooden desk props (potted plant, latte cup, pen) surrounding an angled planner showcase. For Step 7 page transformation, describe how to visually upgrade this exact attached PDF page’s typography, spacing, theme colors, borders, and icons while preserving all original headings and structure.'
       : '   - visualPrompt: Detailed prompt describing ONLY the physical desk/table surface, natural lighting, and fresh props matching the assigned style, presentation medium (printed paper flatlay vs digital tablet), and color palette. Strictly NEVER include human hands, faces, typography, text overlays, headlines, banners, or graphic space.';
 
   const prompt = `You are a Pinterest SEO strategist, Etsy product photographer, and graphic designer specializing in digital PDF and printable planners.
@@ -563,6 +581,12 @@ ${visualPromptRule}
         angle: `Eye-catching pastel promotional graphic highlighting standout planner benefits for ${audience}.`,
         visual: 'Vibrant pastel illustrated Etsy promotional poster with pink, purple, yellow, mint, and blue accents, hand-drawn stars, arrows, and paper texture.',
         headlineSuffix: 'Everything In One PDF',
+      },
+      desk_feature_poster: {
+        conceptPrefix: 'Desk Feature Callout Poster',
+        angle: `Sunlit wooden desk Etsy poster combining warm photography with scannable benefit badges for ${audience}.`,
+        visual: 'Warm sunlit oak desk flatlay with ceramic latte cup, lush potted greenery, fountain pen, and clear central tabletop space.',
+        headlineSuffix: 'Plan & Track With Clarity',
       },
       page_transform: {
         conceptPrefix: 'Enhanced Page Design',
@@ -1340,7 +1364,19 @@ export async function generatePinImageWithQuality(params: {
     const isPaperMedium = presentationMedium === 'paper';
     const useVectorPosterAndPageComposite =
       Boolean(productImgBuf) &&
-      (activeStyleMode === 'colourful_poster' || activeStyleMode === 'page_transform');
+      (activeStyleMode === 'colourful_poster' ||
+        activeStyleMode === 'desk_feature_poster' ||
+        activeStyleMode === 'page_transform');
+    const deskPosterVariant: DeskPosterVariant = (() => {
+      const hint = `${product.name} ${effectiveHeadline} ${concept.conceptName}`.toLowerCase();
+      if (/\b(budget|finance|expense|saving|money|emerald|cover)\b/.test(hint)) {
+        return conceptIndex % 2 === 0 ? 'sticky_pastel' : 'emerald_seal';
+      }
+      if (/\b(adhd|daily|habit|self[- ]?care|mood|focus|wellness|water)\b/.test(hint)) {
+        return conceptIndex % 2 === 1 ? 'sticky_pastel' : 'emerald_seal';
+      }
+      return conceptIndex % 2 === 0 ? 'sticky_pastel' : 'emerald_seal';
+    })();
 
     const subjectOrientationHint = isPaperMedium
       ? extractedScreen?.orientation === 'landscape'
@@ -1374,7 +1410,7 @@ export async function generatePinImageWithQuality(params: {
     const extractStyleFocusedCustomDirection = (rawPrompt: string, modeType: PromotionalStyleMode): string => {
       if (!rawPrompt) return '';
       const isMultiStyleDoc =
-        /\b(?:UNIVERSAL\s+AI\s+PLANNER|STEP\s*3:|STEP\s*7:|STYLE\s*A:|STYLE\s*B:|STYLE\s*C:)\b/i.test(rawPrompt);
+        /\b(?:UNIVERSAL\s+AI\s+PLANNER|STEP\s*3:|STEP\s*7:|STYLE\s*A:|STYLE\s*B:|STYLE\s*C:|STYLE\s*D:)\b/i.test(rawPrompt);
 
       if (!isMultiStyleDoc) {
         // Keep the user's actual custom prompt verbatim (up to 1400 chars) instead of discarding it!
@@ -1390,7 +1426,10 @@ export async function generatePinImageWithQuality(params: {
         const m = rawPrompt.match(/STYLE\s*B:[\s\S]*?(?=\n\s*STYLE\s*C:|\n\s*STEP\s*4:|$)/i);
         if (m) sections.push(m[0]);
       } else if (modeType === 'colourful_poster') {
-        const m = rawPrompt.match(/STYLE\s*C:[\s\S]*?(?=\n\s*STEP\s*4:|$)/i);
+        const m = rawPrompt.match(/STYLE\s*C:[\s\S]*?(?=\n\s*STYLE\s*D:|\n\s*STEP\s*4:|$)/i);
+        if (m) sections.push(m[0]);
+      } else if (modeType === 'desk_feature_poster') {
+        const m = rawPrompt.match(/STYLE\s*D:[\s\S]*?(?=\n\s*STEP\s*4:|$)/i);
         if (m) sections.push(m[0]);
       } else if (modeType === 'page_transform') {
         const m = rawPrompt.match(/STEP\s*7:[\s\S]*$/i);
@@ -1420,12 +1459,12 @@ export async function generatePinImageWithQuality(params: {
         ];
         const cameraAngle = angles[(Math.max(1, conceptIndex) - 1) % angles.length];
         const deviceDesc = isPaperMedium
-          ? `printed planner pages (${refContentDesc}) resting flat on an attractive wooden or linen desk beside a fine pen — keep all 4 paper corners crisp and 100% uncovered`
-          : `sleek dark-bezel tablet displaying the actual planner page (${refContentDesc}) with natural human hands holding ONLY the outer bezel edge or holding a stylus beside the tablet so the entire rectangular screen face and all 4 corners remain 100% visible and unobstructed`;
+          ? `printed planner pages (${refContentDesc}) resting flat on an attractive desk beside a fine pen — keep all 4 paper corners crisp and 100% uncovered`
+          : `sleek dark-bezel tablet displaying the actual planner page (${refContentDesc}) with natural human hands in a cozy knit sweater sleeve holding ONLY the outer bezel edge or holding a white stylus near the lower-right corner so the entire rectangular screen face and all 4 corners remain 100% visible and unobstructed`;
         const framingClause = extraStrictFraming
           ? 'CRITICAL FRAMING: Do NOT let fingers, stylus, pen, or cup touch or cover ANY part of the rectangular screen or paper sheet.'
           : 'Keep hands/stylus strictly on the outer bezel or desk edge so they never cover the text area.';
-        return `Realistic professional Etsy lifestyle product photography in vertical 2:3 composition (${cameraAngle}) for "${product.name}". ${cleanSceneMood ? `${cleanSceneMood}. ` : ''}Show a ${deviceDesc}. ${framingClause} Surround with attractive desk environment (${targetStyle.name}, plain solid-color ceramic coffee cup with ZERO text, fresh plants, glasses, completely blank unprinted closed leather notebook with ZERO cover text, and stationery), natural daylight, crisp realistic shadows, natural human hands and realistic proportions. ${focusedUserDirection ? `Style guidance: ${focusedUserDirection.slice(0, 650)}. ` : ''}Single cohesive photograph (not a collage, strictly NO text overlays, NO printed words on mugs or notebooks, NO misspelled words, NO gibberish letters, no watermarks).`.slice(
+        return `Realistic professional Etsy lifestyle product photography in vertical 2:3 composition (${cameraAngle}) for "${product.name}". ${cleanSceneMood ? `${cleanSceneMood}. ` : ''}Show a ${deviceDesc}. ${framingClause} Surround with attractive desk environment (${targetStyle.geminiArtDirection}; plain solid-color ceramic coffee/tea cup with ZERO text, fresh botanicals, glasses, completely blank unprinted closed leather notebook with ZERO cover text), natural window daylight, crisp realistic shadows, natural human hands and realistic proportions. ${focusedUserDirection ? `Style guidance: ${focusedUserDirection.slice(0, 650)}. ` : ''}Single cohesive photograph (not a collage, strictly NO text overlays, NO printed words on mugs or notebooks, NO misspelled words, NO gibberish letters, no watermarks).`.slice(
           0,
           8000
         );
@@ -1440,6 +1479,19 @@ export async function generatePinImageWithQuality(params: {
         }
         const featureTags = sellingPoints.slice(0, 3).join(' · ');
         return `Attractive illustrated Etsy bestseller graphic-design promotional poster in vertical 2:3 composition for "${product.name}". Large bold legible top headline reading "${effectiveHeadline}". Show the central planner page clearly displayed in crisp detail (${refContentDesc}) on a charming pastel paper-textured background with pastel pink, purple, yellow, mint and soft blue graphic accents, decorative hand-drawn arrows, stars and hearts, subtle decorative botanical/sparkle illustrations, and colourful feature callout labels${featureTags ? ` (${featureTags})` : ''}. ${cleanSceneMood ? `Art direction: ${cleanSceneMood}. ` : ''}${focusedUserDirection ? `Poster direction: ${focusedUserDirection.slice(0, 650)}. ` : ''}Clean, professionally balanced Etsy promotional poster (single poster, not a split collage, 100% accurate English spelling, no watermarks).`.slice(
+          0,
+          8000
+        );
+      }
+
+      if (activeStyleMode === 'desk_feature_poster') {
+        if (useVectorPosterAndPageComposite) {
+          return `Warm sunlit natural oak wooden desk flatlay STUDIO BACKGROUND ONLY in vertical 2:3 composition. Soft morning window light at the top, a white ceramic potted green plant in the upper-left edge, a plain solid ceramic coffee/latte cup on a cork coaster near the far outer right edge, and a slim gold-and-black pen along the outer edge, leaving a completely clear wide uncluttered wooden tabletop across the center and bottom. CRITICAL RULE: strictly blank wooden desk background ONLY — NO planner books, NO paper sheets, NO notebooks, NO tablets, NO sticky notes, NO badges, strictly ZERO text, ZERO words, ZERO letters, ZERO numbers, and NO watermarks anywhere.`.slice(
+            0,
+            8000
+          );
+        }
+        return `Attractive warm sunlit wooden desk Etsy promotional poster in vertical 2:3 composition for "${product.name}" with potted green plant, coffee cup, pen, angled planner cover (${refContentDesc}), crisp headline "${effectiveHeadline}", and clean feature pills (100% accurate English spelling, no watermarks).`.slice(
           0,
           8000
         );
@@ -1502,7 +1554,7 @@ export async function generatePinImageWithQuality(params: {
       const shortMood = cleanSceneMood ? cleanSceneMood.slice(0, 110) : '';
       const shortDirection = focusedUserDirection
         ? focusedUserDirection
-            .replace(/\b(?:STYLE\s*[ABC]:|STEP\s*\d+:)\s*/gi, '')
+            .replace(/\b(?:STYLE\s*[ABCD]:|STEP\s*\d+:)\s*/gi, '')
             .replace(/\s+/g, ' ')
             .trim()
             .slice(0, 220)
@@ -1531,6 +1583,19 @@ export async function generatePinImageWithQuality(params: {
         const tagText = sellingPoints.slice(0, 2).join(', ');
         return clampWords(
           `Vibrant illustrated Etsy bestseller promotional poster, vertical 2:3 for "${shortName}". Bold legible top title "${headlineShort}". Central crisp planner page on pastel paper-textured backdrop with pastel pink, purple, yellow, mint and blue accents, hand-drawn stars, arrows, hearts, sparkle illustrations${tagText ? `, labels: ${tagText}` : ''}. ${shortDirection ? `${shortDirection}. ` : ''}Accurate English spelling. Single poster.`,
+          maxChars
+        );
+      }
+
+      if (activeStyleMode === 'desk_feature_poster') {
+        if (useVectorPosterAndPageComposite) {
+          return clampWords(
+            `Warm sunlit oak wooden desk flatlay BACKGROUND ONLY, vertical 2:3. Soft bright morning sunlight at top, white potted greenery in upper-left edge, plain solid latte cup on cork coaster at far outer right edge, slim gold pen at edge, completely open clear wood desk center. Strictly empty desk ONLY — NO books, NO sheets, NO tablets, NO badges, ZERO text, ZERO words, ZERO letters.`,
+            maxChars
+          );
+        }
+        return clampWords(
+          `Warm sunlit oak wooden desk Etsy poster, vertical 2:3 for "${shortName}". Greenery, latte cup, angled planner cover, crisp title "${clampWords(effectiveHeadline, 52)}", clean benefit pills. Accurate spelling.`,
           maxChars
         );
       }
@@ -1569,7 +1634,7 @@ export async function generatePinImageWithQuality(params: {
     ): Promise<Buffer> => {
       const ai = geminiAi ?? getGeminiClient();
       const parts: Array<{ text: string } | { inlineData: { data: string; mimeType: string } }> = [];
-      if (extractedScreen) {
+      if (extractedScreen && !useVectorPosterAndPageComposite) {
         const resizedRef = await sharp(extractedScreen.screenBuf)
           .resize(768, 768, { fit: 'inside' })
           .png()
@@ -2250,6 +2315,25 @@ export async function generatePinImageWithQuality(params: {
             ])
             .png({ quality: 92 })
             .toBuffer();
+        } else if (activeStyleMode === 'desk_feature_poster') {
+          fullBleedBg = await renderDeskFeaturePosterOntoBackdrop({
+            backdropBuf: fullBleedBg,
+            pageBuf: sharpPageSrc,
+            variant: deskPosterVariant,
+            headline: effectiveHeadline,
+            subtitle: buildPhotoDescription(),
+            sellingPoints,
+            formatLabel: verifiedFormatLabel,
+            pageCount: product.pdfPages.length,
+            pageTagLabel: concept.conceptName,
+            isPaperMedium,
+            textTools: {
+              fonts,
+              fitWrappedText,
+              renderVectorText,
+              wordSafeClamp,
+            },
+          });
         } else if (activeStyleMode === 'page_transform') {
           const transformedPage = await getRedesignedPageBuffer(attemptStyle, sharpPageSrc);
           const pMeta = await sharp(transformedPage).metadata();
@@ -2385,6 +2469,48 @@ export async function generatePinImageWithQuality(params: {
   }
 
   // Editorial 1000 x 1500 Full-Bleed Edge-to-Edge Studio Composite with Vector Fonts
+  if (activeStyleMode === 'desk_feature_poster' && productImgBuf) {
+    const editorialMedium = resolvePresentationMedium(product, undefined, conceptIndex);
+    const deskVariant: DeskPosterVariant = (() => {
+      const hint = `${product.name} ${effectiveHeadline} ${concept.conceptName}`.toLowerCase();
+      if (/\b(budget|finance|expense|saving|money|emerald|cover)\b/.test(hint)) {
+        return conceptIndex % 2 === 0 ? 'sticky_pastel' : 'emerald_seal';
+      }
+      if (/\b(adhd|daily|habit|self[- ]?care|mood|focus|wellness|water)\b/.test(hint)) {
+        return conceptIndex % 2 === 1 ? 'sticky_pastel' : 'emerald_seal';
+      }
+      return conceptIndex % 2 === 0 ? 'sticky_pastel' : 'emerald_seal';
+    })();
+
+    const deskPosterBuf = await renderDeskFeaturePosterOntoBackdrop({
+      backdropBuf: null,
+      pageBuf: productImgBuf,
+      variant: deskVariant,
+      headline: effectiveHeadline,
+      subtitle: buildPhotoDescription(),
+      sellingPoints,
+      formatLabel: verifiedFormatLabel,
+      pageCount: product.pdfPages.length,
+      pageTagLabel: concept.conceptName,
+      isPaperMedium: editorialMedium === 'paper',
+      textTools: {
+        fonts,
+        fitWrappedText,
+        renderVectorText,
+        wordSafeClamp,
+      },
+    });
+
+    await sharp(deskPosterBuf).toFile(outputPath);
+
+    return {
+      imagePath: `/media/pins/${filename}`,
+      qualityReport: null,
+      styleNameUsed: styleLabel,
+      fellBackToEditorial: mode !== 'editorial_composite',
+    };
+  }
+
   if (activeStyleMode === 'colourful_poster' && productImgBuf) {
     const pageBuf = await sharp(productImgBuf)
       .resize(620, 790, { fit: 'inside', withoutEnlargement: false })

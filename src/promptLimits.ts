@@ -155,6 +155,19 @@ Include:
 
 Make it look like a professionally designed Etsy bestseller promotional graphic.
 
+STYLE D: ETSY DESK FEATURE POSTER (CALLOUT BADGES & SEAL)
+
+Create a high-converting illustrated Etsy desk poster combining warm desk photography with graphic marketing callouts.
+
+Include:
+
+- Sunlit wooden desk with natural greenery, ceramic coffee cup, pen and cozy props.
+- Angled actual planner cover or page showcased prominently on the desk.
+- Bold expressive top serif headline with starburst ticks, tagline pill and short benefit subtitle.
+- Stacked rounded or pastel brush-stroke feature callout badges with clean vector icons along the side.
+- Optional yellow sticky note with curved arrow OR golden scalloped page-count seal badge.
+- Crisp bottom format brush badge and dark bottom tagline ribbon.
+
 STEP 4: CREATE INDIVIDUAL IMAGES
 
 Generate images separately, never as a collage.
@@ -171,6 +184,7 @@ Create variations featuring:
 8. Lifestyle product mockups.
 9. Premium minimalist advertisements.
 10. Colourful promotional posters.
+11. Desk feature posters with callout badges and seal.
 
 Only include sections that actually exist in the PDF.
 
