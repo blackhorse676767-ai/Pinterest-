@@ -875,7 +875,7 @@ function loadWoffFont(relPath: string): Font {
   return opentype.parse(ab);
 }
 
-function getEditorialFonts(): { display: Font; body: Font; bold: Font } {
+export function getEditorialFonts(): { display: Font; body: Font; bold: Font } {
   if (!cachedFonts) {
     cachedFonts = {
       display: loadWoffFont('node_modules/@fontsource/playfair-display/files/playfair-display-latin-700-normal.woff'),
@@ -949,7 +949,7 @@ function wrapLinesForFont(font: Font, text: string, fontSize: number, maxWidth: 
   return lines.slice(0, maxLines);
 }
 
-function fitWrappedText(
+export function fitWrappedText(
   font: Font,
   text: string,
   candidateSizes: number[],
@@ -978,7 +978,7 @@ function fitWrappedText(
   return { lines: fallbackLines, fontSize: fallbackSize };
 }
 
-function renderVectorText(
+export function renderVectorText(
   font: Font,
   text: string,
   x: number,

@@ -7,20 +7,32 @@ import sharp from 'sharp';
 import { createServer as createViteServer } from 'vite';
 import {
   addHistoryEntry,
+  createScheduledPhotoPin,
   db,
+  deleteScheduledPhotoPin,
   getAutomationSettings,
   getDashboardSummary,
   getPinById,
   getProductById,
   getRotationQueue,
+  getScheduledPhotoPinById,
+  listAllExistingPinTitles,
   listHistory,
   listPins,
   listProducts,
+  listScheduledPhotoPins,
   PINS_DIR,
   resetPdfRotationCycle,
   updateAutomationSettings,
+  updateScheduledPhotoPin,
   UPLOADS_DIR,
 } from './server/db.ts';
+import { getNowPartsInZone, resolveIanaTimeZone } from './src/timezones.ts';
+import {
+  analyzeProductPhotosAndDraftPins,
+  MAX_PHOTO_PIN_UPLOADS,
+  preparePhotoPinAsset1000x1500,
+} from './server/photoPinAnalyzer.ts';
 import { generatePinImageWithQuality, recommendStylesForPdfPages, tryGetGeminiClient } from './server/gemini.ts';
 import {
   extractAllowedStyleModes,
@@ -44,8 +56,10 @@ import {
   verifyAndRepairPublishedPinTitle,
 } from './server/pinterest.ts';
 import {
+  checkAndRunDuePhotoPins,
   checkAndRunDueSchedule,
   ensurePinPassesQualityCheck,
+  publishScheduledPhotoPinById,
   runDailyAutomationCycle,
   runPinGenerationForProduct,
   startDailyScheduler,
@@ -61,7 +75,19 @@ import {
   verifyOwnerLogin,
   verifyOwnerSessionToken,
 } from './server/auth.ts';
-import type { BoardSelectionMode, ImageSourceMode, PdfPresentationFormat, PinStatus, ScheduleDateMode, ScheduleTimingMode } from './src/types.ts';
+import type {
+  BoardSelectionMode,
+  ImageSourceMode,
+  PdfPresentationFormat,
+  PhotoBoardMatchingMode,
+  PhotoOrderMode,
+  PhotoPinCampaignMode,
+  PhotoPinFramingMode,
+  PhotoPinStatus,
+  PinStatus,
+  ScheduleDateMode,
+  ScheduleTimingMode,
+} from './src/types.ts';
 
 function isValidHttpUrl(input: string): boolean {
   try {
@@ -389,7 +415,7 @@ async function startServer() {
     try {
       const { productId, count, imageMode, useFairRotation, selectionMode, referenceImageUrl, cloudflareModel, pollinationsModel, customImagePrompt, autoPublish } = req.body as {
         productId?: number;
-        count?: 2 | 3;
+        count?: 1 | 2 | 3;
         imageMode?: ImageSourceMode;
         useFairRotation?: boolean;
         selectionMode?: 'fair_rotation' | 'specific' | 'random';
@@ -442,7 +468,7 @@ async function startServer() {
       const result = await runPinGenerationForProduct({
         productId: targetProductId,
         selectionMode: resolvedSelectionMode,
-        count: count === 3 ? 3 : 2,
+        count: count === 1 ? 1 : count === 3 ? 3 : 2,
         imageMode: resolvedMode,
         referenceImageUrl: cleanReferenceUrl,
         cloudflareModel: typeof cloudflareModel === 'string' ? cloudflareModel.trim().slice(0, 120) : undefined,
@@ -457,6 +483,413 @@ async function startServer() {
     } catch (err) {
       res.status(500).json({ error: formatReadableAiError(err, 'Failed to generate pins.') });
     }
+  });
+
+  // Photo Pin Studio: Upload product photos -> AI vision analysis -> write & schedule pins
+  const addCalendarDays = (dateStr: string, daysToAdd: number): string => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
+    if (!match) return dateStr;
+    const d = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + daysToAdd));
+    return d.toISOString().slice(0, 10);
+  };
+
+  app.get('/api/photo-pins', requireOwnerAuth, (req, res) => {
+    const status = typeof req.query.status === 'string' ? req.query.status : 'all';
+    res.json({ pins: listScheduledPhotoPins(status) });
+  });
+
+  app.post('/api/photo-pins/analyze', requireOwnerAuth, async (req, res) => {
+    try {
+      const {
+        images,
+        productName,
+        etsyUrl,
+        notes,
+        linkedProductId,
+        boardId,
+        boardName,
+        boardMatchingMode,
+        framingMode,
+        campaignMode,
+        photoOrderMode,
+        requestedPinCount,
+        primaryImageIndex,
+        startDate,
+        scheduleTime,
+        cadence,
+        timezoneLabel,
+        autoSchedule,
+      } = req.body as {
+        images?: string[];
+        linkedProductId?: number | null;
+        productName?: string;
+        etsyUrl?: string;
+        notes?: string;
+        boardId?: string | null;
+        boardName?: string | null;
+        boardMatchingMode?: PhotoBoardMatchingMode;
+        framingMode?: PhotoPinFramingMode;
+        campaignMode?: PhotoPinCampaignMode;
+        photoOrderMode?: PhotoOrderMode;
+        requestedPinCount?: number;
+        primaryImageIndex?: number;
+        startDate?: string;
+        scheduleTime?: string;
+        cadence?: 'daily' | 'same_date';
+        timezoneLabel?: string;
+        autoSchedule?: boolean;
+      };
+
+      const cleanImages = Array.isArray(images)
+        ? images
+            .filter((img) => typeof img === 'string' && (img.startsWith('/media/uploads/') || isValidHttpUrl(img)))
+            .map((img) => (img.startsWith('/media/uploads/') ? img.split('?')[0] : img.trim()))
+            .slice(0, MAX_PHOTO_PIN_UPLOADS)
+        : [];
+
+      if (cleanImages.length === 0) {
+        res.status(400).json({ error: 'Upload at least 1 product photo to analyze.' });
+        return;
+      }
+
+      const linkedProduct =
+        typeof linkedProductId === 'number' && Number.isFinite(linkedProductId) && linkedProductId > 0
+          ? getProductById(linkedProductId)
+          : null;
+
+      const trimmedUrl =
+        typeof etsyUrl === 'string' && etsyUrl.trim()
+          ? etsyUrl.trim()
+          : linkedProduct?.etsyUrl || '';
+      if (trimmedUrl && !isValidHttpUrl(trimmedUrl)) {
+        res.status(400).json({ error: 'Product destination URL must start with https:// or http://' });
+        return;
+      }
+
+      const settings = getAutomationSettings();
+      const resolvedTz = resolveIanaTimeZone(timezoneLabel ?? settings.timezoneLabel);
+      const todayInTz = getNowPartsInZone(resolvedTz).dateStr;
+      const baseDate =
+        typeof startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(startDate.trim())
+          ? startDate.trim()
+          : todayInTz;
+      const baseTime =
+        typeof scheduleTime === 'string' && /^\d{2}:\d{2}$/.test(scheduleTime.trim())
+          ? scheduleTime.trim()
+          : settings.runTimeUtc || '19:00';
+      const resolvedFraming: PhotoPinFramingMode =
+        framingMode === 'cover_crop' || framingMode === 'headline_card' ? framingMode : 'contain_blur';
+      const resolvedCampaignMode: PhotoPinCampaignMode =
+        campaignMode === 'single_pin'
+          ? 'single_pin'
+          : campaignMode === 'random_subset'
+          ? 'random_subset'
+          : 'one_per_photo';
+      const resolvedOrderMode: PhotoOrderMode = photoOrderMode === 'ordered' ? 'ordered' : 'random';
+      const resolvedBoardMatchingMode: PhotoBoardMatchingMode =
+        boardMatchingMode === 'auto_match' ? 'auto_match' : 'selected';
+      const resolvedCadence: 'daily' | 'same_date' = cadence === 'same_date' ? 'same_date' : 'daily';
+
+      const pinterestStatus = await getPinterestStatus(resolvedBoardMatchingMode === 'auto_match');
+      const fallbackProductBoardId = linkedProduct?.boardId || null;
+      const fallbackProductBoardName = linkedProduct?.boardName || null;
+
+      const resolvedBoardId =
+        typeof boardId === 'string' && boardId.trim()
+          ? boardId.trim()
+          : fallbackProductBoardId || pinterestStatus.selectedBoardId || null;
+      const resolvedBoardName =
+        resolvedBoardId && typeof boardName === 'string' && boardName.trim()
+          ? boardName.trim()
+          : resolvedBoardId === fallbackProductBoardId && fallbackProductBoardName
+          ? fallbackProductBoardName
+          : resolvedBoardId === pinterestStatus.selectedBoardId
+          ? pinterestStatus.selectedBoardName
+          : pinterestStatus.boards.find((b) => b.id === resolvedBoardId)?.name || null;
+
+      const aiResult = await analyzeProductPhotosAndDraftPins({
+        images: cleanImages,
+        productName: productName?.trim() || linkedProduct?.name || undefined,
+        etsyUrl: trimmedUrl,
+        notes,
+        campaignMode: resolvedCampaignMode,
+        photoOrderMode: resolvedOrderMode,
+        requestedPinCount,
+        primaryImageIndex,
+        availableBoards: pinterestStatus.boards,
+        boardMatchingMode: resolvedBoardMatchingMode,
+        existingTitles: listAllExistingPinTitles(400),
+      });
+
+      const campaignId = `photo_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+      const createdPins = [];
+
+      for (let i = 0; i < aiResult.drafts.length; i++) {
+        const draft = aiResult.drafts[i];
+        const pinDate = resolvedCadence === 'daily' ? addCalendarDays(baseDate, i) : baseDate;
+        const pinBoardId =
+          resolvedBoardMatchingMode === 'auto_match'
+            ? draft.recommendedBoardId || resolvedBoardId
+            : resolvedBoardId;
+        const pinBoardName =
+          resolvedBoardMatchingMode === 'auto_match'
+            ? draft.recommendedBoardName || resolvedBoardName
+            : resolvedBoardName;
+        const initialStatus: PhotoPinStatus =
+          autoSchedule && pinterestStatus.connected && pinBoardId ? 'scheduled' : 'draft';
+
+        const pinImagePath = await preparePhotoPinAsset1000x1500({
+          sourceImageUrl: draft.primaryImageUrl,
+          framingMode: resolvedFraming,
+          headlineOverlay: draft.headlineOverlay,
+          productName: aiResult.analysis.detectedProductName,
+        });
+
+        const saved = createScheduledPhotoPin({
+          campaignId,
+          productName: aiResult.analysis.detectedProductName,
+          productSummary: aiResult.analysis.productSummary,
+          targetAudience: aiResult.analysis.targetAudience,
+          etsyUrl: trimmedUrl,
+          sourceImages: cleanImages,
+          primaryImageUrl: draft.primaryImageUrl,
+          pinImagePath,
+          framingMode: resolvedFraming,
+          headlineOverlay: draft.headlineOverlay,
+          seoTitle: draft.seoTitle,
+          seoDescription: draft.seoDescription,
+          keywords: draft.keywords,
+          hashtags: draft.hashtags,
+          boardId: pinBoardId,
+          boardName: pinBoardName,
+          scheduledDate: pinDate,
+          scheduledTime: baseTime,
+          timezoneLabel: resolvedTz,
+          status: initialStatus,
+        });
+        createdPins.push(saved);
+      }
+
+      addHistoryEntry({
+        productName: aiResult.analysis.detectedProductName,
+        designConcept: `Photo Pin Studio (${createdPins.length} ${createdPins.length === 1 ? 'pin' : 'pins'})`,
+        seoTitle: createdPins[0]?.seoTitle || aiResult.analysis.detectedProductName,
+        eventType: 'generated',
+        details: `AI analyzed ${cleanImages.length} product ${
+          cleanImages.length === 1 ? 'photo' : 'photos'
+        } and drafted ${createdPins.length} Pinterest ${createdPins.length === 1 ? 'pin' : 'pins'} starting ${baseDate} (${resolvedTz}).`,
+      });
+
+      if (createdPins.some((p) => p.status === 'scheduled')) {
+        void checkAndRunDuePhotoPins().catch(() => {});
+      }
+
+      res.status(201).json({
+        analysis: aiResult.analysis,
+        pins: createdPins,
+      });
+    } catch (err) {
+      res.status(500).json({ error: formatReadableAiError(err, 'Failed to analyze product photos.') });
+    }
+  });
+
+  app.patch('/api/photo-pins/:id', requireOwnerAuth, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      const existing = getScheduledPhotoPinById(id);
+      if (!existing) {
+        res.status(404).json({ error: 'Photo pin not found.' });
+        return;
+      }
+
+      const body = req.body as Partial<{
+        productName: string;
+        etsyUrl: string;
+        framingMode: PhotoPinFramingMode;
+        headlineOverlay: string;
+        seoTitle: string;
+        seoDescription: string;
+        keywords: string[];
+        hashtags: string[];
+        boardId: string | null;
+        boardName: string | null;
+        scheduledDate: string;
+        scheduledTime: string;
+        timezoneLabel: string;
+        status: 'draft' | 'scheduled';
+      }>;
+
+      const nextUrl = body.etsyUrl !== undefined ? String(body.etsyUrl).trim() : existing.etsyUrl;
+      if (nextUrl && !isValidHttpUrl(nextUrl)) {
+        res.status(400).json({ error: 'Destination URL must start with https:// or http://' });
+        return;
+      }
+
+      if (body.scheduledDate !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(String(body.scheduledDate).trim())) {
+        res.status(400).json({ error: 'Schedule date must be YYYY-MM-DD.' });
+        return;
+      }
+      if (body.scheduledTime !== undefined && !/^\d{2}:\d{2}$/.test(String(body.scheduledTime).trim())) {
+        res.status(400).json({ error: 'Schedule time must be HH:mm.' });
+        return;
+      }
+
+      const nextFraming: PhotoPinFramingMode =
+        body.framingMode === 'contain_blur' ||
+        body.framingMode === 'cover_crop' ||
+        body.framingMode === 'headline_card'
+          ? body.framingMode
+          : existing.framingMode;
+      const nextHeadline =
+        body.headlineOverlay !== undefined ? String(body.headlineOverlay).trim() : existing.headlineOverlay;
+      const nextProductName =
+        body.productName !== undefined ? String(body.productName).trim() || existing.productName : existing.productName;
+
+      let nextPinImagePath: string | undefined;
+      if (
+        nextFraming !== existing.framingMode ||
+        (nextFraming === 'headline_card' && nextHeadline !== existing.headlineOverlay)
+      ) {
+        nextPinImagePath = await preparePhotoPinAsset1000x1500({
+          sourceImageUrl: existing.primaryImageUrl,
+          framingMode: nextFraming,
+          headlineOverlay: nextHeadline,
+          productName: nextProductName,
+        });
+      }
+
+      const allowedStatus: PhotoPinStatus =
+        body.status === 'scheduled'
+          ? 'scheduled'
+          : body.status === 'draft'
+          ? 'draft'
+          : existing.status;
+
+      const updated = updateScheduledPhotoPin(id, {
+        productName: nextProductName,
+        etsyUrl: nextUrl,
+        ...(nextPinImagePath ? { pinImagePath: nextPinImagePath } : {}),
+        framingMode: nextFraming,
+        headlineOverlay: nextHeadline,
+        seoTitle: body.seoTitle !== undefined ? String(body.seoTitle).trim().slice(0, 100) : existing.seoTitle,
+        seoDescription:
+          body.seoDescription !== undefined ? String(body.seoDescription).trim() : existing.seoDescription,
+        keywords: Array.isArray(body.keywords) ? body.keywords : existing.keywords,
+        hashtags: Array.isArray(body.hashtags) ? body.hashtags : existing.hashtags,
+        boardId: body.boardId !== undefined ? body.boardId : existing.boardId,
+        boardName: body.boardName !== undefined ? body.boardName : existing.boardName,
+        scheduledDate: body.scheduledDate !== undefined ? body.scheduledDate.trim() : existing.scheduledDate,
+        scheduledTime: body.scheduledTime !== undefined ? body.scheduledTime.trim() : existing.scheduledTime,
+        timezoneLabel: body.timezoneLabel !== undefined ? body.timezoneLabel : existing.timezoneLabel,
+        status: allowedStatus,
+        publishError: allowedStatus === 'scheduled' || allowedStatus === 'draft' ? null : existing.publishError,
+      });
+
+      if (updated?.status === 'scheduled') {
+        void checkAndRunDuePhotoPins().catch(() => {});
+      }
+
+      res.json({ pin: updated });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to update photo pin.' });
+    }
+  });
+
+  app.post('/api/photo-pins/schedule-all', requireOwnerAuth, async (req, res) => {
+    try {
+      const { ids, boardId, boardName, overrideBoard } = (req.body || {}) as {
+        ids?: number[];
+        boardId?: string | null;
+        boardName?: string | null;
+        overrideBoard?: boolean;
+      };
+      const pinterestStatus = await getPinterestStatus(false);
+      if (!pinterestStatus.connected) {
+        res.status(400).json({ error: 'Connect your Pinterest account first before scheduling auto-publish.' });
+        return;
+      }
+
+      const targetIds = Array.isArray(ids)
+        ? ids.map((n) => Number(n)).filter((n) => Number.isFinite(n) && n > 0)
+        : listScheduledPhotoPins()
+            .filter((p) => p.status === 'draft' || p.status === 'failed')
+            .map((p) => p.id);
+
+      let scheduledCount = 0;
+      const updatedPins = [];
+      for (const id of targetIds) {
+        const current = getScheduledPhotoPinById(id);
+        if (!current || current.status === 'published' || current.status === 'publishing') continue;
+        // Preserve each pin's own assigned board unless overrideBoard is explicitly requested
+        const resolvedBoardId = overrideBoard
+          ? boardId || current.boardId || pinterestStatus.selectedBoardId
+          : current.boardId || boardId || pinterestStatus.selectedBoardId;
+        const resolvedBoardName = overrideBoard
+          ? boardName || current.boardName || pinterestStatus.selectedBoardName
+          : current.boardId
+          ? current.boardName || boardName || pinterestStatus.selectedBoardName
+          : boardName || pinterestStatus.selectedBoardName;
+        if (!resolvedBoardId) continue;
+
+        const updated = updateScheduledPhotoPin(id, {
+          boardId: resolvedBoardId,
+          boardName: resolvedBoardName,
+          status: 'scheduled',
+          publishError: null,
+        });
+        if (updated) {
+          scheduledCount += 1;
+          updatedPins.push(updated);
+        }
+      }
+
+      if (scheduledCount === 0) {
+        res.status(400).json({
+          error: 'No pins could be scheduled. Make sure a Pinterest board is selected and pins are not already published.',
+        });
+        return;
+      }
+
+      void checkAndRunDuePhotoPins().catch(() => {});
+      res.json({ scheduledCount, pins: updatedPins });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to schedule photo pins.' });
+    }
+  });
+
+  app.post('/api/photo-pins/:id/publish', requireOwnerAuth, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      const existing = getScheduledPhotoPinById(id);
+      if (!existing) {
+        res.status(404).json({ error: 'Photo pin not found.' });
+        return;
+      }
+      const { boardId, boardName } = (req.body || {}) as { boardId?: string | null; boardName?: string | null };
+      const result = await publishScheduledPhotoPinById(id, boardId, boardName);
+      const updated = getScheduledPhotoPinById(id);
+      if (!result.success) {
+        res.status(400).json({ error: result.error, pin: updated });
+        return;
+      }
+      res.json({
+        success: true,
+        pinterestPinId: result.pinterestPinId,
+        pinterestUrl: result.pinterestUrl,
+        publishedTitle: result.publishedTitle,
+        titleConfirmed: result.titleConfirmed,
+        titleWarning: result.titleWarning,
+        pin: updated,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to publish photo pin.' });
+    }
+  });
+
+  app.delete('/api/photo-pins/:id', requireOwnerAuth, (req, res) => {
+    const id = Number(req.params.id);
+    const deleted = deleteScheduledPhotoPin(id);
+    res.json({ deleted });
   });
 
   // Design Gallery & Pin Actions
@@ -939,7 +1372,7 @@ async function startServer() {
   app.put('/api/automation', requireOwnerAuth, (req, res) => {
     const body = req.body as Partial<{
       enabled: boolean;
-      pinsPerDay: 2 | 3;
+      pinsPerDay: 1 | 2 | 3;
       scheduleTimingMode: ScheduleTimingMode;
       scheduledDate: string | null;
       scheduleDateMode: ScheduleDateMode;

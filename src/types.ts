@@ -100,7 +100,7 @@ export interface PinQualityReport {
 
 export interface AutomationSettings {
   enabled: boolean;
-  pinsPerDay: 2 | 3;
+  pinsPerDay: 1 | 2 | 3;
   scheduleTimingMode?: ScheduleTimingMode;
   scheduledDate?: string | null; // Optional YYYY-MM-DD in PKT
   scheduleDateMode?: ScheduleDateMode;
@@ -154,6 +154,7 @@ export interface DashboardSummary {
     enabled: boolean;
     pinsPerDay: number;
     publishingMode: PublishingMode;
+    timezoneLabel?: string;
     nextProduct: EtsyProduct | null;
   };
   rotationQueue: EtsyProduct[];
@@ -163,3 +164,50 @@ export interface DashboardSummary {
   pinterestConnected: boolean;
   selectedBoardName: string | null;
 }
+
+export type PhotoPinFramingMode = 'contain_blur' | 'cover_crop' | 'headline_card';
+export type PhotoPinStatus = 'draft' | 'scheduled' | 'publishing' | 'published' | 'failed';
+export type PhotoPinCampaignMode = 'one_per_photo' | 'random_subset' | 'single_pin';
+export type PhotoOrderMode = 'random' | 'ordered';
+export type PhotoBoardMatchingMode = 'selected' | 'auto_match';
+
+export interface PhotoPinAnalysisSummary {
+  detectedProductName: string;
+  productSummary: string;
+  targetAudience: string;
+  visualHighlights: string[];
+  keywords: string[];
+  usedAiVision: boolean;
+  recommendedBoardName?: string | null;
+}
+
+export interface ScheduledPhotoPin {
+  id: number;
+  campaignId: string;
+  productName: string;
+  productSummary: string;
+  targetAudience: string;
+  etsyUrl: string;
+  sourceImages: string[];
+  primaryImageUrl: string;
+  pinImagePath: string;
+  framingMode: PhotoPinFramingMode;
+  headlineOverlay: string;
+  seoTitle: string;
+  seoDescription: string;
+  keywords: string[];
+  hashtags: string[];
+  boardId: string | null;
+  boardName: string | null;
+  scheduledDate: string;
+  scheduledTime: string;
+  timezoneLabel: string;
+  scheduledAtUtc: string | null;
+  status: PhotoPinStatus;
+  pinterestPinId: string | null;
+  pinterestUrl: string | null;
+  publishError: string | null;
+  createdAt: string;
+  publishedAt: string | null;
+}
+

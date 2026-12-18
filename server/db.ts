@@ -11,16 +11,25 @@ import type {
   HistoryEntry,
   ImageSourceMode,
   PdfPresentationFormat,
+  PhotoPinFramingMode,
+  PhotoPinStatus,
   PinStatus,
   PublishingMode,
   ScheduleDateMode,
   ScheduleTimingMode,
+  ScheduledPhotoPin,
 } from '../src/types.ts';
 import {
   clampCustomImagePrompt,
   LEGACY_UNIVERSAL_PLANNER_IMAGE_PROMPT,
   UNIVERSAL_PLANNER_IMAGE_PROMPT,
 } from '../src/promptLimits.ts';
+import {
+  DEFAULT_TIMEZONE,
+  getNowPartsInZone,
+  resolveIanaTimeZone,
+  zonedWallTimeToUtcDate,
+} from '../src/timezones.ts';
 import { getEffectiveCronKey, signMediaUrl } from './auth.ts';
 import { computeNextCycleCandidates, getOrderedCycleQueue } from './pdfRotationGuard.ts';
 
@@ -104,10 +113,12 @@ function createInMemoryDb(): AppDatabase {
   let nextProductId = 1;
   let nextPinId = 1;
   let nextHistoryId = 1;
+  let nextPhotoPinId = 1;
 
   const products: Record<string, unknown>[] = [];
   const pins: Record<string, unknown>[] = [];
   const pinHistory: Record<string, unknown>[] = [];
+  const scheduledPhotoPins: Record<string, unknown>[] = [];
   const oauthStates = new Map<string, { state: string; redirect_uri: string; created_at_ms: number }>();
 
   const automationSettings: Record<string, unknown> = {
@@ -268,6 +279,17 @@ function createInMemoryDb(): AppDatabase {
           if (/^SELECT COUNT\(\*\) AS count FROM pins$/i.test(sql)) {
             return { count: pins.length };
           }
+          if (/^SELECT COUNT\(\*\) AS count FROM scheduled_photo_pins WHERE status = 'published'$/i.test(sql)) {
+            return { count: scheduledPhotoPins.filter((p) => p.status === 'published').length };
+          }
+          if (/^SELECT COUNT\(\*\) AS count FROM scheduled_photo_pins$/i.test(sql)) {
+            return { count: scheduledPhotoPins.length };
+          }
+          if (/^SELECT \* FROM scheduled_photo_pins WHERE id = \?$/i.test(sql)) {
+            const id = Number(params[0]);
+            const row = scheduledPhotoPins.find((p) => Number(p.id) === id);
+            return row ? { ...row } : undefined;
+          }
           return null;
         },
         all(...params: unknown[]) {
@@ -332,6 +354,59 @@ function createInMemoryDb(): AppDatabase {
               )
               .slice(0, limit)
               .map((r) => ({ ...r }));
+          }
+          if (/^SELECT \* FROM scheduled_photo_pins WHERE status = 'scheduled' AND scheduled_at_utc IS NOT NULL AND scheduled_at_utc <= \?/i.test(sql)) {
+            const nowIso = String(params[0] ?? '');
+            return scheduledPhotoPins
+              .filter((p) => p.status === 'scheduled' && p.scheduled_at_utc && String(p.scheduled_at_utc) <= nowIso)
+              .sort((a, b) => String(a.scheduled_at_utc).localeCompare(String(b.scheduled_at_utc)) || Number(a.id) - Number(b.id))
+              .map((r) => ({ ...r }));
+          }
+          if (/^SELECT \* FROM scheduled_photo_pins\b/i.test(sql)) {
+            let filtered = [...scheduledPhotoPins];
+            if (sql.includes('status = ?')) {
+              const status = String(params[0] ?? '');
+              filtered = filtered.filter((p) => p.status === status);
+            }
+            return filtered
+              .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)) || Number(b.id) - Number(a.id))
+              .map((r) => ({ ...r }));
+          }
+          if (/^SELECT DISTINCT seo_title FROM scheduled_photo_pins\b/i.test(sql)) {
+            const seen = new Set<string>();
+            return [...scheduledPhotoPins]
+              .sort((a, b) => Number(b.id) - Number(a.id))
+              .filter((r) => {
+                const t = String(r.seo_title || '').trim();
+                if (!t || seen.has(t)) return false;
+                seen.add(t);
+                return true;
+              })
+              .map((r) => ({ seo_title: r.seo_title }));
+          }
+          if (/^SELECT DISTINCT seo_title FROM pins\b/i.test(sql)) {
+            const seen = new Set<string>();
+            return [...pins]
+              .sort((a, b) => Number(b.id) - Number(a.id))
+              .filter((r) => {
+                const t = String(r.seo_title || '').trim();
+                if (!t || seen.has(t)) return false;
+                seen.add(t);
+                return true;
+              })
+              .map((r) => ({ seo_title: r.seo_title }));
+          }
+          if (/^SELECT DISTINCT seo_title FROM pin_history\b/i.test(sql)) {
+            const seen = new Set<string>();
+            return [...pinHistory]
+              .sort((a, b) => Number(b.id) - Number(a.id))
+              .filter((r) => {
+                const t = String(r.seo_title || '').trim();
+                if (!t || seen.has(t)) return false;
+                seen.add(t);
+                return true;
+              })
+              .map((r) => ({ seo_title: r.seo_title }));
           }
           return [];
         },
@@ -460,6 +535,54 @@ function createInMemoryDb(): AppDatabase {
             });
             return { changes: 1, lastInsertRowid: id };
           }
+          if (/^INSERT INTO scheduled_photo_pins\b/i.test(sql)) {
+            const id = nextPhotoPinId++;
+            scheduledPhotoPins.push({
+              id,
+              campaign_id: params[0],
+              product_name: params[1],
+              product_summary: params[2],
+              target_audience: params[3],
+              etsy_url: params[4],
+              source_images_json: params[5],
+              primary_image_url: params[6],
+              pin_image_path: params[7],
+              framing_mode: params[8],
+              headline_overlay: params[9],
+              seo_title: params[10],
+              seo_description: params[11],
+              keywords_json: params[12],
+              hashtags_json: params[13],
+              board_id: params[14],
+              board_name: params[15],
+              scheduled_date: params[16],
+              scheduled_time: params[17],
+              timezone_label: params[18],
+              scheduled_at_utc: params[19],
+              status: params[20],
+              pinterest_pin_id: null,
+              pinterest_url: null,
+              publish_error: null,
+              created_at: nowSql(),
+              published_at: null,
+            });
+            return { changes: 1, lastInsertRowid: id };
+          }
+          if (/^DELETE FROM scheduled_photo_pins WHERE id = \?$/i.test(sql)) {
+            const id = Number(params[0]);
+            const before = scheduledPhotoPins.length;
+            for (let i = scheduledPhotoPins.length - 1; i >= 0; i--) {
+              if (Number(scheduledPhotoPins[i].id) === id) scheduledPhotoPins.splice(i, 1);
+            }
+            return { changes: before - scheduledPhotoPins.length, lastInsertRowid: 0 };
+          }
+          if (/^UPDATE scheduled_photo_pins SET status = 'publishing' WHERE id = \? AND status = 'scheduled'$/i.test(sql)) {
+            const id = Number(params[0]);
+            const row = scheduledPhotoPins.find((p) => Number(p.id) === id && p.status === 'scheduled');
+            if (!row) return { changes: 0, lastInsertRowid: 0 };
+            row.status = 'publishing';
+            return { changes: 1, lastInsertRowid: 0 };
+          }
           const updateMatch = sql.match(/^UPDATE (\w+) SET (.+?) WHERE (.+)$/i);
           if (updateMatch) {
             const [, table, setClause, whereClause] = updateMatch;
@@ -481,6 +604,13 @@ function createInMemoryDb(): AppDatabase {
             if (table === 'pins' && /id = \?/i.test(whereClause)) {
               const targetId = Number(params[params.length - 1]);
               const row = pins.find((p) => Number(p.id) === targetId);
+              if (!row) return { changes: 0, lastInsertRowid: 0 };
+              applySetAssignments(row, setClause, params);
+              return { changes: 1, lastInsertRowid: 0 };
+            }
+            if (table === 'scheduled_photo_pins' && /id = \?/i.test(whereClause)) {
+              const targetId = Number(params[params.length - 1]);
+              const row = scheduledPhotoPins.find((p) => Number(p.id) === targetId);
               if (!row) return { changes: 0, lastInsertRowid: 0 };
               applySetAssignments(row, setClause, params);
               return { changes: 1, lastInsertRowid: 0 };
@@ -610,6 +740,39 @@ function initSqliteDb(): AppDatabase | null {
         redirect_uri TEXT NOT NULL,
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
+
+      CREATE TABLE IF NOT EXISTS scheduled_photo_pins (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        campaign_id TEXT NOT NULL,
+        product_name TEXT NOT NULL,
+        product_summary TEXT NOT NULL DEFAULT '',
+        target_audience TEXT NOT NULL DEFAULT '',
+        etsy_url TEXT NOT NULL DEFAULT '',
+        source_images_json TEXT NOT NULL DEFAULT '[]',
+        primary_image_url TEXT NOT NULL,
+        pin_image_path TEXT NOT NULL,
+        framing_mode TEXT NOT NULL DEFAULT 'contain_blur',
+        headline_overlay TEXT NOT NULL DEFAULT '',
+        seo_title TEXT NOT NULL,
+        seo_description TEXT NOT NULL,
+        keywords_json TEXT NOT NULL DEFAULT '[]',
+        hashtags_json TEXT NOT NULL DEFAULT '[]',
+        board_id TEXT,
+        board_name TEXT,
+        scheduled_date TEXT NOT NULL,
+        scheduled_time TEXT NOT NULL DEFAULT '19:00',
+        timezone_label TEXT NOT NULL DEFAULT 'Asia/Karachi',
+        scheduled_at_utc TEXT,
+        status TEXT NOT NULL DEFAULT 'draft',
+        pinterest_pin_id TEXT,
+        pinterest_url TEXT,
+        publish_error TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        published_at TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_scheduled_photo_pins_status ON scheduled_photo_pins(status);
+      CREATE INDEX IF NOT EXISTS idx_scheduled_photo_pins_due ON scheduled_photo_pins(status, scheduled_at_utc);
     `);
 
     const alterStatements = [
@@ -1131,9 +1294,7 @@ export function listHistory(limit = 100): HistoryEntry[] {
   return rows.map(mapHistoryRow);
 }
 
-const PKT_OFFSET_MS = 5 * 60 * 60 * 1000;
-
-export function getPktNowParts(now = new Date()): {
+export function getPktNowParts(now = new Date(), timeZone: string = DEFAULT_TIMEZONE): {
   dateStr: string;
   year: number;
   monthIndex: number;
@@ -1142,22 +1303,7 @@ export function getPktNowParts(now = new Date()): {
   minutes: number;
   totalMinutes: number;
 } {
-  const pkt = new Date(now.getTime() + PKT_OFFSET_MS);
-  const year = pkt.getUTCFullYear();
-  const monthIndex = pkt.getUTCMonth();
-  const day = pkt.getUTCDate();
-  const hours = pkt.getUTCHours();
-  const minutes = pkt.getUTCMinutes();
-  const dateStr = `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-  return {
-    dateStr,
-    year,
-    monthIndex,
-    day,
-    hours,
-    minutes,
-    totalMinutes: hours * 60 + minutes,
-  };
+  return getNowPartsInZone(timeZone, now);
 }
 
 const DEFAULT_SPREAD_TIMES_PKT = ['11:00', '16:00', '21:00'];
@@ -1204,20 +1350,33 @@ function parseDateParts(dateStr: string): { year: number; monthIndex: number; da
   return { year: y, monthIndex: m - 1, day: d };
 }
 
-export function computeNextScheduledAt(runTimePkt: string, lastRunDate: string | null, enabled: boolean): string | null {
+export function computeNextScheduledAt(
+  runTimePkt: string,
+  lastRunDate: string | null,
+  enabled: boolean,
+  timeZone: string = DEFAULT_TIMEZONE
+): string | null {
   if (!enabled) return null;
   const parts = runTimePkt.split(':');
   const hour = Number(parts[0] ?? 19);
   const minute = Number(parts[1] ?? 0);
   if (!Number.isFinite(hour) || !Number.isFinite(minute)) return null;
 
+  const resolvedTz = resolveIanaTimeZone(timeZone);
   const now = new Date();
-  const pktNow = getPktNowParts(now);
-  // Convert Pakistan Standard Time (UTC+5, no DST) into exact UTC instant
-  const candidate = new Date(Date.UTC(pktNow.year, pktNow.monthIndex, pktNow.day, hour - 5, minute, 0));
+  const zoneNow = getNowPartsInZone(resolvedTz, now);
+  let candidate = zonedWallTimeToUtcDate(zoneNow.year, zoneNow.monthIndex, zoneNow.day, hour, minute, resolvedTz);
 
-  if (lastRunDate === pktNow.dateStr || candidate.getTime() <= now.getTime()) {
-    candidate.setUTCDate(candidate.getUTCDate() + 1);
+  if (lastRunDate === zoneNow.dateStr || candidate.getTime() <= now.getTime()) {
+    const tomorrowBase = new Date(Date.UTC(zoneNow.year, zoneNow.monthIndex, zoneNow.day + 1, 12, 0, 0));
+    candidate = zonedWallTimeToUtcDate(
+      tomorrowBase.getUTCFullYear(),
+      tomorrowBase.getUTCMonth(),
+      tomorrowBase.getUTCDate(),
+      hour,
+      minute,
+      resolvedTz
+    );
   }
   return candidate.toISOString();
 }
@@ -1229,24 +1388,26 @@ export function computeNextScheduledAtForSettings(params: {
   scheduleDateMode?: ScheduleDateMode;
   runTimePkt: string;
   runTimesPkt: string[];
-  pinsPerDay: 2 | 3;
+  pinsPerDay: 1 | 2 | 3;
   lastRunDate: string | null;
   todayCompletedSlots: number[];
+  timeZone?: string | null;
 }): string | null {
   if (!params.enabled) return null;
 
+  const resolvedTz = resolveIanaTimeZone(params.timeZone);
   const now = new Date();
-  const pktNow = getPktNowParts(now);
+  const zoneNow = getNowPartsInZone(resolvedTz, now);
   const scheduledDate = params.scheduledDate || null;
   const dateMode: ScheduleDateMode = params.scheduleDateMode === 'single_date' ? 'single_date' : 'daily_from_date';
 
   if (scheduledDate && dateMode === 'single_date') {
-    if (scheduledDate < pktNow.dateStr || params.lastRunDate === scheduledDate) {
+    if (scheduledDate < zoneNow.dateStr || params.lastRunDate === scheduledDate) {
       return null;
     }
   }
 
-  const effectiveStartDate = scheduledDate && scheduledDate > pktNow.dateStr ? scheduledDate : pktNow.dateStr;
+  const effectiveStartDate = scheduledDate && scheduledDate > zoneNow.dateStr ? scheduledDate : zoneNow.dateStr;
   const startParts = parseDateParts(effectiveStartDate);
 
   if (params.scheduleTimingMode !== 'spread_times') {
@@ -1255,17 +1416,30 @@ export function computeNextScheduledAtForSettings(params: {
     const minute = Number(parts[1] ?? 0);
     if (!Number.isFinite(hour) || !Number.isFinite(minute)) return null;
 
-    const candidate = new Date(
-      Date.UTC(startParts.year, startParts.monthIndex, startParts.day, hour - 5, minute, 0)
+    let candidate = zonedWallTimeToUtcDate(
+      startParts.year,
+      startParts.monthIndex,
+      startParts.day,
+      hour,
+      minute,
+      resolvedTz
     );
-    if (effectiveStartDate > pktNow.dateStr) {
+    if (effectiveStartDate > zoneNow.dateStr) {
       return candidate.toISOString();
     }
-    if (params.lastRunDate === pktNow.dateStr || candidate.getTime() <= now.getTime()) {
+    if (params.lastRunDate === zoneNow.dateStr || candidate.getTime() <= now.getTime()) {
       if (scheduledDate && dateMode === 'single_date') {
         return null;
       }
-      candidate.setUTCDate(candidate.getUTCDate() + 1);
+      const nextDay = new Date(Date.UTC(startParts.year, startParts.monthIndex, startParts.day + 1, 12, 0, 0));
+      candidate = zonedWallTimeToUtcDate(
+        nextDay.getUTCFullYear(),
+        nextDay.getUTCMonth(),
+        nextDay.getUTCDate(),
+        hour,
+        minute,
+        resolvedTz
+      );
     }
     return candidate.toISOString();
   }
@@ -1279,7 +1453,7 @@ export function computeNextScheduledAtForSettings(params: {
       const h = Number(hStr);
       const m = Number(mStr);
       if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
-      const startTs = Date.UTC(startParts.year, startParts.monthIndex, startParts.day, h - 5, m, 0);
+      const startTs = zonedWallTimeToUtcDate(startParts.year, startParts.monthIndex, startParts.day, h, m, resolvedTz).getTime();
       return { idx, h, m, startTs };
     })
     .filter((s): s is { idx: number; h: number; m: number; startTs: number } => Boolean(s))
@@ -1287,7 +1461,7 @@ export function computeNextScheduledAtForSettings(params: {
 
   if (parsedSlots.length === 0) return null;
 
-  if (effectiveStartDate > pktNow.dateStr) {
+  if (effectiveStartDate > zoneNow.dateStr) {
     return new Date(parsedSlots[0].startTs).toISOString();
   }
 
@@ -1303,23 +1477,32 @@ export function computeNextScheduledAtForSettings(params: {
   }
 
   const earliest = parsedSlots[0];
-  const tomorrow = new Date(Date.UTC(pktNow.year, pktNow.monthIndex, pktNow.day + 1, earliest.h - 5, earliest.m, 0));
-  return tomorrow.toISOString();
+  const tomorrowBase = new Date(Date.UTC(zoneNow.year, zoneNow.monthIndex, zoneNow.day + 1, 12, 0, 0));
+  return zonedWallTimeToUtcDate(
+    tomorrowBase.getUTCFullYear(),
+    tomorrowBase.getUTCMonth(),
+    tomorrowBase.getUTCDate(),
+    earliest.h,
+    earliest.m,
+    resolvedTz
+  ).toISOString();
 }
 
 export function getAutomationSettings(): AutomationSettings {
   const row = db.prepare(`SELECT * FROM automation_settings WHERE id = 1`).get() as Record<string, unknown>;
   const enabled = Boolean(row.enabled);
-  const pinsPerDay: 2 | 3 = Number(row.pins_per_day) === 3 ? 3 : 2;
+  const rawPinsPerDay = Number(row.pins_per_day);
+  const pinsPerDay: 1 | 2 | 3 = rawPinsPerDay === 1 ? 1 : rawPinsPerDay === 3 ? 3 : 2;
   const runTimeUtc = String(row.run_time_utc || '19:00');
+  const timezoneLabel = resolveIanaTimeZone(row.timezone_label ? String(row.timezone_label) : DEFAULT_TIMEZONE);
   const scheduleTimingMode: ScheduleTimingMode =
     String(row.schedule_timing_mode || '') === 'spread_times' ? 'spread_times' : 'single_batch';
   const scheduledDate = normalizeScheduledDate(row.scheduled_date);
   const scheduleDateMode: ScheduleDateMode =
     String(row.schedule_date_mode || '') === 'single_date' ? 'single_date' : 'daily_from_date';
   const runTimesPkt = normalizeRunTimesPkt(safeJsonParse<unknown[]>(row.run_times_pkt_json as string, DEFAULT_SPREAD_TIMES_PKT));
-  const pktNow = getPktNowParts();
-  const todayCompletedSlots = parseSlotRecord(row.last_run_slots_json as string | undefined, pktNow.dateStr);
+  const zoneNow = getNowPartsInZone(timezoneLabel);
+  const todayCompletedSlots = parseSlotRecord(row.last_run_slots_json as string | undefined, zoneNow.dateStr);
   const lastRunDate = row.last_run_date ? String(row.last_run_date) : null;
   const nextScheduledAt = computeNextScheduledAtForSettings({
     enabled,
@@ -1331,6 +1514,7 @@ export function getAutomationSettings(): AutomationSettings {
     pinsPerDay,
     lastRunDate,
     todayCompletedSlots,
+    timeZone: timezoneLabel,
   });
 
   const rawPreferred = String(row.preferred_image_mode || '');
@@ -1360,7 +1544,7 @@ export function getAutomationSettings(): AutomationSettings {
     runTimeUtc,
     runTimesPkt,
     todayCompletedSlots,
-    timezoneLabel: String(row.timezone_label || 'PKT'),
+    timezoneLabel,
     publishingMode: (row.publishing_mode as PublishingMode) === 'auto' ? 'auto' : 'manual',
     autoPublishConfirmed: Boolean(row.auto_publish_confirmed),
     preferredImageMode,
@@ -1397,21 +1581,22 @@ export function getAutomationSettings(): AutomationSettings {
 
 export function recordScheduleSlotCompletion(
   slotIndex: number,
-  pinsPerDay: 2 | 3,
+  pinsPerDay: 1 | 2 | 3,
   summary: string
 ): AutomationSettings {
   const current = getAutomationSettings();
-  const pktNow = getPktNowParts();
+  const resolvedTz = resolveIanaTimeZone(current.timezoneLabel);
+  const zoneNow = getNowPartsInZone(resolvedTz);
   const existing = current.todayCompletedSlots ?? [];
   const completedSlots = Array.from(new Set([...existing, slotIndex])).sort((a, b) => a - b);
   const allDoneToday = completedSlots.length >= pinsPerDay;
-  const nextLastRunDate = allDoneToday ? pktNow.dateStr : current.lastRunDate;
+  const nextLastRunDate = allDoneToday ? zoneNow.dateStr : current.lastRunDate;
 
   const isSingleDateDone =
     allDoneToday &&
     current.scheduleDateMode === 'single_date' &&
     Boolean(current.scheduledDate) &&
-    current.scheduledDate === pktNow.dateStr;
+    current.scheduledDate === zoneNow.dateStr;
   const nextEnabled = isSingleDateDone ? false : current.enabled;
   const finalSummary = isSingleDateDone
     ? `${summary} (One-time scheduled date ${current.scheduledDate} completed — scheduler paused.)`
@@ -1427,6 +1612,7 @@ export function recordScheduleSlotCompletion(
     pinsPerDay,
     lastRunDate: nextLastRunDate,
     todayCompletedSlots: completedSlots,
+    timeZone: resolvedTz,
   });
 
   db.prepare(
@@ -1442,7 +1628,7 @@ export function recordScheduleSlotCompletion(
     nextEnabled ? 1 : 0,
     nextLastRunDate,
     finalSummary,
-    JSON.stringify({ dateStr: pktNow.dateStr, completedSlots }),
+    JSON.stringify({ dateStr: zoneNow.dateStr, completedSlots }),
     nextScheduledAt
   );
 
@@ -1451,7 +1637,7 @@ export function recordScheduleSlotCompletion(
 
 export function updateAutomationSettings(patch: Partial<{
   enabled: boolean;
-  pinsPerDay: 2 | 3;
+  pinsPerDay: 1 | 2 | 3;
   scheduleTimingMode: ScheduleTimingMode;
   scheduledDate: string | null;
   scheduleDateMode: ScheduleDateMode;
@@ -1471,7 +1657,8 @@ export function updateAutomationSettings(patch: Partial<{
 }>): AutomationSettings {
   const current = getAutomationSettings();
   const nextEnabled = patch.enabled !== undefined ? patch.enabled : current.enabled;
-  const nextPinsPerDay = patch.pinsPerDay === 3 ? 3 : patch.pinsPerDay === 2 ? 2 : current.pinsPerDay;
+  const nextPinsPerDay: 1 | 2 | 3 =
+    patch.pinsPerDay === 1 ? 1 : patch.pinsPerDay === 3 ? 3 : patch.pinsPerDay === 2 ? 2 : current.pinsPerDay;
   const nextTimingMode: ScheduleTimingMode =
     patch.scheduleTimingMode === 'spread_times'
       ? 'spread_times'
@@ -1495,7 +1682,10 @@ export function updateAutomationSettings(patch: Partial<{
     patch.runTimesPkt !== undefined
       ? normalizeRunTimesPkt(patch.runTimesPkt)
       : normalizeRunTimesPkt(current.runTimesPkt);
-  const nextTz = patch.timezoneLabel ? patch.timezoneLabel.slice(0, 60) : current.timezoneLabel;
+  const nextTz =
+    patch.timezoneLabel !== undefined
+      ? resolveIanaTimeZone(patch.timezoneLabel)
+      : resolveIanaTimeZone(current.timezoneLabel);
   const nextConfirmed = patch.autoPublishConfirmed !== undefined ? patch.autoPublishConfirmed : current.autoPublishConfirmed;
   const nextMode: PublishingMode =
     patch.publishingMode === 'auto' && nextConfirmed
@@ -1552,7 +1742,8 @@ export function updateAutomationSettings(patch: Partial<{
   const nextAutoQualityCheck =
     patch.autoQualityCheck !== undefined ? Boolean(patch.autoQualityCheck) : (current.autoQualityCheck ?? true);
 
-  const pktNow = getPktNowParts();
+  const tzChanged = patch.timezoneLabel !== undefined && nextTz !== resolveIanaTimeZone(current.timezoneLabel);
+  const zoneNow = getNowPartsInZone(nextTz);
   let nextCompletedSlots = (current.todayCompletedSlots ?? []).filter((idx) => idx < nextPinsPerDay);
 
   const timingEdited =
@@ -1561,6 +1752,7 @@ export function updateAutomationSettings(patch: Partial<{
     patch.pinsPerDay !== undefined ||
     patch.scheduledDate !== undefined ||
     patch.scheduleDateMode !== undefined ||
+    tzChanged ||
     (patch.enabled === true && !current.enabled);
 
   const singleBatchTimeEdited =
@@ -1568,33 +1760,36 @@ export function updateAutomationSettings(patch: Partial<{
     patch.scheduleTimingMode !== undefined ||
     patch.scheduledDate !== undefined ||
     patch.scheduleDateMode !== undefined ||
+    tzChanged ||
     (patch.enabled === true && !current.enabled);
 
   let nextLastRunDate = current.lastRunDate;
-  if (nextScheduledDate && nextScheduledDate > pktNow.dateStr) {
+  if (nextScheduledDate && nextScheduledDate > zoneNow.dateStr) {
     nextCompletedSlots = [];
-    if (nextLastRunDate === pktNow.dateStr) {
+    if (nextLastRunDate === zoneNow.dateStr) {
       nextLastRunDate = null;
     }
   } else if (nextTimingMode === 'spread_times' && timingEdited) {
     const kept = new Set<number>(
-      patch.runTimesPkt !== undefined || patch.scheduleTimingMode === 'spread_times' ? [] : nextCompletedSlots
+      patch.runTimesPkt !== undefined || patch.scheduleTimingMode === 'spread_times' || tzChanged
+        ? []
+        : nextCompletedSlots
     );
     nextRunTimesPkt.slice(0, nextPinsPerDay).forEach((timeStr, idx) => {
       const [hStr, mStr] = timeStr.split(':');
       const slotMinutes = Number(hStr) * 60 + Number(mStr);
-      if (Number.isFinite(slotMinutes) && slotMinutes < pktNow.totalMinutes - 10) {
+      if (Number.isFinite(slotMinutes) && slotMinutes < zoneNow.totalMinutes - 10) {
         kept.add(idx);
       }
     });
     nextCompletedSlots = Array.from(kept).sort((a, b) => a - b);
-    if (nextCompletedSlots.length < nextPinsPerDay && nextLastRunDate === pktNow.dateStr) {
+    if (nextCompletedSlots.length < nextPinsPerDay && nextLastRunDate === zoneNow.dateStr) {
       nextLastRunDate = null;
     }
   } else if (nextTimingMode === 'single_batch' && singleBatchTimeEdited) {
     const [targetHStr, targetMStr] = nextRunTime.split(':');
     const targetMinutes = Number(targetHStr) * 60 + Number(targetMStr);
-    if (Number.isFinite(targetMinutes) && targetMinutes >= pktNow.totalMinutes - 10) {
+    if (Number.isFinite(targetMinutes) && targetMinutes >= zoneNow.totalMinutes - 10) {
       nextLastRunDate = null;
       nextCompletedSlots = [];
     }
@@ -1610,6 +1805,7 @@ export function updateAutomationSettings(patch: Partial<{
     pinsPerDay: nextPinsPerDay,
     lastRunDate: nextLastRunDate,
     todayCompletedSlots: nextCompletedSlots,
+    timeZone: nextTz,
   });
 
   db.prepare(
@@ -1645,7 +1841,7 @@ export function updateAutomationSettings(patch: Partial<{
     nextRunTime,
     JSON.stringify(nextRunTimesPkt),
     nextLastRunDate,
-    JSON.stringify({ dateStr: pktNow.dateStr, completedSlots: nextCompletedSlots }),
+    JSON.stringify({ dateStr: zoneNow.dateStr, completedSlots: nextCompletedSlots }),
     nextTz,
     nextMode,
     nextConfirmed ? 1 : 0,
@@ -1670,6 +1866,10 @@ export function getDashboardSummary(): DashboardSummary {
   const totalPinsRow = db.prepare(`SELECT COUNT(*) AS count FROM pins`).get() as { count: number };
   const publishedPinsRow = db.prepare(`SELECT COUNT(*) AS count FROM pins WHERE status = 'published'`).get() as { count: number };
   const awaitingPinsRow = db.prepare(`SELECT COUNT(*) AS count FROM pins WHERE status = 'pending_approval'`).get() as { count: number };
+  const totalPhotoPinsRow = db.prepare(`SELECT COUNT(*) AS count FROM scheduled_photo_pins`).get() as { count: number };
+  const publishedPhotoPinsRow = db
+    .prepare(`SELECT COUNT(*) AS count FROM scheduled_photo_pins WHERE status = 'published'`)
+    .get() as { count: number };
 
   const cycleState = getRotationCycleState();
   const cycleView = getOrderedCycleQueue(
@@ -1690,8 +1890,8 @@ export function getDashboardSummary(): DashboardSummary {
   return {
     totalProducts: Number(totalProductsRow.count),
     activeProducts: Number(activeProductsRow.count),
-    totalPinsCreated: Number(totalPinsRow.count),
-    pinsPublished: Number(publishedPinsRow.count),
+    totalPinsCreated: Number(totalPinsRow.count) + Number(totalPhotoPinsRow?.count ?? 0),
+    pinsPublished: Number(publishedPinsRow.count) + Number(publishedPhotoPinsRow?.count ?? 0),
     pinsAwaitingApproval: Number(awaitingPinsRow.count),
     productsPromoted: Number(promotedProductsRow.count),
     nextScheduledPromotion: {
@@ -1699,6 +1899,7 @@ export function getDashboardSummary(): DashboardSummary {
       enabled: settings.enabled,
       pinsPerDay: settings.pinsPerDay,
       publishingMode: settings.publishingMode,
+      timezoneLabel: settings.timezoneLabel,
       nextProduct,
     },
     rotationQueue,
@@ -1709,3 +1910,315 @@ export function getDashboardSummary(): DashboardSummary {
     selectedBoardName: authRow?.selected_board_name || null,
   };
 }
+
+export function computePhotoPinScheduledAtUtc(
+  scheduledDate: string,
+  scheduledTime: string,
+  timeZone: string = DEFAULT_TIMEZONE
+): string | null {
+  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(scheduledDate || '').trim());
+  const timeMatch = /^(\d{2}):(\d{2})$/.exec(String(scheduledTime || '').trim());
+  if (!dateMatch || !timeMatch) return null;
+  const year = Number(dateMatch[1]);
+  const monthIndex = Number(dateMatch[2]) - 1;
+  const day = Number(dateMatch[3]);
+  const hour = Number(timeMatch[1]);
+  const minute = Number(timeMatch[2]);
+  if (
+    !Number.isFinite(year) ||
+    !Number.isFinite(monthIndex) ||
+    monthIndex < 0 ||
+    monthIndex > 11 ||
+    !Number.isFinite(day) ||
+    day < 1 ||
+    day > 31 ||
+    !Number.isFinite(hour) ||
+    hour < 0 ||
+    hour > 23 ||
+    !Number.isFinite(minute) ||
+    minute < 0 ||
+    minute > 59
+  ) {
+    return null;
+  }
+  return zonedWallTimeToUtcDate(year, monthIndex, day, hour, minute, resolveIanaTimeZone(timeZone)).toISOString();
+}
+
+export function mapScheduledPhotoPinRow(row: Record<string, unknown>): ScheduledPhotoPin {
+  const rawSources = safeJsonParse<string[]>(row.source_images_json as string, []);
+  const framing = String(row.framing_mode || 'contain_blur');
+  const framingMode: PhotoPinFramingMode =
+    framing === 'cover_crop' || framing === 'headline_card' ? framing : 'contain_blur';
+  const rawStatus = String(row.status || 'draft');
+  const status: PhotoPinStatus =
+    rawStatus === 'scheduled' ||
+    rawStatus === 'publishing' ||
+    rawStatus === 'published' ||
+    rawStatus === 'failed'
+      ? rawStatus
+      : 'draft';
+
+  const rawPrimary = String(row.primary_image_url || '');
+  return {
+    id: Number(row.id),
+    campaignId: String(row.campaign_id),
+    productName: String(row.product_name),
+    productSummary: String(row.product_summary ?? ''),
+    targetAudience: String(row.target_audience ?? ''),
+    etsyUrl: String(row.etsy_url ?? ''),
+    sourceImages: rawSources.map((img) => (img.startsWith('/media/') ? signMediaUrl(img) : img)),
+    primaryImageUrl: rawPrimary.startsWith('/media/') ? signMediaUrl(rawPrimary) : rawPrimary,
+    pinImagePath: signMediaUrl(String(row.pin_image_path)),
+    framingMode,
+    headlineOverlay: String(row.headline_overlay ?? ''),
+    seoTitle: String(row.seo_title ?? ''),
+    seoDescription: String(row.seo_description ?? ''),
+    keywords: safeJsonParse<string[]>(row.keywords_json as string, []),
+    hashtags: safeJsonParse<string[]>(row.hashtags_json as string, []),
+    boardId: row.board_id ? String(row.board_id) : null,
+    boardName: row.board_name ? String(row.board_name) : null,
+    scheduledDate: String(row.scheduled_date ?? ''),
+    scheduledTime: String(row.scheduled_time ?? '19:00'),
+    timezoneLabel: resolveIanaTimeZone(String(row.timezone_label || DEFAULT_TIMEZONE)),
+    scheduledAtUtc: row.scheduled_at_utc ? String(row.scheduled_at_utc) : null,
+    status,
+    pinterestPinId: row.pinterest_pin_id ? String(row.pinterest_pin_id) : null,
+    pinterestUrl: row.pinterest_url ? String(row.pinterest_url) : null,
+    publishError: row.publish_error ? String(row.publish_error) : null,
+    createdAt: String(row.created_at),
+    publishedAt: row.published_at ? String(row.published_at) : null,
+  };
+}
+
+export function listScheduledPhotoPins(status?: string): ScheduledPhotoPin[] {
+  const rows =
+    status && status !== 'all'
+      ? (db
+          .prepare(`SELECT * FROM scheduled_photo_pins WHERE status = ? ORDER BY created_at DESC, id DESC`)
+          .all(status) as Record<string, unknown>[])
+      : (db
+          .prepare(`SELECT * FROM scheduled_photo_pins ORDER BY created_at DESC, id DESC`)
+          .all() as Record<string, unknown>[]);
+  return rows.map(mapScheduledPhotoPinRow);
+}
+
+export function getScheduledPhotoPinById(id: number): ScheduledPhotoPin | null {
+  const row = db.prepare(`SELECT * FROM scheduled_photo_pins WHERE id = ?`).get(id) as
+    | Record<string, unknown>
+    | undefined;
+  return row ? mapScheduledPhotoPinRow(row) : null;
+}
+
+export function createScheduledPhotoPin(input: {
+  campaignId: string;
+  productName: string;
+  productSummary: string;
+  targetAudience: string;
+  etsyUrl: string;
+  sourceImages: string[];
+  primaryImageUrl: string;
+  pinImagePath: string;
+  framingMode: PhotoPinFramingMode;
+  headlineOverlay: string;
+  seoTitle: string;
+  seoDescription: string;
+  keywords: string[];
+  hashtags: string[];
+  boardId: string | null;
+  boardName: string | null;
+  scheduledDate: string;
+  scheduledTime: string;
+  timezoneLabel: string;
+  status: PhotoPinStatus;
+}): ScheduledPhotoPin {
+  const resolvedTz = resolveIanaTimeZone(input.timezoneLabel);
+  const scheduledAtUtc = computePhotoPinScheduledAtUtc(input.scheduledDate, input.scheduledTime, resolvedTz);
+  const cleanSources = input.sourceImages.map((img) => (img.startsWith('/media/') ? img.split('?')[0] : img));
+  const cleanPrimary = input.primaryImageUrl.startsWith('/media/')
+    ? input.primaryImageUrl.split('?')[0]
+    : input.primaryImageUrl;
+  const cleanPinImage = input.pinImagePath.startsWith('/media/')
+    ? input.pinImagePath.split('?')[0]
+    : input.pinImagePath;
+
+  const info = db
+    .prepare(
+      `INSERT INTO scheduled_photo_pins (
+        campaign_id, product_name, product_summary, target_audience, etsy_url,
+        source_images_json, primary_image_url, pin_image_path, framing_mode, headline_overlay,
+        seo_title, seo_description, keywords_json, hashtags_json,
+        board_id, board_name, scheduled_date, scheduled_time, timezone_label, scheduled_at_utc, status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      input.campaignId,
+      input.productName.trim(),
+      input.productSummary.trim(),
+      input.targetAudience.trim(),
+      input.etsyUrl.trim(),
+      JSON.stringify(cleanSources),
+      cleanPrimary,
+      cleanPinImage,
+      input.framingMode,
+      input.headlineOverlay.trim(),
+      input.seoTitle.trim(),
+      input.seoDescription.trim(),
+      JSON.stringify(input.keywords),
+      JSON.stringify(input.hashtags),
+      input.boardId,
+      input.boardName,
+      input.scheduledDate,
+      input.scheduledTime,
+      resolvedTz,
+      scheduledAtUtc,
+      input.status
+    );
+
+  return getScheduledPhotoPinById(Number(info.lastInsertRowid))!;
+}
+
+export function updateScheduledPhotoPin(
+  id: number,
+  patch: Partial<{
+    productName: string;
+    etsyUrl: string;
+    pinImagePath: string;
+    framingMode: PhotoPinFramingMode;
+    headlineOverlay: string;
+    seoTitle: string;
+    seoDescription: string;
+    keywords: string[];
+    hashtags: string[];
+    boardId: string | null;
+    boardName: string | null;
+    scheduledDate: string;
+    scheduledTime: string;
+    timezoneLabel: string;
+    status: PhotoPinStatus;
+    publishError: string | null;
+  }>
+): ScheduledPhotoPin | null {
+  const existing = getScheduledPhotoPinById(id);
+  if (!existing) return null;
+
+  const nextDate = patch.scheduledDate ?? existing.scheduledDate;
+  const nextTime = patch.scheduledTime ?? existing.scheduledTime;
+  const nextTz = resolveIanaTimeZone(patch.timezoneLabel ?? existing.timezoneLabel);
+  const nextAtUtc = computePhotoPinScheduledAtUtc(nextDate, nextTime, nextTz);
+  const nextPinPath = patch.pinImagePath
+    ? patch.pinImagePath.startsWith('/media/')
+      ? patch.pinImagePath.split('?')[0]
+      : patch.pinImagePath
+    : existing.pinImagePath.startsWith('/media/')
+    ? existing.pinImagePath.split('?')[0]
+    : existing.pinImagePath;
+
+  db.prepare(
+    `UPDATE scheduled_photo_pins
+     SET product_name = ?,
+         etsy_url = ?,
+         pin_image_path = ?,
+         framing_mode = ?,
+         headline_overlay = ?,
+         seo_title = ?,
+         seo_description = ?,
+         keywords_json = ?,
+         hashtags_json = ?,
+         board_id = ?,
+         board_name = ?,
+         scheduled_date = ?,
+         scheduled_time = ?,
+         timezone_label = ?,
+         scheduled_at_utc = ?,
+         status = ?,
+         publish_error = ?
+     WHERE id = ?`
+  ).run(
+    (patch.productName ?? existing.productName).trim(),
+    (patch.etsyUrl ?? existing.etsyUrl).trim(),
+    nextPinPath,
+    patch.framingMode ?? existing.framingMode,
+    (patch.headlineOverlay ?? existing.headlineOverlay).trim(),
+    (patch.seoTitle ?? existing.seoTitle).trim().slice(0, 100),
+    (patch.seoDescription ?? existing.seoDescription).trim(),
+    JSON.stringify(patch.keywords ?? existing.keywords),
+    JSON.stringify(patch.hashtags ?? existing.hashtags),
+    patch.boardId !== undefined ? patch.boardId : existing.boardId,
+    patch.boardName !== undefined ? patch.boardName : existing.boardName,
+    nextDate,
+    nextTime,
+    nextTz,
+    nextAtUtc,
+    patch.status ?? existing.status,
+    patch.publishError !== undefined ? patch.publishError : existing.publishError,
+    id
+  );
+
+  return getScheduledPhotoPinById(id);
+}
+
+export function deleteScheduledPhotoPin(id: number): boolean {
+  const res = db.prepare(`DELETE FROM scheduled_photo_pins WHERE id = ?`).run(id);
+  return res.changes > 0;
+}
+
+export function listDueScheduledPhotoPins(nowIsoUtc: string = new Date().toISOString()): ScheduledPhotoPin[] {
+  const rows = db
+    .prepare(
+      `SELECT * FROM scheduled_photo_pins
+       WHERE status = 'scheduled' AND scheduled_at_utc IS NOT NULL AND scheduled_at_utc <= ?
+       ORDER BY scheduled_at_utc ASC, id ASC`
+    )
+    .all(nowIsoUtc) as Record<string, unknown>[];
+  return rows.map(mapScheduledPhotoPinRow);
+}
+
+export function claimScheduledPhotoPinForPublishing(id: number): boolean {
+  const res = db
+    .prepare(`UPDATE scheduled_photo_pins SET status = 'publishing' WHERE id = ? AND status = 'scheduled'`)
+    .run(id);
+  return res.changes > 0;
+}
+
+export function listAllExistingPinTitles(limit = 500): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const addRow = (rawTitle: unknown) => {
+    const clean = String(rawTitle ?? '').trim();
+    if (!clean) return;
+    const key = clean.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    out.push(clean);
+  };
+
+  try {
+    const photoRows = db
+      .prepare(`SELECT DISTINCT seo_title FROM scheduled_photo_pins WHERE seo_title IS NOT NULL ORDER BY id DESC LIMIT ?`)
+      .all(limit) as Array<{ seo_title?: string }>;
+    photoRows.forEach((r) => addRow(r.seo_title));
+  } catch {
+    // Ignore if table not initialized
+  }
+
+  try {
+    const pinRows = db
+      .prepare(`SELECT DISTINCT seo_title FROM pins WHERE seo_title IS NOT NULL ORDER BY id DESC LIMIT ?`)
+      .all(limit) as Array<{ seo_title?: string }>;
+    pinRows.forEach((r) => addRow(r.seo_title));
+  } catch {
+    // Ignore
+  }
+
+  try {
+    const histRows = db
+      .prepare(`SELECT DISTINCT seo_title FROM pin_history WHERE seo_title IS NOT NULL ORDER BY id DESC LIMIT ?`)
+      .all(limit) as Array<{ seo_title?: string }>;
+    histRows.forEach((r) => addRow(r.seo_title));
+  } catch {
+    // Ignore
+  }
+
+  return out;
+}
+

@@ -1,26 +1,30 @@
 import { ArrowRight, CalendarClock, CheckCircle2, Clock, ExternalLink, Layers, Sparkles } from 'lucide-react';
+import { DEFAULT_TIMEZONE, getTimeZoneShortLabel, resolveIanaTimeZone } from '../timezones';
 import type { DashboardSummary } from '../types';
 
 interface DashboardViewProps {
   summary: DashboardSummary | null;
   loading: boolean;
+  timeZone?: string;
   onNavigate: (tab: 'products' | 'generator' | 'gallery' | 'automation' | 'pinterest' | 'history') => void;
 }
 
-function formatDate(iso: string | null): string {
+function formatDate(iso: string | null, timeZone: string): string {
   if (!iso) return 'Not scheduled';
   const d = new Date(iso.endsWith('Z') || iso.includes('+') ? iso : `${iso}Z`);
   if (Number.isNaN(d.getTime())) return iso;
+  const resolved = resolveIanaTimeZone(timeZone);
+  const shortLabel = getTimeZoneShortLabel(resolved, d);
   return `${d.toLocaleString(undefined, {
-    timeZone: 'Asia/Karachi',
+    timeZone: resolved,
     month: 'short',
     day: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
-  })} PKT`;
+  })} ${shortLabel}`;
 }
 
-export function DashboardView({ summary, loading, onNavigate }: DashboardViewProps) {
+export function DashboardView({ summary, loading, timeZone, onNavigate }: DashboardViewProps) {
   if (loading && !summary) {
     return (
       <div className="space-y-6">
@@ -34,6 +38,9 @@ export function DashboardView({ summary, loading, onNavigate }: DashboardViewPro
   }
 
   const s = summary;
+  const activeTimeZone = resolveIanaTimeZone(
+    timeZone ?? s?.nextScheduledPromotion.timezoneLabel ?? DEFAULT_TIMEZONE
+  );
 
   const metrics = [
     {
@@ -69,7 +76,7 @@ export function DashboardView({ summary, loading, onNavigate }: DashboardViewPro
     {
       label: 'Next Scheduled Promotion',
       value: s?.nextScheduledPromotion.enabled
-        ? formatDate(s.nextScheduledPromotion.nextRunAt)
+        ? formatDate(s.nextScheduledPromotion.nextRunAt, activeTimeZone)
         : 'Paused',
       sub: s?.nextScheduledPromotion.nextProduct
         ? `Next: ${s.nextScheduledPromotion.nextProduct.name}`
@@ -175,7 +182,7 @@ export function DashboardView({ summary, loading, onNavigate }: DashboardViewPro
                           {prod.promotionCount}
                         </td>
                         <td className="px-5 py-3 text-right font-mono text-xs tabular-nums text-[#6B5860]">
-                          {prod.lastPromotedAt ? formatDate(prod.lastPromotedAt) : 'Never'}
+                          {prod.lastPromotedAt ? formatDate(prod.lastPromotedAt, activeTimeZone) : 'Never'}
                         </td>
                       </tr>
                     );
@@ -208,7 +215,9 @@ export function DashboardView({ summary, loading, onNavigate }: DashboardViewPro
                 </div>
                 <span className="font-mono text-xs tabular-nums text-[#22181C]">
                   {s?.nextScheduledPromotion.enabled
-                    ? `Active · ${s.nextScheduledPromotion.pinsPerDay} pins/day`
+                    ? `Active · ${s.nextScheduledPromotion.pinsPerDay} ${
+                        s.nextScheduledPromotion.pinsPerDay === 1 ? 'pin' : 'pins'
+                      }/day`
                     : 'Paused'}
                 </span>
               </div>
@@ -265,7 +274,7 @@ export function DashboardView({ summary, loading, onNavigate }: DashboardViewPro
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-medium text-[#22181C] truncate">{item.productName}</span>
                       <span className="font-mono text-[11px] tabular-nums text-[#8C7A80] shrink-0">
-                        {formatDate(item.createdAt)}
+                        {formatDate(item.createdAt, activeTimeZone)}
                       </span>
                     </div>
                     <div className="mt-1 flex items-center justify-between gap-2 text-[#6B5860]">

@@ -2,15 +2,22 @@ import crypto from 'node:crypto';
 import type { EtsyProduct, GeneratedPin, ImageSourceMode } from '../src/types.ts';
 import { clampCustomImagePrompt } from '../src/promptLimits.ts';
 import {
+  getNowPartsInZone,
+  getTimeZoneShortLabel,
+  resolveIanaTimeZone,
+} from '../src/timezones.ts';
+import {
   addHistoryEntry,
+  claimScheduledPhotoPinForPublishing,
   computeNextScheduledAtForSettings,
   db,
   getAutomationSettings,
   getExistingPinsForProduct,
   getPinById,
-  getPktNowParts,
   getProductById,
   getRotationCycleState,
+  getScheduledPhotoPinById,
+  listDueScheduledPhotoPins,
   listHistory,
   markProductPromoted,
   normalizeContentHash,
@@ -42,7 +49,12 @@ import {
   promptAllowsHumanHands,
 } from './pinStyles.ts';
 import { inspectPinImageQuality, readPinFileBuffer, type PinQualityReport } from './pinQualityCheck.ts';
-import { getPinterestStatus, publishPinToPinterest } from './pinterest.ts';
+import {
+  getPinterestStatus,
+  publishPinToPinterest,
+  publishScheduledPhotoPinToPinterest,
+  type PublishPinResult,
+} from './pinterest.ts';
 import { resolveBoardForAutomation } from './boardSelector.ts';
 
 export async function ensurePinPassesQualityCheck(pin: GeneratedPin): Promise<{
@@ -538,7 +550,9 @@ export async function runDailyAutomationCycle(
   schedulerStartedAt = Date.now();
   try {
     const settings = getAutomationSettings();
-    const todayStr = getPktNowParts().dateStr;
+    const resolvedTz = resolveIanaTimeZone(settings.timezoneLabel);
+    const tzShort = getTimeZoneShortLabel(resolvedTz);
+    const todayStr = getNowPartsInZone(resolvedTz).dateStr;
     const isSpreadSlot = Boolean(slotInfo);
 
     const result = await runPinGenerationForProduct({
@@ -568,7 +582,7 @@ export async function runDailyAutomationCycle(
     const warningsSnippet =
       result.warnings.length > 0 ? ` · Note: ${result.warnings[0]}` : '';
     const baseSummary = slotInfo
-      ? `Time ${slotInfo.slotIndex + 1}/${slotInfo.totalSlots} (${slotInfo.slotTimePkt} PKT): Generated 1 pin for "${result.product.name}" (${
+      ? `Time ${slotInfo.slotIndex + 1}/${slotInfo.totalSlots} (${slotInfo.slotTimePkt} ${tzShort}): Generated 1 pin for "${result.product.name}" (${
           result.publishedCount > 0 ? 'published via schedule' : 'awaiting approval'
         }${boardSuffix})${titlesSnippet}.${warningsSnippet}`
       : `Generated ${result.pins.length} pins for "${result.product.name}" (${
@@ -595,6 +609,7 @@ export async function runDailyAutomationCycle(
         pinsPerDay: settings.pinsPerDay,
         lastRunDate: effectiveLastRunDate,
         todayCompletedSlots: settings.todayCompletedSlots ?? [],
+        timeZone: resolvedTz,
       });
 
       db.prepare(
@@ -636,7 +651,7 @@ export async function runDailyAutomationCycle(
 
 type ScheduleDueEvaluation =
   | { due: false; reason: string }
-  | { due: true; slotInfo?: { slotIndex: number; slotTimePkt: string; totalSlots: number } };
+  | { due: true; slotInfo?: { slotIndex: number; slotTimePkt: string; totalSlots: number }; tzShort: string };
 
 function evaluateScheduleDue(): ScheduleDueEvaluation {
   const settings = getAutomationSettings();
@@ -644,17 +659,19 @@ function evaluateScheduleDue(): ScheduleDueEvaluation {
     return { due: false, reason: 'Daily schedule is paused.' };
   }
 
+  const resolvedTz = resolveIanaTimeZone(settings.timezoneLabel);
   const now = new Date();
-  const pktNow = getPktNowParts(now);
+  const tzShort = getTimeZoneShortLabel(resolvedTz, now);
+  const zoneNow = getNowPartsInZone(resolvedTz, now);
 
-  if (settings.scheduledDate && pktNow.dateStr < settings.scheduledDate) {
-    return { due: false, reason: `Waiting until scheduled date ${settings.scheduledDate} (PKT).` };
+  if (settings.scheduledDate && zoneNow.dateStr < settings.scheduledDate) {
+    return { due: false, reason: `Waiting until scheduled date ${settings.scheduledDate} (${tzShort}).` };
   }
 
   if (
     settings.scheduledDate &&
     settings.scheduleDateMode === 'single_date' &&
-    pktNow.dateStr > settings.scheduledDate
+    zoneNow.dateStr > settings.scheduledDate
   ) {
     db.prepare(`UPDATE automation_settings SET enabled = 0, next_scheduled_at = NULL WHERE id = 1`).run();
     return {
@@ -680,23 +697,24 @@ function evaluateScheduleDue(): ScheduleDueEvaluation {
       .sort((a, b) => a.minutes - b.minutes || a.idx - b.idx);
 
     const completedSet = new Set(settings.todayCompletedSlots ?? []);
-    if (completedSet.size >= settings.pinsPerDay || settings.lastRunDate === pktNow.dateStr) {
+    if (completedSet.size >= settings.pinsPerDay || settings.lastRunDate === zoneNow.dateStr) {
       return { due: false, reason: 'All scheduled time slots for today have already run.' };
     }
 
-    const dueSlot = activeSlots.find((s) => !completedSet.has(s.idx) && s.minutes <= pktNow.totalMinutes);
+    const dueSlot = activeSlots.find((s) => !completedSet.has(s.idx) && s.minutes <= zoneNow.totalMinutes);
     if (!dueSlot) {
-      const nextSlot = activeSlots.find((s) => !completedSet.has(s.idx) && s.minutes > pktNow.totalMinutes);
+      const nextSlot = activeSlots.find((s) => !completedSet.has(s.idx) && s.minutes > zoneNow.totalMinutes);
       return {
         due: false,
         reason: nextSlot
-          ? `Waiting until ${nextSlot.timeStr} PKT (Pin ${nextSlot.idx + 1}/${settings.pinsPerDay}).`
+          ? `Waiting until ${nextSlot.timeStr} ${tzShort} (Pin ${nextSlot.idx + 1}/${settings.pinsPerDay}).`
           : 'All scheduled time slots for today have completed.',
       };
     }
 
     return {
       due: true,
+      tzShort,
       slotInfo: {
         slotIndex: dueSlot.idx,
         slotTimePkt: dueSlot.timeStr,
@@ -705,7 +723,7 @@ function evaluateScheduleDue(): ScheduleDueEvaluation {
     };
   }
 
-  if (settings.lastRunDate === pktNow.dateStr) {
+  if (settings.lastRunDate === zoneNow.dateStr) {
     return { due: false, reason: 'Today’s scheduled batch has already run.' };
   }
 
@@ -716,11 +734,64 @@ function evaluateScheduleDue(): ScheduleDueEvaluation {
     return { due: false, reason: 'Invalid scheduled time.' };
   }
 
-  if (pktNow.totalMinutes < targetHour * 60 + targetMin) {
-    return { due: false, reason: `Waiting until ${settings.runTimeUtc} PKT.` };
+  if (zoneNow.totalMinutes < targetHour * 60 + targetMin) {
+    return { due: false, reason: `Waiting until ${settings.runTimeUtc} ${tzShort}.` };
   }
 
-  return { due: true };
+  return { due: true, tzShort };
+}
+
+let photoPinSweepRunning = false;
+
+export async function publishScheduledPhotoPinById(
+  id: number,
+  overrideBoardId?: string | null,
+  overrideBoardName?: string | null
+): Promise<PublishPinResult> {
+  const photoPin = getScheduledPhotoPinById(id);
+  if (!photoPin) {
+    return { success: false, error: 'Scheduled photo pin not found.' };
+  }
+  return publishScheduledPhotoPinToPinterest(photoPin, overrideBoardId, overrideBoardName);
+}
+
+export async function checkAndRunDuePhotoPins(): Promise<{
+  checked: number;
+  published: number;
+  failed: number;
+  summaries: string[];
+}> {
+  if (photoPinSweepRunning) {
+    return { checked: 0, published: 0, failed: 0, summaries: [] };
+  }
+  const dueList = listDueScheduledPhotoPins(new Date().toISOString());
+  if (dueList.length === 0) {
+    return { checked: 0, published: 0, failed: 0, summaries: [] };
+  }
+
+  photoPinSweepRunning = true;
+  let published = 0;
+  let failed = 0;
+  const summaries: string[] = [];
+
+  try {
+    for (const item of dueList) {
+      if (!claimScheduledPhotoPinForPublishing(item.id)) {
+        continue;
+      }
+      const res = await publishScheduledPhotoPinToPinterest(item);
+      if (res.success) {
+        published += 1;
+        summaries.push(`Published scheduled photo pin "${item.seoTitle}" (${item.scheduledDate} ${item.scheduledTime})`);
+      } else {
+        failed += 1;
+        summaries.push(`Failed photo pin "${item.seoTitle}": ${res.error || 'Unknown error'}`);
+      }
+    }
+    return { checked: dueList.length, published, failed, summaries };
+  } finally {
+    photoPinSweepRunning = false;
+  }
 }
 
 export async function checkAndRunDueSchedule(): Promise<{
@@ -728,23 +799,40 @@ export async function checkAndRunDueSchedule(): Promise<{
   reason: string;
   summary?: string;
 }> {
+  const photoOutcome = await checkAndRunDuePhotoPins().catch((err) => {
+    console.error('Due photo pins scheduler error:', err);
+    return { checked: 0, published: 0, failed: 0, summaries: [] as string[] };
+  });
+
   if (isSchedulerLocked()) {
-    return { ran: false, reason: 'Scheduled batch is already running.' };
+    return {
+      ran: photoOutcome.published > 0,
+      reason: photoOutcome.published > 0 ? photoOutcome.summaries.join('; ') : 'Scheduled batch is already running.',
+      summary: photoOutcome.summaries.join('; ') || undefined,
+    };
   }
   const check = evaluateScheduleDue();
   if (!check.due) {
+    if (photoOutcome.published > 0 || photoOutcome.failed > 0) {
+      return {
+        ran: photoOutcome.published > 0,
+        reason: photoOutcome.summaries.join('; '),
+        summary: photoOutcome.summaries.join('; '),
+      };
+    }
     return { ran: false, reason: check.reason };
   }
 
   const outcome = await runDailyAutomationCycle('scheduler', check.slotInfo);
+  const combinedSummaries = [...photoOutcome.summaries, outcome.summary].filter(Boolean);
   return {
-    ran: outcome.ran,
+    ran: outcome.ran || photoOutcome.published > 0,
     reason: outcome.ran
       ? check.slotInfo
-        ? `Executed scheduled slot ${check.slotInfo.slotIndex + 1}/${check.slotInfo.totalSlots} (${check.slotInfo.slotTimePkt} PKT).`
+        ? `Executed scheduled slot ${check.slotInfo.slotIndex + 1}/${check.slotInfo.totalSlots} (${check.slotInfo.slotTimePkt} ${check.tzShort}).`
         : 'Executed scheduled daily batch.'
-      : outcome.summary,
-    summary: outcome.summary,
+      : combinedSummaries.join(' · ') || outcome.summary,
+    summary: combinedSummaries.join(' · ') || outcome.summary,
   };
 }
 
@@ -753,12 +841,15 @@ export function triggerDueScheduleTick(): {
   running: boolean;
   reason: string;
 } {
-  if (isSchedulerLocked()) {
+  const duePhotos = listDueScheduledPhotoPins(new Date().toISOString());
+  const hasDuePhotos = duePhotos.length > 0 && !photoPinSweepRunning;
+
+  if (isSchedulerLocked() && !hasDuePhotos) {
     return { triggered: false, running: true, reason: 'Scheduled batch is already running.' };
   }
 
   const check = evaluateScheduleDue();
-  if (!check.due) {
+  if (!check.due && !hasDuePhotos) {
     return { triggered: false, running: false, reason: check.reason };
   }
 
@@ -766,12 +857,22 @@ export function triggerDueScheduleTick(): {
     console.error('Background cron tick scheduler error:', err);
   });
 
+  const parts: string[] = [];
+  if (hasDuePhotos) {
+    parts.push(`Publishing ${duePhotos.length} due scheduled photo ${duePhotos.length === 1 ? 'pin' : 'pins'} in background`);
+  }
+  if (check.due) {
+    parts.push(
+      check.slotInfo
+        ? `Started scheduled slot ${check.slotInfo.slotIndex + 1}/${check.slotInfo.totalSlots} (${check.slotInfo.slotTimePkt} ${check.tzShort}) in background`
+        : 'Started scheduled daily batch in background'
+    );
+  }
+
   return {
     triggered: true,
     running: true,
-    reason: check.slotInfo
-      ? `Started scheduled slot ${check.slotInfo.slotIndex + 1}/${check.slotInfo.totalSlots} (${check.slotInfo.slotTimePkt} PKT) in background.`
-      : 'Started scheduled daily batch in background.',
+    reason: `${parts.join('; ')}.`,
   };
 }
 

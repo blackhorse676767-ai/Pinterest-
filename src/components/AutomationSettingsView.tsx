@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { AlertCircle, CalendarClock, Check, Copy, ExternalLink, Play, RefreshCw, RotateCcw, Save, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { AlertCircle, CalendarClock, Check, Copy, ExternalLink, Globe, Play, RefreshCw, RotateCcw, Save, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import { CLOUDFLARE_MODEL_OPTIONS, POLLINATIONS_MODEL_OPTIONS } from '../modelCatalog';
 import {
@@ -9,6 +9,15 @@ import {
   MAX_CUSTOM_IMAGE_PROMPT_WORDS,
   UNIVERSAL_PLANNER_IMAGE_PROMPT,
 } from '../promptLimits';
+import {
+  DEFAULT_TIMEZONE,
+  formatCurrentWallTimeInZone,
+  getNowPartsInZone,
+  getTimeZoneFullDisplay,
+  getTimeZoneShortLabel,
+  getWorldTimeZoneOptions,
+  resolveIanaTimeZone,
+} from '../timezones';
 import type {
   AutomationSettings,
   BoardSelectionMode,
@@ -34,17 +43,19 @@ interface AutomationSettingsViewProps {
   onOpenProducts?: () => void;
 }
 
-function formatPktDateTime(iso: string | null | undefined, fallback: string): string {
+function formatDateTimeInZone(iso: string | null | undefined, fallback: string, timeZone: string): string {
   if (!iso) return fallback;
   const d = new Date(iso.endsWith('Z') || iso.includes('+') ? iso : `${iso}Z`);
   if (Number.isNaN(d.getTime())) return iso;
+  const resolved = resolveIanaTimeZone(timeZone);
+  const shortLabel = getTimeZoneShortLabel(resolved, d);
   return `${d.toLocaleString(undefined, {
-    timeZone: 'Asia/Karachi',
+    timeZone: resolved,
     month: 'short',
     day: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
-  })} PKT`;
+  })} ${shortLabel}`;
 }
 
 export function AutomationSettingsView({
@@ -60,7 +71,7 @@ export function AutomationSettingsView({
   onOpenProducts,
 }: AutomationSettingsViewProps) {
   const [enabled, setEnabled] = useState(settings?.enabled ?? false);
-  const [pinsPerDay, setPinsPerDay] = useState<2 | 3>(settings?.pinsPerDay ?? 2);
+  const [pinsPerDay, setPinsPerDay] = useState<1 | 2 | 3>(settings?.pinsPerDay ?? 2);
   const [scheduleTimingMode, setScheduleTimingMode] = useState<ScheduleTimingMode>(
     settings?.scheduleTimingMode ?? 'single_batch'
   );
@@ -74,6 +85,8 @@ export function AutomationSettingsView({
       ? settings.runTimesPkt
       : ['11:00', '16:00', '21:00']
   );
+  const [timeZone, setTimeZone] = useState<string>(() => resolveIanaTimeZone(settings?.timezoneLabel));
+  const [tzSearch, setTzSearch] = useState('');
   const [publishingMode, setPublishingMode] = useState<PublishingMode>(settings?.publishingMode ?? 'manual');
   const [autoPublishConfirmed, setAutoPublishConfirmed] = useState(settings?.autoPublishConfirmed ?? false);
   const [preferredImageMode, setPreferredImageMode] = useState<ImageSourceMode>(
@@ -125,6 +138,7 @@ export function AutomationSettingsView({
       if (settings.runTimesPkt && settings.runTimesPkt.length >= 3) {
         setRunTimesPkt(settings.runTimesPkt);
       }
+      setTimeZone(resolveIanaTimeZone(settings.timezoneLabel));
       setPublishingMode(settings.publishingMode);
       setAutoPublishConfirmed(settings.autoPublishConfirmed);
       setPreferredImageMode(settings.preferredImageMode);
@@ -136,6 +150,32 @@ export function AutomationSettingsView({
       setAutoQualityCheck(settings.autoQualityCheck ?? true);
     }
   }, [settings]);
+
+  const worldTimeZones = useMemo(() => getWorldTimeZoneOptions(), []);
+  const filteredTimeZones = useMemo(() => {
+    const q = tzSearch.trim().toLowerCase();
+    if (!q) return worldTimeZones;
+    const matches = worldTimeZones.filter(
+      (z) =>
+        z.label.toLowerCase().includes(q) ||
+        z.iana.toLowerCase().includes(q) ||
+        z.shortLabel.toLowerCase().includes(q) ||
+        z.offsetLabel.toLowerCase().includes(q)
+    );
+    const resolvedCurrent = resolveIanaTimeZone(timeZone);
+    if (!matches.some((z) => z.iana === resolvedCurrent)) {
+      const selected = worldTimeZones.find((z) => z.iana === resolvedCurrent);
+      if (selected) return [selected, ...matches];
+    }
+    return matches;
+  }, [worldTimeZones, tzSearch, timeZone]);
+
+  const resolvedTimeZone = resolveIanaTimeZone(timeZone);
+  const tzShort = getTimeZoneShortLabel(resolvedTimeZone);
+  const tzFullDisplay = getTimeZoneFullDisplay(resolvedTimeZone);
+  const currentWallTime = formatCurrentWallTimeInZone(resolvedTimeZone);
+  const savedTimeZone = resolveIanaTimeZone(settings?.timezoneLabel ?? resolvedTimeZone);
+  const savedTzShort = getTimeZoneShortLabel(savedTimeZone);
 
   useEffect(() => {
     if (selectedBoardId !== undefined) {
@@ -193,7 +233,7 @@ export function AutomationSettingsView({
         scheduleDateMode,
         runTimeUtc,
         runTimesPkt,
-        timezoneLabel: 'PKT',
+        timezoneLabel: resolvedTimeZone,
         publishingMode,
         autoPublishConfirmed,
         preferredImageMode,
@@ -225,8 +265,8 @@ export function AutomationSettingsView({
       }
       const activeTimingSummary =
         scheduleTimingMode === 'spread_times'
-          ? `${pinsPerDay} separate times (${runTimesPkt.slice(0, pinsPerDay).join(', ')} PKT)`
-          : `${runTimeUtc} PKT`;
+          ? `${pinsPerDay} separate times (${runTimesPkt.slice(0, pinsPerDay).join(', ')} ${tzShort})`
+          : `${runTimeUtc} ${tzShort}`;
       const dateNote = scheduledDate.trim()
         ? scheduleDateMode === 'single_date'
           ? ` on ${scheduledDate.trim()} (one-time)`
@@ -333,7 +373,7 @@ export function AutomationSettingsView({
     }
   };
 
-  const todayPkt = new Date(Date.now() + 5 * 3600 * 1000).toISOString().slice(0, 10);
+  const todayInZone = getNowPartsInZone(resolvedTimeZone).dateStr;
   const allProducts = products.length > 0 ? products : rotationQueue;
   const activeDefaultBoardName =
     boards.find((b) => b.id === defaultBoardId)?.name || selectedBoardName || null;
@@ -562,8 +602,17 @@ export function AutomationSettingsView({
                 <div className="mt-2 flex items-center gap-1 rounded-lg bg-[#F5EDE6] p-1">
                   <button
                     type="button"
+                    onClick={() => setPinsPerDay(1)}
+                    className={`flex-1 rounded-md px-2.5 py-2 text-xs font-semibold transition-colors ${
+                      pinsPerDay === 1 ? 'bg-white text-[#22181C] shadow-xs' : 'text-[#6B5860]'
+                    }`}
+                  >
+                    1 Pin / Day
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setPinsPerDay(2)}
-                    className={`flex-1 rounded-md px-3 py-2 text-xs font-semibold transition-colors ${
+                    className={`flex-1 rounded-md px-2.5 py-2 text-xs font-semibold transition-colors ${
                       pinsPerDay === 2 ? 'bg-white text-[#22181C] shadow-xs' : 'text-[#6B5860]'
                     }`}
                   >
@@ -572,7 +621,7 @@ export function AutomationSettingsView({
                   <button
                     type="button"
                     onClick={() => setPinsPerDay(3)}
-                    className={`flex-1 rounded-md px-3 py-2 text-xs font-semibold transition-colors ${
+                    className={`flex-1 rounded-md px-2.5 py-2 text-xs font-semibold transition-colors ${
                       pinsPerDay === 3 ? 'bg-white text-[#22181C] shadow-xs' : 'text-[#6B5860]'
                     }`}
                   >
@@ -604,16 +653,66 @@ export function AutomationSettingsView({
                         : 'text-[#6B5860]'
                     }`}
                   >
-                    {pinsPerDay} Different Times
+                    {pinsPerDay === 1 ? '1 Custom Time' : `${pinsPerDay} Different Times`}
                   </button>
                 </div>
               </div>
             </div>
 
+            <div className="rounded-xl border border-[#EAE0D8] bg-[#FAF6F2] p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor="schedule-timezone-select" className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#22181C]">
+                  <Globe className="h-3.5 w-3.5 text-[#C83E6B]" />
+                  Schedule Time Zone (Country / Region)
+                </label>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="font-mono text-[11px] tabular-nums text-[#6B5860]">
+                    Current time: {currentWallTime}
+                  </span>
+                  {resolvedTimeZone !== DEFAULT_TIMEZONE && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTimeZone(DEFAULT_TIMEZONE);
+                        setTzSearch('');
+                      }}
+                      className="text-[11px] font-semibold text-[#C83E6B] hover:underline"
+                    >
+                      Reset to Pakistan (PKT)
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                <input
+                  type="search"
+                  value={tzSearch}
+                  onChange={(e) => setTzSearch(e.target.value)}
+                  placeholder="Search country, city, or UTC (e.g. Pakistan, USA, UK, Dubai, India)..."
+                  className="sm:col-span-5 rounded-lg border border-[#DFD2C8] bg-white px-3 py-2 text-xs text-[#22181C] placeholder:text-[#9A8890] focus:border-[#C83E6B] focus:outline-none"
+                />
+                <select
+                  id="schedule-timezone-select"
+                  value={resolvedTimeZone}
+                  onChange={(e) => setTimeZone(e.target.value)}
+                  className="sm:col-span-7 rounded-lg border border-[#DFD2C8] bg-white px-3 py-2 text-xs text-[#22181C] focus:border-[#C83E6B] focus:outline-none"
+                >
+                  {filteredTimeZones.map((tz) => (
+                    <option key={tz.iana} value={tz.iana}>
+                      {tz.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <p className="text-[11px] text-[#6B5860]">
+                Default saved zone is <strong>Pakistan Time (PKT, UTC+5)</strong>. Pick any world time zone above and click Save Schedule Settings to switch.
+              </p>
+            </div>
+
             {scheduleTimingMode === 'single_batch' ? (
               <div className="rounded-xl border border-[#EAE0D8] bg-[#FAF6F2] p-3.5">
                 <label className="block text-xs font-semibold text-[#22181C]">
-                  Daily Run Time (Pakistan Time · PKT)
+                  Daily Run Time ({tzShort})
                 </label>
                 <div className="mt-2 flex flex-wrap items-center gap-3">
                   <input
@@ -623,7 +722,7 @@ export function AutomationSettingsView({
                     className="w-44 rounded-lg border border-[#DFD2C8] bg-white px-3.5 py-2 font-mono text-sm text-[#22181C] focus:border-[#C83E6B] focus:outline-none"
                   />
                   <span className="text-xs text-[#6B5860]">
-                    Posts all {pinsPerDay} pins together at {runTimeUtc} PKT (Asia/Karachi, UTC+5).
+                    Posts {pinsPerDay === 1 ? '1 pin' : `all ${pinsPerDay} pins together`} at {runTimeUtc} {tzShort} ({tzFullDisplay}).
                   </span>
                 </div>
               </div>
@@ -631,13 +730,17 @@ export function AutomationSettingsView({
               <div className="rounded-xl border border-[#EAE0D8] bg-[#FAF6F2] p-3.5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[#22181C]">
-                    {pinsPerDay} Daily Posting Times (Pakistan Time · PKT)
+                    {pinsPerDay === 1 ? 'Daily Posting Time' : `${pinsPerDay} Daily Posting Times`} ({tzShort})
                   </span>
                   <span className="text-[11px] text-[#6B5860]">
-                    Posts 1 pin automatically at each scheduled PKT time
+                    Posts 1 pin automatically at {pinsPerDay === 1 ? 'the scheduled' : 'each scheduled'} {tzShort} time
                   </span>
                 </div>
-                <div className={`grid grid-cols-1 gap-3 ${pinsPerDay === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
+                <div
+                  className={`grid grid-cols-1 gap-3 ${
+                    pinsPerDay === 3 ? 'sm:grid-cols-3' : pinsPerDay === 2 ? 'sm:grid-cols-2' : 'sm:grid-cols-1'
+                  }`}
+                >
                   {Array.from({ length: pinsPerDay }, (_, idx) => {
                     const slotDoneToday = (settings?.todayCompletedSlots ?? []).includes(idx);
                     return (
@@ -670,7 +773,7 @@ export function AutomationSettingsView({
             <div className="rounded-xl border border-[#EAE0D8] bg-[#FAF6F2] p-3.5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label htmlFor="schedule-date-input" className="text-xs font-semibold text-[#22181C]">
-                  Schedule Date (Optional · PKT)
+                  Schedule Date (Optional · {tzShort})
                 </label>
                 {scheduledDate && (
                   <button
@@ -686,7 +789,7 @@ export function AutomationSettingsView({
                 <input
                   id="schedule-date-input"
                   type="date"
-                  min={todayPkt}
+                  min={todayInZone}
                   value={scheduledDate}
                   onChange={(e) => setScheduledDate(e.target.value)}
                   className="w-44 rounded-lg border border-[#DFD2C8] bg-white px-3.5 py-2 font-mono text-sm text-[#22181C] focus:border-[#C83E6B] focus:outline-none"
@@ -694,8 +797,8 @@ export function AutomationSettingsView({
                 <span className="text-xs text-[#6B5860]">
                   {scheduledDate
                     ? scheduleDateMode === 'single_date'
-                      ? `One-time run only on ${scheduledDate} PKT (pauses after posting).`
-                      : `Starts on ${scheduledDate} PKT, then repeats every day.`
+                      ? `One-time run only on ${scheduledDate} ${tzShort} (pauses after posting).`
+                      : `Starts on ${scheduledDate} ${tzShort}, then repeats every day.`
                     : 'No date locked — runs daily automatically.'}
                 </span>
               </div>
@@ -1123,8 +1226,8 @@ export function AutomationSettingsView({
                       {enabled
                         ? `${
                             scheduleTimingMode === 'spread_times'
-                              ? `${runTimesPkt.slice(0, pinsPerDay).join(', ')} PKT`
-                              : `${runTimeUtc} PKT`
+                              ? `${runTimesPkt.slice(0, pinsPerDay).join(', ')} ${tzShort}`
+                              : `${runTimeUtc} ${tzShort}`
                           }${
                             scheduledDate
                               ? ` · ${
@@ -1182,10 +1285,16 @@ export function AutomationSettingsView({
               </button>
             </div>
             <dl className="divide-y divide-[#F2EAE4] text-xs">
+              <div className="flex justify-between gap-2 py-2">
+                <dt className="text-[#6B5860] shrink-0">Active Time Zone</dt>
+                <dd className="text-right font-medium text-[#22181C] truncate max-w-[230px]">
+                  {getTimeZoneFullDisplay(savedTimeZone)}
+                </dd>
+              </div>
               <div className="flex justify-between py-2">
                 <dt className="text-[#6B5860]">Next Scheduled Run</dt>
                 <dd className="font-mono tabular-nums text-[#22181C]">
-                  {formatPktDateTime(settings?.nextScheduledAt, 'Paused')}
+                  {formatDateTimeInZone(settings?.nextScheduledAt, 'Paused', savedTimeZone)}
                 </dd>
               </div>
               {settings?.scheduledDate && (
@@ -1202,14 +1311,14 @@ export function AutomationSettingsView({
                   <dt className="text-[#6B5860] shrink-0">Daily Time Slots</dt>
                   <dd className="font-mono text-[11px] tabular-nums text-[#22181C] text-right">
                     {(settings?.todayCompletedSlots ?? []).length}/{pinsPerDay} today ·{' '}
-                    {runTimesPkt.slice(0, pinsPerDay).join(', ')} PKT
+                    {runTimesPkt.slice(0, pinsPerDay).join(', ')} {tzShort}
                   </dd>
                 </div>
               )}
               <div className="flex justify-between py-2">
                 <dt className="text-[#6B5860]">Last Run</dt>
                 <dd className="font-mono tabular-nums text-[#22181C]">
-                  {formatPktDateTime(settings?.lastRunAt, 'Never')}
+                  {formatDateTimeInZone(settings?.lastRunAt, 'Never', savedTimeZone)}
                 </dd>
               </div>
               <div className="flex justify-between gap-2 py-2">

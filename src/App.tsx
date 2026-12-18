@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import {
   BookOpen,
   CalendarClock,
+  Camera,
   CheckCircle2,
   History,
   Image as ImageIcon,
@@ -19,6 +20,7 @@ import { AutomationSettingsView } from './components/AutomationSettingsView';
 import { DashboardView } from './components/DashboardView';
 import { DesignGalleryView } from './components/DesignGalleryView';
 import { HistoryView } from './components/HistoryView';
+import { PhotoPinStudioView } from './components/PhotoPinStudioView';
 import { PinGeneratorView } from './components/PinGeneratorView';
 import { PinterestConnectionView } from './components/PinterestConnectionView';
 import { ProductLibraryView } from './components/ProductLibraryView';
@@ -32,12 +34,13 @@ import type {
   PinterestStatus,
 } from './types';
 
-type TabId = 'dashboard' | 'products' | 'generator' | 'gallery' | 'automation' | 'pinterest' | 'history';
+type TabId = 'dashboard' | 'products' | 'generator' | 'photo-pins' | 'gallery' | 'automation' | 'pinterest' | 'history';
 
 const NAV_ITEMS: { id: TabId; label: string; icon: typeof LayoutDashboard }[] = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { id: 'products', label: 'Product Library', icon: BookOpen },
   { id: 'generator', label: 'AI Pin Generator', icon: Sparkles },
+  { id: 'photo-pins', label: 'Photo Pin Studio', icon: Camera },
   { id: 'gallery', label: 'Design Gallery', icon: ImageIcon },
   { id: 'automation', label: 'Daily Schedule', icon: CalendarClock },
   { id: 'pinterest', label: 'Pinterest Connection', icon: Link2 },
@@ -560,7 +563,12 @@ export default function App() {
 
         <main className="flex-1 mx-auto w-full max-w-6xl px-4 py-6 sm:px-8 sm:py-8">
           {activeTab === 'dashboard' && (
-            <DashboardView summary={dashboard} loading={loading} onNavigate={handleNavigate} />
+            <DashboardView
+              summary={dashboard}
+              loading={loading}
+              timeZone={automation?.timezoneLabel}
+              onNavigate={handleNavigate}
+            />
           )}
 
           {activeTab === 'products' && (
@@ -589,6 +597,19 @@ export default function App() {
               onClearPreselect={() => setPreselectedProductId(null)}
               onGenerated={() => refreshAll(false)}
               onOpenGallery={() => handleNavigate('gallery')}
+            />
+          )}
+
+          {activeTab === 'photo-pins' && (
+            <PhotoPinStudioView
+              products={products}
+              boards={pinterest?.boards ?? []}
+              pinterestConnected={Boolean(pinterest?.connected)}
+              selectedBoardId={pinterest?.selectedBoardId ?? null}
+              selectedBoardName={pinterest?.selectedBoardName ?? null}
+              automation={automation}
+              onRefreshAll={() => refreshAll(false)}
+              onGoToPinterest={() => handleNavigate('pinterest')}
             />
           )}
 
@@ -626,7 +647,7 @@ export default function App() {
             <PinterestConnectionView status={pinterest} onRefresh={refreshPinterest} />
           )}
 
-          {activeTab === 'history' && <HistoryView history={history} />}
+          {activeTab === 'history' && <HistoryView history={history} timeZone={automation?.timezoneLabel} />}
         </main>
       </div>
     </div>

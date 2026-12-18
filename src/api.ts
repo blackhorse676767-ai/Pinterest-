@@ -7,10 +7,16 @@ import type {
   HistoryEntry,
   ImageSourceMode,
   PdfPresentationFormat,
+  PhotoBoardMatchingMode,
+  PhotoOrderMode,
+  PhotoPinAnalysisSummary,
+  PhotoPinCampaignMode,
+  PhotoPinFramingMode,
   PinQualityReport,
   PinStatus,
   PinterestBoard,
   PinterestStatus,
+  ScheduledPhotoPin,
 } from './types';
 
 let ownerBearerToken: string | null = null;
@@ -124,7 +130,7 @@ export const api = {
 
   generatePins: (payload: {
     productId?: number | null;
-    count: 2 | 3;
+    count: 1 | 2 | 3;
     imageMode: ImageSourceMode;
     useFairRotation: boolean;
     selectionMode?: 'fair_rotation' | 'specific' | 'random';
@@ -148,6 +154,81 @@ export const api = {
         reason: string;
       } | null;
     }>('/api/pins/generate', { method: 'POST', body: JSON.stringify(payload) }),
+
+  getPhotoPins: (status = 'all') =>
+    apiRequest<{ pins: ScheduledPhotoPin[] }>(`/api/photo-pins?status=${encodeURIComponent(status)}`),
+
+  analyzePhotoPins: (payload: {
+    images: string[];
+    linkedProductId?: number | null;
+    productName?: string;
+    etsyUrl?: string;
+    notes?: string;
+    boardId?: string | null;
+    boardName?: string | null;
+    boardMatchingMode?: PhotoBoardMatchingMode;
+    framingMode?: PhotoPinFramingMode;
+    campaignMode?: PhotoPinCampaignMode;
+    photoOrderMode?: PhotoOrderMode;
+    requestedPinCount?: number;
+    primaryImageIndex?: number;
+    startDate?: string;
+    scheduleTime?: string;
+    cadence?: 'daily' | 'same_date';
+    timezoneLabel?: string;
+    autoSchedule?: boolean;
+  }) =>
+    apiRequest<{
+      analysis: PhotoPinAnalysisSummary;
+      pins: ScheduledPhotoPin[];
+    }>('/api/photo-pins/analyze', { method: 'POST', body: JSON.stringify(payload) }),
+
+  updatePhotoPin: (
+    id: number,
+    payload: Partial<{
+      productName: string;
+      etsyUrl: string;
+      framingMode: PhotoPinFramingMode;
+      headlineOverlay: string;
+      seoTitle: string;
+      seoDescription: string;
+      keywords: string[];
+      hashtags: string[];
+      boardId: string | null;
+      boardName: string | null;
+      scheduledDate: string;
+      scheduledTime: string;
+      timezoneLabel: string;
+      status: 'draft' | 'scheduled';
+    }>
+  ) => apiRequest<{ pin: ScheduledPhotoPin }>(`/api/photo-pins/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+
+  scheduleAllPhotoPins: (payload?: {
+    ids?: number[];
+    boardId?: string | null;
+    boardName?: string | null;
+    overrideBoard?: boolean;
+  }) =>
+    apiRequest<{ scheduledCount: number; pins: ScheduledPhotoPin[] }>('/api/photo-pins/schedule-all', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+
+  publishPhotoPin: (id: number, boardId?: string | null, boardName?: string | null) =>
+    apiRequest<{
+      success: boolean;
+      pinterestPinId: string;
+      pinterestUrl: string;
+      publishedTitle?: string;
+      titleConfirmed?: boolean;
+      titleWarning?: string;
+      pin: ScheduledPhotoPin;
+    }>(`/api/photo-pins/${id}/publish`, {
+      method: 'POST',
+      body: JSON.stringify({ boardId, boardName }),
+    }),
+
+  deletePhotoPin: (id: number) => apiRequest<{ deleted: boolean }>(`/api/photo-pins/${id}`, { method: 'DELETE' }),
 
   getPins: (status = 'all', productId?: number) => {
     const params = new URLSearchParams({ status });

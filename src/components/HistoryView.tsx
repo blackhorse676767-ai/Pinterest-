@@ -1,22 +1,26 @@
 import { useState } from 'react';
 import { ExternalLink } from 'lucide-react';
+import { DEFAULT_TIMEZONE, getTimeZoneShortLabel, resolveIanaTimeZone } from '../timezones';
 import type { HistoryEntry } from '../types';
 
 interface HistoryViewProps {
   history: HistoryEntry[];
+  timeZone?: string;
 }
 
-function formatDate(iso: string): string {
+function formatDate(iso: string, timeZone: string): string {
   const d = new Date(iso.endsWith('Z') || iso.includes('+') ? iso : `${iso}Z`);
   if (Number.isNaN(d.getTime())) return iso;
+  const resolved = resolveIanaTimeZone(timeZone);
+  const shortLabel = getTimeZoneShortLabel(resolved, d);
   return `${d.toLocaleString(undefined, {
-    timeZone: 'Asia/Karachi',
+    timeZone: resolved,
     year: 'numeric',
     month: 'short',
     day: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
-  })} PKT`;
+  })} ${shortLabel}`;
 }
 
 function eventLabel(type: HistoryEntry['eventType']): { text: string; color: string } {
@@ -36,8 +40,9 @@ function eventLabel(type: HistoryEntry['eventType']): { text: string; color: str
   }
 }
 
-export function HistoryView({ history }: HistoryViewProps) {
+export function HistoryView({ history, timeZone }: HistoryViewProps) {
   const [query, setQuery] = useState('');
+  const resolvedTimeZone = resolveIanaTimeZone(timeZone ?? DEFAULT_TIMEZONE);
 
   const filtered = history.filter((item) => {
     if (!query.trim()) return true;
@@ -88,7 +93,7 @@ export function HistoryView({ history }: HistoryViewProps) {
                   return (
                     <tr key={row.id} className="hover:bg-[#FDF9F6] transition-colors">
                       <td className="px-5 py-3 font-mono tabular-nums text-[#6B5860] whitespace-nowrap">
-                        {formatDate(row.createdAt)}
+                        {formatDate(row.createdAt, resolvedTimeZone)}
                       </td>
                       <td className="px-4 py-3">
                         <div className="font-medium text-[#22181C]">{row.productName}</div>

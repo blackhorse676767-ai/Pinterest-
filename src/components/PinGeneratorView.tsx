@@ -77,7 +77,7 @@ export function PinGeneratorView({
   const [selectedProductId, setSelectedProductId] = useState<number>(
     preselectedProductId ?? rotationQueue[0]?.id ?? products[0]?.id ?? 0
   );
-  const [pinCount, setPinCount] = useState<2 | 3>(2);
+  const [pinCount, setPinCount] = useState<1 | 2 | 3>(2);
   const [imageMode, setImageMode] = useState<ImageSourceMode>(() => {
     const stored = readStoredImageMode();
     if (stored) return stored;
@@ -300,16 +300,18 @@ export function PinGeneratorView({
             {generating ? (
               <>
                 <RefreshCw className="h-4 w-4 animate-spin" />
-                {autoPublish ? `Generating & Publishing ${pinCount} Pins...` : `Generating ${pinCount} Pins...`}
+                {autoPublish
+                  ? `Generating & Publishing ${pinCount} ${pinCount === 1 ? 'Pin' : 'Pins'}...`
+                  : `Generating ${pinCount} ${pinCount === 1 ? 'Pin' : 'Pins'}...`}
               </>
             ) : (
               <>
                 <Sparkles className="h-4 w-4" />
                 {autoPublish
-                  ? `Generate & Auto-Publish ${pinCount} Pins`
+                  ? `Generate & Auto-Publish ${pinCount} ${pinCount === 1 ? 'Pin' : 'Pins'}`
                   : selectionMode === 'random'
-                  ? `Generate ${pinCount} Random Pins`
-                  : `Generate ${pinCount} Pin Concepts`}
+                  ? `Generate ${pinCount} Random ${pinCount === 1 ? 'Pin' : 'Pins'}`
+                  : `Generate ${pinCount} Pin ${pinCount === 1 ? 'Concept' : 'Concepts'}`}
               </>
             )}
           </button>
@@ -402,16 +404,16 @@ export function PinGeneratorView({
                 <div>
                   <label className="block text-xs font-semibold text-[#22181C]">Pin Concepts to Generate</label>
                   <div className="mt-2 flex items-center gap-2 rounded-lg bg-[#F5EDE6] p-1">
-                    {[2, 3].map((n) => (
+                    {[1, 2, 3].map((n) => (
                       <button
                         key={n}
                         type="button"
-                        onClick={() => setPinCount(n as 2 | 3)}
+                        onClick={() => setPinCount(n as 1 | 2 | 3)}
                         className={`flex-1 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
                           pinCount === n ? 'bg-white text-[#22181C] shadow-xs' : 'text-[#6B5860] hover:text-[#22181C]'
                         }`}
                       >
-                        {n} Concepts
+                        {n} {n === 1 ? 'Pin' : 'Pins'}
                       </button>
                     ))}
                   </div>
