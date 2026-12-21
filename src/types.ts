@@ -184,6 +184,7 @@ export interface PhotoPinAnalysisSummary {
 export interface ScheduledPhotoPin {
   id: number;
   campaignId: string;
+  linkedProductId?: number | null;
   productName: string;
   productSummary: string;
   targetAudience: string;
@@ -209,5 +210,36 @@ export interface ScheduledPhotoPin {
   publishError: string | null;
   createdAt: string;
   publishedAt: string | null;
+}
+
+export type PhotoRotationOrder = 'sequential' | 'random';
+
+export interface PhotoRotationCampaign {
+  id: number;
+  linkedProductId: number | null;
+  productName: string;
+  etsyUrl: string;
+  notes: string;
+  images: string[];
+  framingMode: PhotoPinFramingMode;
+  boardId: string | null;
+  boardName: string | null;
+  boardMatchingMode: PhotoBoardMatchingMode;
+  rotationOrder: PhotoRotationOrder;
+  dailyTime: string;
+  timezoneLabel: string;
+  startDate: string;
+  enabled: boolean;
+  autoPublish: boolean;
+  usedPhotoIndices: number[];
+  lastPhotoIndex: number | null;
+  cycleNumber: number;
+  totalRuns: number;
+  lastRunDate: string | null;
+  lastRunAt: string | null;
+  lastRunSummary: string | null;
+  nextScheduledAt: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 

@@ -12,6 +12,8 @@ import type {
   PhotoPinAnalysisSummary,
   PhotoPinCampaignMode,
   PhotoPinFramingMode,
+  PhotoRotationCampaign,
+  PhotoRotationOrder,
   PinQualityReport,
   PinStatus,
   PinterestBoard,
@@ -186,6 +188,7 @@ export const api = {
   updatePhotoPin: (
     id: number,
     payload: Partial<{
+      linkedProductId: number | null;
       productName: string;
       etsyUrl: string;
       framingMode: PhotoPinFramingMode;
@@ -229,6 +232,97 @@ export const api = {
     }),
 
   deletePhotoPin: (id: number) => apiRequest<{ deleted: boolean }>(`/api/photo-pins/${id}`, { method: 'DELETE' }),
+
+  getPhotoRotations: () =>
+    apiRequest<{ campaigns: PhotoRotationCampaign[] }>('/api/photo-rotations'),
+
+  createPhotoRotation: (payload: {
+    linkedProductId?: number | null;
+    productName?: string;
+    etsyUrl?: string;
+    notes?: string;
+    images: string[];
+    framingMode?: PhotoPinFramingMode;
+    boardId?: string | null;
+    boardName?: string | null;
+    boardMatchingMode?: PhotoBoardMatchingMode;
+    rotationOrder?: PhotoRotationOrder;
+    dailyTime?: string;
+    timezoneLabel?: string;
+    startDate?: string;
+    enabled?: boolean;
+    autoPublish?: boolean;
+  }) =>
+    apiRequest<{ campaign: PhotoRotationCampaign }>('/api/photo-rotations', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updatePhotoRotation: (
+    id: number,
+    payload: Partial<{
+      linkedProductId: number | null;
+      productName: string;
+      etsyUrl: string;
+      notes: string;
+      images: string[];
+      framingMode: PhotoPinFramingMode;
+      boardId: string | null;
+      boardName: string | null;
+      boardMatchingMode: PhotoBoardMatchingMode;
+      rotationOrder: PhotoRotationOrder;
+      dailyTime: string;
+      timezoneLabel: string;
+      startDate: string;
+      enabled: boolean;
+      autoPublish: boolean;
+    }>
+  ) =>
+    apiRequest<{ campaign: PhotoRotationCampaign }>(`/api/photo-rotations/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  runPhotoRotationNow: (id: number) =>
+    apiRequest<{
+      success: boolean;
+      summary: string;
+      published?: boolean;
+      campaign: PhotoRotationCampaign;
+      pin: ScheduledPhotoPin | null;
+    }>(`/api/photo-rotations/${id}/run`, { method: 'POST' }),
+
+  resetPhotoRotationCycle: (id: number) =>
+    apiRequest<{ campaign: PhotoRotationCampaign }>(`/api/photo-rotations/${id}/reset-cycle`, {
+      method: 'POST',
+    }),
+
+  deletePhotoRotation: (id: number) =>
+    apiRequest<{ deleted: boolean }>(`/api/photo-rotations/${id}`, { method: 'DELETE' }),
+
+  joinPhotoProductToLibrary: (payload: {
+    existingProductId?: number | null;
+    productName?: string;
+    etsyUrl?: string;
+    description?: string;
+    targetAudience?: string;
+    keywords?: string[];
+    boardId?: string | null;
+    boardName?: string | null;
+    images?: string[];
+    rotationIds?: number[];
+    pinIds?: number[];
+  }) =>
+    apiRequest<{
+      product: EtsyProduct;
+      createdNew: boolean;
+      linkedRotations: number;
+      linkedPins: number;
+      linkedCount: number;
+    }>('/api/photo-compartments/join-library', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 
   getPins: (status = 'all', productId?: number) => {
     const params = new URLSearchParams({ status });

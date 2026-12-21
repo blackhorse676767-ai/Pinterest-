@@ -10,22 +10,32 @@ import {
   addHistoryEntry,
   claimScheduledPhotoPinForPublishing,
   computeNextScheduledAtForSettings,
+  createScheduledPhotoPin,
   db,
   getAutomationSettings,
   getExistingPinsForProduct,
+  getPhotoRotationCampaignById,
   getPinById,
   getProductById,
   getRotationCycleState,
   getScheduledPhotoPinById,
+  listAllExistingPinTitles,
+  listDuePhotoRotationCampaigns,
   listDueScheduledPhotoPins,
   listHistory,
   markProductPromoted,
   normalizeContentHash,
+  pickNextPhotoIndexForRotation,
   recordPdfRotationAdvance,
+  recordPhotoRotationRun,
   recordScheduleSlotCompletion,
   selectNextFairProduct,
   selectRandomActiveProduct,
 } from './db.ts';
+import {
+  analyzeProductPhotosAndDraftPins,
+  preparePhotoPinAsset1000x1500,
+} from './photoPinAnalyzer.ts';
 import {
   areTitlesNearDuplicate,
   selectNextPdfWithAiRotationGuard,
@@ -794,6 +804,195 @@ export async function checkAndRunDuePhotoPins(): Promise<{
   }
 }
 
+let photoRotationSweepRunning = false;
+
+export async function runPhotoRotationCampaignById(
+  campaignId: number,
+  triggerSource: 'manual' | 'scheduler'
+): Promise<{
+  success: boolean;
+  summary: string;
+  pinId?: number;
+  published?: boolean;
+  error?: string;
+}> {
+  const campaign = getPhotoRotationCampaignById(campaignId);
+  if (!campaign) {
+    return { success: false, summary: 'Photo rotation campaign not found.', error: 'Photo rotation campaign not found.' };
+  }
+  if (campaign.images.length === 0) {
+    const err = 'This rotation campaign has no uploaded product photos.';
+    return { success: false, summary: err, error: err };
+  }
+
+  try {
+    const pick = pickNextPhotoIndexForRotation(campaign);
+    const chosenPhotoRaw = campaign.images[pick.chosenIndex];
+    const cleanChosenUrl = chosenPhotoRaw.startsWith('/media/')
+      ? chosenPhotoRaw.split('?')[0]
+      : chosenPhotoRaw;
+    const cleanAllUrls = campaign.images.map((u) => (u.startsWith('/media/') ? u.split('?')[0] : u));
+
+    const resolvedTz = resolveIanaTimeZone(campaign.timezoneLabel);
+    const todayInTz = getNowPartsInZone(resolvedTz).dateStr;
+
+    const pinterestStatus = await getPinterestStatus(campaign.boardMatchingMode === 'auto_match');
+    const aiResult = await analyzeProductPhotosAndDraftPins({
+      images: [cleanChosenUrl],
+      productName: campaign.productName || undefined,
+      etsyUrl: campaign.etsyUrl || undefined,
+      notes: campaign.notes || undefined,
+      campaignMode: 'single_pin',
+      photoOrderMode: 'ordered',
+      primaryImageIndex: 0,
+      availableBoards: pinterestStatus.boards,
+      boardMatchingMode: campaign.boardMatchingMode,
+      existingTitles: listAllExistingPinTitles(400),
+    });
+
+    const draft = aiResult.drafts[0];
+    const pinBoardId =
+      campaign.boardMatchingMode === 'auto_match'
+        ? draft.recommendedBoardId || campaign.boardId || pinterestStatus.selectedBoardId || null
+        : campaign.boardId || pinterestStatus.selectedBoardId || null;
+    const pinBoardName =
+      campaign.boardMatchingMode === 'auto_match'
+        ? draft.recommendedBoardName || campaign.boardName || pinterestStatus.selectedBoardName || null
+        : campaign.boardName ||
+          pinterestStatus.boards.find((b) => b.id === pinBoardId)?.name ||
+          (pinBoardId === pinterestStatus.selectedBoardId ? pinterestStatus.selectedBoardName : null);
+
+    const pinImagePath = await preparePhotoPinAsset1000x1500({
+      sourceImageUrl: cleanChosenUrl,
+      framingMode: campaign.framingMode,
+      headlineOverlay: draft.headlineOverlay,
+      productName: aiResult.analysis.detectedProductName || campaign.productName,
+    });
+
+    const savedPin = createScheduledPhotoPin({
+      campaignId: `rotation_${campaign.id}_cycle_${pick.nextCycleNumber}`,
+      linkedProductId: campaign.linkedProductId ?? null,
+      productName: aiResult.analysis.detectedProductName || campaign.productName || 'Featured Product',
+      productSummary: aiResult.analysis.productSummary,
+      targetAudience: aiResult.analysis.targetAudience,
+      etsyUrl: campaign.etsyUrl,
+      sourceImages: cleanAllUrls,
+      primaryImageUrl: cleanChosenUrl,
+      pinImagePath,
+      framingMode: campaign.framingMode,
+      headlineOverlay: draft.headlineOverlay,
+      seoTitle: draft.seoTitle,
+      seoDescription: draft.seoDescription,
+      keywords: draft.keywords,
+      hashtags: draft.hashtags,
+      boardId: pinBoardId,
+      boardName: pinBoardName,
+      scheduledDate: todayInTz,
+      scheduledTime: campaign.dailyTime,
+      timezoneLabel: resolvedTz,
+      status: 'draft',
+    });
+
+    let published = false;
+    let publishNote = 'saved as draft';
+
+    if (campaign.autoPublish) {
+      if (pinterestStatus.connected && pinBoardId) {
+        const pubRes = await publishScheduledPhotoPinToPinterest(savedPin, pinBoardId, pinBoardName);
+        if (pubRes.success) {
+          published = true;
+          publishNote = `published to board "${pinBoardName || 'Pinterest'}"${
+            pubRes.titleWarning ? ` (title note: ${pubRes.titleWarning})` : ''
+          }`;
+        } else {
+          publishNote = `auto-publish failed: ${pubRes.error || 'Unknown error'}`;
+        }
+      } else {
+        publishNote = 'saved as draft (connect Pinterest & select a board for auto-publish)';
+      }
+    }
+
+    const cycleNote = pick.cycleReset
+      ? `Cycle #${pick.nextCycleNumber} restarted`
+      : `Cycle #${pick.nextCycleNumber}`;
+    const summary = `${cycleNote} · Photo ${pick.chosenIndex + 1}/${campaign.images.length} ("${draft.seoTitle}") — ${publishNote}.`;
+
+    recordPhotoRotationRun({
+      id: campaign.id,
+      chosenIndex: pick.chosenIndex,
+      nextUsedIndices: pick.nextUsedIndices,
+      nextCycleNumber: pick.nextCycleNumber,
+      runDate: triggerSource === 'scheduler' ? todayInTz : null,
+      summary,
+    });
+
+    addHistoryEntry({
+      productId: campaign.linkedProductId,
+      productName: aiResult.analysis.detectedProductName || campaign.productName || 'Photo Rotation',
+      designConcept: `Daily Photo Rotation (${pick.chosenIndex + 1}/${campaign.images.length})`,
+      seoTitle: draft.seoTitle,
+      eventType: 'scheduler_run',
+      details: `${triggerSource === 'scheduler' ? 'Automatic daily photo rotation' : 'Manual photo rotation run'}: ${summary}`,
+    });
+
+    return { success: true, summary, pinId: savedPin.id, published };
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'Photo rotation failed.';
+    const resolvedTz = resolveIanaTimeZone(campaign.timezoneLabel);
+    const todayInTz = getNowPartsInZone(resolvedTz).dateStr;
+    if (triggerSource === 'scheduler') {
+      db.prepare(
+        `UPDATE photo_rotation_campaigns
+         SET last_run_at = datetime('now'),
+             last_run_date = ?,
+             last_run_summary = ?,
+             updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(todayInTz, `Error: ${errMsg}`, campaign.id);
+    } else {
+      db.prepare(
+        `UPDATE photo_rotation_campaigns
+         SET last_run_at = datetime('now'),
+             last_run_summary = ?,
+             updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(`Error: ${errMsg}`, campaign.id);
+    }
+    return { success: false, summary: errMsg, error: errMsg };
+  }
+}
+
+export async function checkAndRunDuePhotoRotations(): Promise<{
+  checked: number;
+  ranCount: number;
+  summaries: string[];
+}> {
+  if (photoRotationSweepRunning) {
+    return { checked: 0, ranCount: 0, summaries: [] };
+  }
+  const dueCampaigns = listDuePhotoRotationCampaigns(new Date());
+  if (dueCampaigns.length === 0) {
+    return { checked: 0, ranCount: 0, summaries: [] };
+  }
+
+  photoRotationSweepRunning = true;
+  let ranCount = 0;
+  const summaries: string[] = [];
+
+  try {
+    for (const campaign of dueCampaigns) {
+      const outcome = await runPhotoRotationCampaignById(campaign.id, 'scheduler');
+      if (outcome.success) {
+        ranCount += 1;
+      }
+      summaries.push(`Rotation "${campaign.productName || `#${campaign.id}`}": ${outcome.summary}`);
+    }
+    return { checked: dueCampaigns.length, ranCount, summaries };
+  } finally {
+    photoRotationSweepRunning = false;
+  }
+}
+
 export async function checkAndRunDueSchedule(): Promise<{
   ran: boolean;
   reason: string;
@@ -804,29 +1003,37 @@ export async function checkAndRunDueSchedule(): Promise<{
     return { checked: 0, published: 0, failed: 0, summaries: [] as string[] };
   });
 
+  const rotationOutcome = await checkAndRunDuePhotoRotations().catch((err) => {
+    console.error('Due photo rotations scheduler error:', err);
+    return { checked: 0, ranCount: 0, summaries: [] as string[] };
+  });
+
+  const backgroundSummaries = [...photoOutcome.summaries, ...rotationOutcome.summaries];
+  const anyBackgroundRan = photoOutcome.published > 0 || rotationOutcome.ranCount > 0;
+
   if (isSchedulerLocked()) {
     return {
-      ran: photoOutcome.published > 0,
-      reason: photoOutcome.published > 0 ? photoOutcome.summaries.join('; ') : 'Scheduled batch is already running.',
-      summary: photoOutcome.summaries.join('; ') || undefined,
+      ran: anyBackgroundRan,
+      reason: anyBackgroundRan ? backgroundSummaries.join('; ') : 'Scheduled batch is already running.',
+      summary: backgroundSummaries.join('; ') || undefined,
     };
   }
   const check = evaluateScheduleDue();
   if (!check.due) {
-    if (photoOutcome.published > 0 || photoOutcome.failed > 0) {
+    if (backgroundSummaries.length > 0) {
       return {
-        ran: photoOutcome.published > 0,
-        reason: photoOutcome.summaries.join('; '),
-        summary: photoOutcome.summaries.join('; '),
+        ran: anyBackgroundRan,
+        reason: backgroundSummaries.join('; '),
+        summary: backgroundSummaries.join('; '),
       };
     }
     return { ran: false, reason: check.reason };
   }
 
   const outcome = await runDailyAutomationCycle('scheduler', check.slotInfo);
-  const combinedSummaries = [...photoOutcome.summaries, outcome.summary].filter(Boolean);
+  const combinedSummaries = [...backgroundSummaries, outcome.summary].filter(Boolean);
   return {
-    ran: outcome.ran || photoOutcome.published > 0,
+    ran: outcome.ran || anyBackgroundRan,
     reason: outcome.ran
       ? check.slotInfo
         ? `Executed scheduled slot ${check.slotInfo.slotIndex + 1}/${check.slotInfo.totalSlots} (${check.slotInfo.slotTimePkt} ${check.tzShort}).`
@@ -843,13 +1050,15 @@ export function triggerDueScheduleTick(): {
 } {
   const duePhotos = listDueScheduledPhotoPins(new Date().toISOString());
   const hasDuePhotos = duePhotos.length > 0 && !photoPinSweepRunning;
+  const dueRotations = listDuePhotoRotationCampaigns(new Date());
+  const hasDueRotations = dueRotations.length > 0 && !photoRotationSweepRunning;
 
-  if (isSchedulerLocked() && !hasDuePhotos) {
+  if (isSchedulerLocked() && !hasDuePhotos && !hasDueRotations) {
     return { triggered: false, running: true, reason: 'Scheduled batch is already running.' };
   }
 
   const check = evaluateScheduleDue();
-  if (!check.due && !hasDuePhotos) {
+  if (!check.due && !hasDuePhotos && !hasDueRotations) {
     return { triggered: false, running: false, reason: check.reason };
   }
 
@@ -860,6 +1069,11 @@ export function triggerDueScheduleTick(): {
   const parts: string[] = [];
   if (hasDuePhotos) {
     parts.push(`Publishing ${duePhotos.length} due scheduled photo ${duePhotos.length === 1 ? 'pin' : 'pins'} in background`);
+  }
+  if (hasDueRotations) {
+    parts.push(
+      `Running ${dueRotations.length} daily photo rotation ${dueRotations.length === 1 ? 'campaign' : 'campaigns'} in background`
+    );
   }
   if (check.due) {
     parts.push(

@@ -7,23 +7,29 @@ import sharp from 'sharp';
 import { createServer as createViteServer } from 'vite';
 import {
   addHistoryEntry,
+  createPhotoRotationCampaign,
   createScheduledPhotoPin,
   db,
+  deletePhotoRotationCampaign,
   deleteScheduledPhotoPin,
   getAutomationSettings,
   getDashboardSummary,
+  getPhotoRotationCampaignById,
   getPinById,
   getProductById,
   getRotationQueue,
   getScheduledPhotoPinById,
   listAllExistingPinTitles,
   listHistory,
+  listPhotoRotationCampaigns,
   listPins,
   listProducts,
   listScheduledPhotoPins,
   PINS_DIR,
   resetPdfRotationCycle,
+  resetPhotoRotationCampaignCycle,
   updateAutomationSettings,
+  updatePhotoRotationCampaign,
   updateScheduledPhotoPin,
   UPLOADS_DIR,
 } from './server/db.ts';
@@ -57,10 +63,12 @@ import {
 } from './server/pinterest.ts';
 import {
   checkAndRunDuePhotoPins,
+  checkAndRunDuePhotoRotations,
   checkAndRunDueSchedule,
   ensurePinPassesQualityCheck,
   publishScheduledPhotoPinById,
   runDailyAutomationCycle,
+  runPhotoRotationCampaignById,
   runPinGenerationForProduct,
   startDailyScheduler,
   triggerDueScheduleTick,
@@ -84,6 +92,7 @@ import type {
   PhotoPinCampaignMode,
   PhotoPinFramingMode,
   PhotoPinStatus,
+  PhotoRotationOrder,
   PinStatus,
   ScheduleDateMode,
   ScheduleTimingMode,
@@ -647,6 +656,7 @@ async function startServer() {
 
         const saved = createScheduledPhotoPin({
           campaignId,
+          linkedProductId: linkedProduct ? linkedProduct.id : null,
           productName: aiResult.analysis.detectedProductName,
           productSummary: aiResult.analysis.productSummary,
           targetAudience: aiResult.analysis.targetAudience,
@@ -703,6 +713,7 @@ async function startServer() {
       }
 
       const body = req.body as Partial<{
+        linkedProductId: number | null;
         productName: string;
         etsyUrl: string;
         framingMode: PhotoPinFramingMode;
@@ -765,7 +776,15 @@ async function startServer() {
           ? 'draft'
           : existing.status;
 
+      const nextLinkedProductId =
+        body.linkedProductId === undefined
+          ? existing.linkedProductId ?? null
+          : body.linkedProductId && Number.isFinite(Number(body.linkedProductId))
+          ? getProductById(Number(body.linkedProductId))?.id ?? null
+          : null;
+
       const updated = updateScheduledPhotoPin(id, {
+        linkedProductId: nextLinkedProductId,
         productName: nextProductName,
         etsyUrl: nextUrl,
         ...(nextPinImagePath ? { pinImagePath: nextPinImagePath } : {}),
@@ -890,6 +909,413 @@ async function startServer() {
     const id = Number(req.params.id);
     const deleted = deleteScheduledPhotoPin(id);
     res.json({ deleted });
+  });
+
+  // Daily Automatic Photo Rotation Campaigns
+  app.get('/api/photo-rotations', requireOwnerAuth, (_req, res) => {
+    res.json({ campaigns: listPhotoRotationCampaigns() });
+  });
+
+  app.post('/api/photo-rotations', requireOwnerAuth, async (req, res) => {
+    try {
+      const {
+        linkedProductId,
+        productName,
+        etsyUrl,
+        notes,
+        images,
+        framingMode,
+        boardId,
+        boardName,
+        boardMatchingMode,
+        rotationOrder,
+        dailyTime,
+        timezoneLabel,
+        startDate,
+        enabled,
+        autoPublish,
+      } = req.body as {
+        linkedProductId?: number | null;
+        productName?: string;
+        etsyUrl?: string;
+        notes?: string;
+        images?: string[];
+        framingMode?: PhotoPinFramingMode;
+        boardId?: string | null;
+        boardName?: string | null;
+        boardMatchingMode?: PhotoBoardMatchingMode;
+        rotationOrder?: PhotoRotationOrder;
+        dailyTime?: string;
+        timezoneLabel?: string;
+        startDate?: string;
+        enabled?: boolean;
+        autoPublish?: boolean;
+      };
+
+      const cleanImages = Array.isArray(images)
+        ? images
+            .filter((img) => typeof img === 'string' && (img.startsWith('/media/uploads/') || isValidHttpUrl(img)))
+            .map((img) => (img.startsWith('/media/uploads/') ? img.split('?')[0] : img.trim()))
+            .slice(0, MAX_PHOTO_PIN_UPLOADS)
+        : [];
+
+      if (cleanImages.length === 0) {
+        res.status(400).json({ error: 'Upload at least 1 product photo to start an automatic rotation campaign.' });
+        return;
+      }
+
+      const linkedProduct =
+        typeof linkedProductId === 'number' && Number.isFinite(linkedProductId) && linkedProductId > 0
+          ? getProductById(linkedProductId)
+          : null;
+      const trimmedUrl =
+        typeof etsyUrl === 'string' && etsyUrl.trim() ? etsyUrl.trim() : linkedProduct?.etsyUrl || '';
+      if (trimmedUrl && !isValidHttpUrl(trimmedUrl)) {
+        res.status(400).json({ error: 'Product destination URL must start with https:// or http://' });
+        return;
+      }
+
+      const settings = getAutomationSettings();
+      const resolvedTz = resolveIanaTimeZone(timezoneLabel ?? settings.timezoneLabel);
+      const todayInTz = getNowPartsInZone(resolvedTz).dateStr;
+      const resolvedStartDate =
+        typeof startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(startDate.trim())
+          ? startDate.trim()
+          : todayInTz;
+      const resolvedDailyTime =
+        typeof dailyTime === 'string' && /^\d{2}:\d{2}$/.test(dailyTime.trim())
+          ? dailyTime.trim()
+          : settings.runTimeUtc || '19:00';
+      const resolvedFraming: PhotoPinFramingMode =
+        framingMode === 'cover_crop' || framingMode === 'headline_card' ? framingMode : 'contain_blur';
+      const resolvedBoardMatching: PhotoBoardMatchingMode =
+        boardMatchingMode === 'auto_match' ? 'auto_match' : 'selected';
+      const resolvedOrder: PhotoRotationOrder =
+        rotationOrder === 'random' ? 'random' : 'sequential';
+
+      const pinterestStatus = await getPinterestStatus(resolvedBoardMatching === 'auto_match');
+      const fallbackBoardId = linkedProduct?.boardId || null;
+      const fallbackBoardName = linkedProduct?.boardName || null;
+      const resolvedBoardId =
+        typeof boardId === 'string' && boardId.trim()
+          ? boardId.trim()
+          : fallbackBoardId || pinterestStatus.selectedBoardId || null;
+      const resolvedBoardName =
+        resolvedBoardId && typeof boardName === 'string' && boardName.trim()
+          ? boardName.trim()
+          : resolvedBoardId === fallbackBoardId && fallbackBoardName
+          ? fallbackBoardName
+          : resolvedBoardId === pinterestStatus.selectedBoardId
+          ? pinterestStatus.selectedBoardName
+          : pinterestStatus.boards.find((b) => b.id === resolvedBoardId)?.name || null;
+
+      const campaign = createPhotoRotationCampaign({
+        linkedProductId: linkedProduct ? linkedProduct.id : null,
+        productName: productName?.trim() || linkedProduct?.name || 'Rotating Product Campaign',
+        etsyUrl: trimmedUrl,
+        notes: typeof notes === 'string' ? notes.trim() : '',
+        images: cleanImages,
+        framingMode: resolvedFraming,
+        boardId: resolvedBoardId,
+        boardName: resolvedBoardName,
+        boardMatchingMode: resolvedBoardMatching,
+        rotationOrder: resolvedOrder,
+        dailyTime: resolvedDailyTime,
+        timezoneLabel: resolvedTz,
+        startDate: resolvedStartDate,
+        enabled: enabled !== false,
+        autoPublish: autoPublish !== false,
+      });
+
+      addHistoryEntry({
+        productId: campaign.linkedProductId,
+        productName: campaign.productName,
+        designConcept: `Daily Photo Rotation (${campaign.images.length} photos)`,
+        seoTitle: `Repeats daily at ${campaign.dailyTime} ${campaign.timezoneLabel}`,
+        eventType: 'generated',
+        details: `Created automatic daily photo rotation campaign with ${campaign.images.length} photos (${campaign.rotationOrder} cycle).`,
+      });
+
+      if (campaign.enabled) {
+        void checkAndRunDuePhotoRotations().catch(() => {});
+      }
+
+      res.status(201).json({ campaign });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to create rotation campaign.' });
+    }
+  });
+
+  app.patch('/api/photo-rotations/:id', requireOwnerAuth, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      const existing = getPhotoRotationCampaignById(id);
+      if (!existing) {
+        res.status(404).json({ error: 'Photo rotation campaign not found.' });
+        return;
+      }
+
+      const body = req.body as Partial<{
+        linkedProductId: number | null;
+        productName: string;
+        etsyUrl: string;
+        notes: string;
+        images: string[];
+        framingMode: PhotoPinFramingMode;
+        boardId: string | null;
+        boardName: string | null;
+        boardMatchingMode: PhotoBoardMatchingMode;
+        rotationOrder: PhotoRotationOrder;
+        dailyTime: string;
+        timezoneLabel: string;
+        startDate: string;
+        enabled: boolean;
+        autoPublish: boolean;
+      }>;
+
+      if (body.etsyUrl !== undefined && String(body.etsyUrl).trim() && !isValidHttpUrl(String(body.etsyUrl).trim())) {
+        res.status(400).json({ error: 'Destination URL must start with https:// or http://' });
+        return;
+      }
+      if (body.dailyTime !== undefined && !/^\d{2}:\d{2}$/.test(String(body.dailyTime).trim())) {
+        res.status(400).json({ error: 'Daily time must be HH:mm.' });
+        return;
+      }
+      if (body.startDate !== undefined && body.startDate && !/^\d{4}-\d{2}-\d{2}$/.test(String(body.startDate).trim())) {
+        res.status(400).json({ error: 'Start date must be YYYY-MM-DD.' });
+        return;
+      }
+
+      const nextLinkedProductId =
+        body.linkedProductId === undefined
+          ? undefined
+          : body.linkedProductId && Number.isFinite(Number(body.linkedProductId))
+          ? getProductById(Number(body.linkedProductId))?.id ?? null
+          : null;
+
+      const updated = updatePhotoRotationCampaign(id, {
+        ...(nextLinkedProductId !== undefined ? { linkedProductId: nextLinkedProductId } : {}),
+        ...(body.productName !== undefined ? { productName: String(body.productName).trim() } : {}),
+        ...(body.etsyUrl !== undefined ? { etsyUrl: String(body.etsyUrl).trim() } : {}),
+        ...(body.notes !== undefined ? { notes: String(body.notes).trim() } : {}),
+        ...(Array.isArray(body.images)
+          ? {
+              images: body.images
+                .filter((img) => typeof img === 'string' && (img.startsWith('/media/uploads/') || isValidHttpUrl(img)))
+                .slice(0, MAX_PHOTO_PIN_UPLOADS),
+            }
+          : {}),
+        ...(body.framingMode ? { framingMode: body.framingMode } : {}),
+        ...(body.boardId !== undefined ? { boardId: body.boardId } : {}),
+        ...(body.boardName !== undefined ? { boardName: body.boardName } : {}),
+        ...(body.boardMatchingMode ? { boardMatchingMode: body.boardMatchingMode } : {}),
+        ...(body.rotationOrder ? { rotationOrder: body.rotationOrder } : {}),
+        ...(body.dailyTime !== undefined ? { dailyTime: String(body.dailyTime).trim() } : {}),
+        ...(body.timezoneLabel !== undefined ? { timezoneLabel: body.timezoneLabel } : {}),
+        ...(body.startDate !== undefined ? { startDate: String(body.startDate).trim() } : {}),
+        ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+        ...(typeof body.autoPublish === 'boolean' ? { autoPublish: body.autoPublish } : {}),
+      });
+
+      if (updated?.enabled) {
+        void checkAndRunDuePhotoRotations().catch(() => {});
+      }
+
+      res.json({ campaign: updated });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to update rotation campaign.' });
+    }
+  });
+
+  app.post('/api/photo-rotations/:id/run', requireOwnerAuth, async (req, res) => {
+    try {
+      const id = Number(req.params.id);
+      const outcome = await runPhotoRotationCampaignById(id, 'manual');
+      const campaign = getPhotoRotationCampaignById(id);
+      if (!outcome.success) {
+        res.status(400).json({ error: outcome.error || outcome.summary, campaign });
+        return;
+      }
+      const createdPin = outcome.pinId ? getScheduledPhotoPinById(outcome.pinId) : null;
+      res.json({ success: true, summary: outcome.summary, published: outcome.published, campaign, pin: createdPin });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to run photo rotation.' });
+    }
+  });
+
+  app.post('/api/photo-rotations/:id/reset-cycle', requireOwnerAuth, (req, res) => {
+    const id = Number(req.params.id);
+    const campaign = resetPhotoRotationCampaignCycle(id);
+    if (!campaign) {
+      res.status(404).json({ error: 'Photo rotation campaign not found.' });
+      return;
+    }
+    res.json({ campaign });
+  });
+
+  app.delete('/api/photo-rotations/:id', requireOwnerAuth, (req, res) => {
+    const id = Number(req.params.id);
+    const deleted = deletePhotoRotationCampaign(id);
+    res.json({ deleted });
+  });
+
+  app.post('/api/photo-compartments/join-library', requireOwnerAuth, (req, res) => {
+    try {
+      const {
+        existingProductId,
+        productName,
+        etsyUrl,
+        description,
+        targetAudience,
+        keywords,
+        boardId,
+        boardName,
+        images,
+        rotationIds,
+        pinIds,
+      } = (req.body || {}) as {
+        existingProductId?: number | null;
+        productName?: string;
+        etsyUrl?: string;
+        description?: string;
+        targetAudience?: string;
+        keywords?: string[];
+        boardId?: string | null;
+        boardName?: string | null;
+        images?: string[];
+        rotationIds?: number[];
+        pinIds?: number[];
+      };
+
+      const cleanRotationIds = Array.isArray(rotationIds)
+        ? Array.from(new Set(rotationIds.map((v) => Number(v)).filter((n) => Number.isFinite(n) && n > 0)))
+        : [];
+      const cleanPinIds = Array.isArray(pinIds)
+        ? Array.from(new Set(pinIds.map((v) => Number(v)).filter((n) => Number.isFinite(n) && n > 0)))
+        : [];
+
+      let targetProduct = null;
+      let createdNew = false;
+
+      if (typeof existingProductId === 'number' && Number.isFinite(existingProductId) && existingProductId > 0) {
+        targetProduct = getProductById(existingProductId);
+        if (!targetProduct) {
+          res.status(404).json({ error: 'Selected Product Library item was not found.' });
+          return;
+        }
+        // If library product has no assigned board yet and compartment has one, fill it in
+        const cleanBoardId = typeof boardId === 'string' && boardId.trim() ? boardId.trim().slice(0, 120) : null;
+        const cleanBoardName =
+          cleanBoardId && typeof boardName === 'string' && boardName.trim()
+            ? boardName.trim().slice(0, 120)
+            : null;
+        if (!targetProduct.boardId && cleanBoardId) {
+          db.prepare(`UPDATE products SET board_id = ?, board_name = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(
+            cleanBoardId,
+            cleanBoardName,
+            targetProduct.id
+          );
+          targetProduct = getProductById(targetProduct.id);
+        }
+      } else {
+        const trimmedName = String(productName || '').trim();
+        const trimmedUrl = String(etsyUrl || '').trim();
+        const trimmedDescription = String(description || '').trim();
+
+        if (!trimmedName) {
+          res.status(400).json({ error: 'Product name is required to add to Product Library.' });
+          return;
+        }
+        if (!trimmedUrl || !isValidHttpUrl(trimmedUrl)) {
+          res.status(400).json({ error: 'A valid destination URL starting with https:// or http:// is required.' });
+          return;
+        }
+        if (!trimmedDescription) {
+          res.status(400).json({ error: 'A short product description is required.' });
+          return;
+        }
+
+        const cleanImages = Array.isArray(images)
+          ? Array.from(
+              new Set(
+                images
+                  .filter((img) => typeof img === 'string' && (img.startsWith('/media/uploads/') || isValidHttpUrl(img)))
+                  .map((img) => (img.startsWith('/media/uploads/') ? img.split('?')[0] : img.trim()))
+              )
+            ).slice(0, 6)
+          : [];
+        const cleanKeywords = Array.isArray(keywords)
+          ? Array.from(new Set(keywords.map((k) => String(k).trim()).filter(Boolean))).slice(0, 20)
+          : [];
+        const cleanBoardId = typeof boardId === 'string' && boardId.trim() ? boardId.trim().slice(0, 120) : null;
+        const cleanBoardName =
+          cleanBoardId && typeof boardName === 'string' && boardName.trim()
+            ? boardName.trim().slice(0, 120)
+            : null;
+
+        const info = db
+          .prepare(
+            `INSERT INTO products (name, etsy_url, description, images_json, pdf_pages_json, pdf_file_name, pdf_format, target_audience, keywords_json, board_id, board_name, is_active)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run(
+            trimmedName.slice(0, 160),
+            trimmedUrl,
+            trimmedDescription,
+            JSON.stringify(cleanImages),
+            JSON.stringify([]),
+            null,
+            'auto',
+            String(targetAudience || 'Digital planners & printable buyers').trim().slice(0, 240),
+            JSON.stringify(cleanKeywords),
+            cleanBoardId,
+            cleanBoardName,
+            1
+          );
+        targetProduct = getProductById(Number(info.lastInsertRowid));
+        createdNew = true;
+      }
+
+      if (!targetProduct) {
+        res.status(500).json({ error: 'Unable to load Product Library entry.' });
+        return;
+      }
+
+      let linkedRotations = 0;
+      for (const rotId of cleanRotationIds) {
+        const updated = updatePhotoRotationCampaign(rotId, { linkedProductId: targetProduct.id });
+        if (updated) linkedRotations += 1;
+      }
+
+      let linkedPins = 0;
+      for (const pinId of cleanPinIds) {
+        const updated = updateScheduledPhotoPin(pinId, { linkedProductId: targetProduct.id });
+        if (updated) linkedPins += 1;
+      }
+
+      addHistoryEntry({
+        productId: targetProduct.id,
+        productName: targetProduct.name,
+        designConcept: createdNew ? 'Joined New Library Product' : 'Linked Existing Library Product',
+        seoTitle: targetProduct.name,
+        eventType: 'generated',
+        details: `${
+          createdNew ? 'Added product from Photo Pin Studio to Product Library' : 'Linked Photo Pin Studio compartment to Product Library'
+        } (${linkedRotations} auto-rotation ${linkedRotations === 1 ? 'campaign' : 'campaigns'}, ${linkedPins} photo ${
+          linkedPins === 1 ? 'pin' : 'pins'
+        }).`,
+      });
+
+      res.status(createdNew ? 201 : 200).json({
+        product: targetProduct,
+        createdNew,
+        linkedRotations,
+        linkedPins,
+        linkedCount: linkedRotations + linkedPins,
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to join product with library.' });
+    }
   });
 
   // Design Gallery & Pin Actions
