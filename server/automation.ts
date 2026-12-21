@@ -276,18 +276,26 @@ export async function runPinGenerationForProduct(options: {
 
   const customRefUrl = options.referenceImageUrl?.trim() || null;
   const hasProductVisual = Boolean(customRefUrl || product.pdfPages.length > 0 || product.images.length > 0);
+  if (imageMode === 'original_photo' && !hasProductVisual) {
+    throw new Error(
+      `Original Photo mode needs at least 1 photo or PDF page on "${product.name}" (or upload a Reference Image).`
+    );
+  }
   const allowedModes = extractAllowedStyleModes(cleanCustomImagePrompt, hasProductVisual);
   const targetPages = Array.from({ length: count }, (_, idx) => ({
     pageLabel: customRefUrl ? 'Custom Reference Image' : pickedPages[idx]?.pageLabel ?? null,
     sourceUrl: customRefUrl || (pickedPages[idx]?.sourceUrl ?? null),
   }));
-  const pageStyleRecommendations = await recommendStylesForPdfPages({
-    product,
-    pages: targetPages,
-    allowedModes,
-    rotationOffset: existingSignatures.length,
-    allowAiVision: settings.autoQualityCheck !== false,
-  });
+  const pageStyleRecommendations =
+    imageMode === 'original_photo'
+      ? []
+      : await recommendStylesForPdfPages({
+          product,
+          pages: targetPages,
+          allowedModes,
+          rotationOffset: existingSignatures.length,
+          allowAiVision: settings.autoQualityCheck !== false,
+        });
   const conceptPlans: ConceptGenerationPlan[] = targetPages.map((pg, idx) => ({
     pageLabel: pg.pageLabel,
     sourceUrl: pg.sourceUrl,
@@ -297,14 +305,56 @@ export async function runPinGenerationForProduct(options: {
     styleFitReason: pageStyleRecommendations[idx]?.fitReason,
   }));
 
-  const analysis = await analyzeProductAndCreateConcepts(
-    product,
-    count,
-    existingSignatures,
-    conceptPlans,
-    cleanCustomImagePrompt,
-    { allowFallback: imageMode !== 'gemini_ai' }
-  );
+  let analysis = await (async () => {
+    if (imageMode !== 'original_photo') {
+      return analyzeProductAndCreateConcepts(
+        product,
+        count,
+        existingSignatures,
+        conceptPlans,
+        cleanCustomImagePrompt,
+        { allowFallback: imageMode !== 'gemini_ai' }
+      );
+    }
+
+    // Original Photo mode: analyze the exact selected photo(s) with AI Vision without creating any new image
+    const allExistingTitles = listAllExistingPinTitles(400);
+    const chosenUrls = targetPages
+      .map((p) => p.sourceUrl)
+      .filter((u): u is string => Boolean(u));
+    const uniqueSourceUrls = chosenUrls.length > 0 ? chosenUrls : product.images.slice(0, count);
+    const photoResult = await analyzeProductPhotosAndDraftPins({
+      images: uniqueSourceUrls,
+      productName: product.name,
+      etsyUrl: product.etsyUrl,
+      notes: product.description,
+      campaignMode: 'one_per_photo',
+      photoOrderMode: 'ordered',
+      existingTitles: allExistingTitles,
+    });
+
+    const accentPalette = ['#C84B78', '#3B6E5C', '#9E6240'];
+    const bgPalette = ['#FAF3EE', '#F1F7F4', '#FAF6F0'];
+    return {
+      sellingPoints:
+        photoResult.analysis.visualHighlights.length > 0
+          ? photoResult.analysis.visualHighlights.slice(0, 4)
+          : product.keywords.slice(0, 4),
+      concepts: photoResult.drafts.slice(0, count).map((draft, idx) => ({
+        conceptName: 'Original Photo Analysis',
+        conceptAngle: `AI analyzed ${targetPages[idx]?.pageLabel || 'product photo'} and kept the exact original image`,
+        visualPrompt: 'Original uploaded photo kept unmodified — no new image generated.',
+        headlineOverlay: draft.headlineOverlay,
+        subheadlineOverlay: photoResult.analysis.productSummary.slice(0, 110),
+        seoTitle: draft.seoTitle,
+        seoDescription: draft.seoDescription,
+        keywords: draft.keywords,
+        hashtags: draft.hashtags,
+        accentHex: accentPalette[idx % accentPalette.length],
+        bgTintHex: bgPalette[idx % bgPalette.length],
+      })),
+    };
+  })();
   const batchId = `batch_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
   let pinterestStatus = await getPinterestStatus(false);
   if (pinterestStatus.connected && (settings.boardSelectionMode === 'smart' || Boolean(product.boardId))) {
@@ -445,7 +495,9 @@ export async function runPinGenerationForProduct(options: {
       }
 
       const modeLabel =
-        imageMode === 'gemini_ai'
+        imageMode === 'original_photo'
+          ? 'Original Photo (No AI Image)'
+          : imageMode === 'gemini_ai'
           ? 'Gemini AI'
           : imageMode === 'cloudflare_ai'
           ? 'Cloudflare AI + Product'
@@ -455,7 +507,12 @@ export async function runPinGenerationForProduct(options: {
       const qaNote = imageOutcome.qualityReport
         ? `QA ${imageOutcome.qualityReport.score}/10`
         : null;
-      const mediumLabel = plan?.medium === 'paper' ? 'Printed Paper' : 'Tablet Mockup';
+      const mediumLabel =
+        imageMode === 'original_photo'
+          ? 'Exact Original Photo'
+          : plan?.medium === 'paper'
+          ? 'Printed Paper'
+          : 'Tablet Mockup';
       const metaParts = [
         modeLabel,
         mediumLabel,

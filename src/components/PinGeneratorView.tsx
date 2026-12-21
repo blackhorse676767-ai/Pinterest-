@@ -44,6 +44,7 @@ function readStoredString(key: string): string | null {
 function readStoredImageMode(): ImageSourceMode | null {
   const val = readStoredString(IMAGE_MODE_STORAGE_KEY);
   if (
+    val === 'original_photo' ||
     val === 'cloudflare_ai' ||
     val === 'pollinations_ai' ||
     val === 'editorial_composite' ||
@@ -420,8 +421,19 @@ export function PinGeneratorView({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-[#22181C]">1000×1500 Image Engine</label>
-                  <div className="mt-2 grid grid-cols-2 gap-1.5 rounded-lg bg-[#F5EDE6] p-1 sm:grid-cols-4">
+                  <label className="block text-xs font-semibold text-[#22181C]">Pin Image Engine</label>
+                  <div className="mt-2 grid grid-cols-2 gap-1.5 rounded-lg bg-[#F5EDE6] p-1 sm:grid-cols-5">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectImageMode('original_photo')}
+                      className={`rounded-md px-2 py-1.5 text-[11px] font-semibold transition-colors ${
+                        imageMode === 'original_photo'
+                          ? 'bg-white text-[#9D174D] shadow-xs'
+                          : 'text-[#6B5860] hover:text-[#22181C]'
+                      }`}
+                    >
+                      Original Photo
+                    </button>
                     <button
                       type="button"
                       onClick={() => handleSelectImageMode('editorial_composite')}
@@ -511,7 +523,9 @@ export function PinGeneratorView({
               )}
 
               <p className="text-xs leading-relaxed text-[#6B5860]">
-                {imageMode === 'gemini_ai'
+                {imageMode === 'original_photo'
+                  ? 'Original Photo mode does NOT generate any new image. AI only analyzes your exact uploaded photo to write unique SEO titles, descriptions, keywords, and hashtags, then saves and publishes that exact same photo to Pinterest.'
+                  : imageMode === 'gemini_ai'
                   ? 'Gemini AI generates a brand-new custom 1000×1500 studio image from your product listing.'
                   : imageMode === 'pollinations_ai'
                   ? 'Pollinations AI creates brand-new 1000×1500 studio desk scenes (using reference-image input on public URLs plus Vision-guided screen restoration and editorial typography).'
@@ -591,7 +605,12 @@ export function PinGeneratorView({
                 )}
               </div>
 
-              {/* Custom AI Image Prompt (Optional) */}
+              {/* Custom AI Image Prompt (Optional — hidden when publishing exact Original Photo) */}
+              {imageMode === 'original_photo' ? (
+                <div className="rounded-xl border border-[#DFC9D1] bg-[#FDF6F8] p-3.5 text-xs text-[#7F1D47]">
+                  <strong>Same Photo Mode Active:</strong> No new image will be generated and no text overlays or edits will be added. AI will only analyze your product photo (or Reference Image above) to craft unique Pinterest titles, descriptions, keywords, and hashtags.
+                </div>
+              ) : (
               <div className="rounded-xl border border-[#EAE0D8] bg-[#FCF9F6] p-3.5 space-y-2">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
@@ -659,6 +678,7 @@ export function PinGeneratorView({
                   className="w-full rounded-lg border border-[#DFD2C8] bg-white px-3 py-2 text-xs leading-relaxed text-[#22181C] placeholder:text-[#9A8890] focus:border-[#C83E6B] focus:outline-none disabled:opacity-60"
                 />
               </div>
+              )}
 
               {/* Auto-Publish Option */}
               <div className="flex items-center justify-between gap-4 rounded-xl border border-[#EAE0D8] bg-[#FAF6F2] p-3.5">
@@ -691,6 +711,16 @@ export function PinGeneratorView({
                   />
                 </button>
               </div>
+
+              {imageMode === 'original_photo' &&
+                activeProduct &&
+                !referenceImageUrl &&
+                activeProduct.images.length === 0 &&
+                activeProduct.pdfPages.length === 0 && (
+                <div className="rounded-lg border border-[#F3D0DC] bg-[#FDF6F8] p-3 text-xs text-[#7F1D47]">
+                  <strong>Photo Required:</strong> &ldquo;{activeProduct.name}&rdquo; has no uploaded photos yet. Upload a Reference Image above or add photos to this product in the Product Library first.
+                </div>
+              )}
 
               {imageMode === 'editorial_composite' &&
                 activeProduct &&
@@ -909,7 +939,9 @@ export function PinGeneratorView({
                       Concept {pin.conceptIndex} · {pin.conceptName}
                       {pin.sourcePageLabel ? ` · ${pin.sourcePageLabel}` : ''}
                       {pin.styleName ? ` · ${pin.styleName}` : ''} ·{' '}
-                      {pin.imageMode === 'cloudflare_ai'
+                      {pin.imageMode === 'original_photo'
+                        ? 'Original Photo'
+                        : pin.imageMode === 'cloudflare_ai'
                         ? 'Cloudflare AI'
                         : pin.imageMode === 'pollinations_ai'
                         ? 'Pollinations AI'

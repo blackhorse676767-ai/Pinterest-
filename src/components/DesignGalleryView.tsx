@@ -530,7 +530,15 @@ export function DesignGalleryView({
                   <ShieldCheck className={`h-3.5 w-3.5 ${checkingQuality ? 'animate-pulse' : ''}`} />
                   {checkingQuality ? 'Inspecting Image with AI...' : 'AI Check & Fix Image'}
                 </button>
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                  <button
+                    type="button"
+                    disabled={regenerating || checkingQuality}
+                    onClick={() => handleRegenerateImage('original_photo')}
+                    className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#E6C5D1] bg-[#FDF6F8] px-2 py-2 text-[11px] font-semibold text-[#9D174D] hover:bg-[#FCE4ED] disabled:opacity-50"
+                  >
+                    Original
+                  </button>
                   <button
                     type="button"
                     disabled={regenerating || checkingQuality}

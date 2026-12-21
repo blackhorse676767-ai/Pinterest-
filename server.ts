@@ -434,7 +434,9 @@ async function startServer() {
       };
 
       const resolvedMode: ImageSourceMode =
-        imageMode === 'editorial_composite'
+        imageMode === 'original_photo'
+          ? 'original_photo'
+          : imageMode === 'editorial_composite'
           ? 'editorial_composite'
           : imageMode === 'cloudflare_ai'
           ? 'cloudflare_ai'
@@ -1414,7 +1416,9 @@ async function startServer() {
         customImagePrompt?: string | null;
       };
       const mode: ImageSourceMode =
-        imageMode === 'editorial_composite'
+        imageMode === 'original_photo'
+          ? 'original_photo'
+          : imageMode === 'editorial_composite'
           ? 'editorial_composite'
           : imageMode === 'cloudflare_ai'
           ? 'cloudflare_ai'
@@ -1432,14 +1436,17 @@ async function startServer() {
       const randomPagePick = pickRandomPagesForProduct(product, 1, [pin.sourcePageLabel])[0];
       const hasVisual = Boolean(randomPagePick?.sourceUrl || product.pdfPages.length > 0 || product.images.length > 0);
       const allowedModes = extractAllowedStyleModes(effectiveCustomPrompt, hasVisual);
-      const regenFit = await recommendStylesForPdfPages({
-        product,
-        pages: [{ pageLabel: randomPagePick?.pageLabel ?? pin.sourcePageLabel, sourceUrl: randomPagePick?.sourceUrl ?? null }],
-        allowedModes,
-        rotationOffset: Math.floor(Math.random() * Math.max(1, allowedModes.length)),
-        allowAiVision: settings.autoQualityCheck !== false,
-        excludeMode: inferredStyleMode ?? null,
-      });
+      const regenFit =
+        mode === 'original_photo'
+          ? []
+          : await recommendStylesForPdfPages({
+              product,
+              pages: [{ pageLabel: randomPagePick?.pageLabel ?? pin.sourcePageLabel, sourceUrl: randomPagePick?.sourceUrl ?? null }],
+              allowedModes,
+              rotationOffset: Math.floor(Math.random() * Math.max(1, allowedModes.length)),
+              allowAiVision: settings.autoQualityCheck !== false,
+              excludeMode: inferredStyleMode ?? null,
+            });
       const resolvedStyleMode = regenFit[0]?.styleMode ?? inferredStyleMode;
       const imageOutcome = await generatePinImageWithQuality({
         product,

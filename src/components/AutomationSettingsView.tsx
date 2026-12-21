@@ -911,8 +911,20 @@ export function AutomationSettingsView({
 
           {/* Preferred Image Mode */}
           <div>
-            <label className="block text-xs font-semibold text-[#22181C]">Scheduled 1000×1500 Image Engine</label>
-            <div className="mt-2 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+            <label className="block text-xs font-semibold text-[#22181C]">Scheduled Pin Image Engine</label>
+            <div className="mt-2 grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+              <button
+                type="button"
+                onClick={() => setPreferredImageMode('original_photo')}
+                className={`rounded-xl border p-3 text-left text-xs transition-colors ${
+                  preferredImageMode === 'original_photo'
+                    ? 'border-[#C83E6B] bg-[#FDF2F6]'
+                    : 'border-[#EAE0D8] bg-[#FCF9F6]'
+                }`}
+              >
+                <div className="font-semibold text-[#22181C]">Original Photo</div>
+                <div className="mt-0.5 text-[#6B5860]">Same photo · AI titles only</div>
+              </button>
               <button
                 type="button"
                 onClick={() => setPreferredImageMode('editorial_composite')}
@@ -962,6 +974,12 @@ export function AutomationSettingsView({
                 <div className="mt-0.5 text-[#6B5860]">Requires billed Gemini image key</div>
               </button>
             </div>
+
+            {preferredImageMode === 'original_photo' && (
+              <div className="mt-3 rounded-xl border border-[#DFC9D1] bg-[#FDF6F8] p-3 text-xs text-[#7F1D47]">
+                <strong>Same Photo Schedule Active:</strong> Every scheduled run picks a product photo, uses AI only to analyze that photo and write a unique SEO title, description, keywords, and hashtags, and publishes the <strong>exact same photo</strong> to Pinterest without creating a new image.
+              </div>
+            )}
 
             {preferredImageMode === 'cloudflare_ai' && (
               <div className="mt-3 rounded-xl border border-[#EAE0D8] bg-[#FAF6F2] p-3 space-y-1.5">

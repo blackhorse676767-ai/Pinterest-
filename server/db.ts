@@ -1621,7 +1621,9 @@ export function getAutomationSettings(): AutomationSettings {
 
   const rawPreferred = String(row.preferred_image_mode || '');
   const preferredImageMode: ImageSourceMode =
-    rawPreferred === 'cloudflare_ai'
+    rawPreferred === 'original_photo'
+      ? 'original_photo'
+      : rawPreferred === 'cloudflare_ai'
       ? 'cloudflare_ai'
       : rawPreferred === 'pollinations_ai'
       ? 'pollinations_ai'
@@ -1798,7 +1800,9 @@ export function updateAutomationSettings(patch: Partial<{
       ? 'auto'
       : 'manual';
   const nextImageMode: ImageSourceMode =
-    patch.preferredImageMode === 'editorial_composite'
+    patch.preferredImageMode === 'original_photo'
+      ? 'original_photo'
+      : patch.preferredImageMode === 'editorial_composite'
       ? 'editorial_composite'
       : patch.preferredImageMode === 'cloudflare_ai'
       ? 'cloudflare_ai'

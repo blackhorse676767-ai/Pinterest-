@@ -1260,6 +1260,34 @@ export async function generatePinImageWithQuality(params: {
     (sourceImageUrl ? await resolveImageUrlToBuffer(sourceImageUrl) : null) ??
     (await resolveProductPreviewBuffer(product, Math.max(0, conceptIndex - 1)));
 
+  if (mode === 'original_photo') {
+    if (!resolvedSourceBuf) {
+      throw new Error(
+        'Original Photo mode requires at least one uploaded photo or PDF page on this product (or choose a Reference Image).'
+      );
+    }
+    const meta = await sharp(resolvedSourceBuf).metadata();
+    const isNativeJpeg = meta.format === 'jpeg';
+    const isNativePng = meta.format === 'png';
+    const exactExt = isNativeJpeg ? 'jpg' : 'png';
+    const exactFilename = `pin_${product.id}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.${exactExt}`;
+    const exactOutputPath = path.resolve(PINS_DIR, exactFilename);
+    if (!exactOutputPath.startsWith(PINS_DIR + path.sep)) {
+      throw new Error('Invalid pin output path.');
+    }
+    if (isNativeJpeg || isNativePng) {
+      fs.writeFileSync(exactOutputPath, resolvedSourceBuf);
+    } else {
+      await sharp(resolvedSourceBuf).rotate().png({ compressionLevel: 8 }).toFile(exactOutputPath);
+    }
+    return {
+      imagePath: `/media/pins/${exactFilename}`,
+      qualityReport: null,
+      styleNameUsed: 'Original Photo (Same Image)',
+      fellBackToEditorial: false,
+    };
+  }
+
   const fonts = getEditorialFonts();
   const accent = style.accentHex || concept.accentHex || '#C84B78';
   const bgTint = style.bgTintHex || concept.bgTintHex || '#FAF3EE';
