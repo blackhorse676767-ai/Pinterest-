@@ -49,6 +49,7 @@ interface PdfThumb {
 }
 
 const PDF_BATCH_SIZE = 8;
+const MAX_PRODUCT_LIBRARY_PHOTOS = 50;
 
 export function ProductLibraryView({ products, boards = [], onRefresh, onGenerateForProduct }: ProductLibraryViewProps) {
   const [modalOpen, setModalOpen] = useState(false);
@@ -56,6 +57,7 @@ export function ProductLibraryView({ products, boards = [], onRefresh, onGenerat
   const [form, setForm] = useState<ProductFormState>(emptyForm);
   const [submitting, setSubmitting] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null);
   const [uploadingPdf, setUploadingPdf] = useState(false);
   const [pdfExtractProgress, setPdfExtractProgress] = useState<{ done: number; total: number } | null>(null);
   const [pdfNotice, setPdfNotice] = useState<string | null>(null);
@@ -133,19 +135,22 @@ export function ProductLibraryView({ products, boards = [], onRefresh, onGenerat
   const handleFileUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
-    const remainingSlots = Math.max(0, 6 - form.images.length);
+    const remainingSlots = Math.max(0, MAX_PRODUCT_LIBRARY_PHOTOS - form.images.length);
     if (remainingSlots === 0) {
-      setError('You already have 6 images. Remove one before uploading another photo.');
+      setError(`You already have ${MAX_PRODUCT_LIBRARY_PHOTOS} photos. Remove one before uploading another photo.`);
       e.target.value = '';
       return;
     }
 
+    const toUpload = Array.from(files).slice(0, remainingSlots);
     setUploading(true);
+    setUploadProgress({ done: 0, total: toUpload.length });
     setError(null);
     setPdfNotice(null);
     try {
       const uploadedUrls: string[] = [];
-      for (const file of Array.from(files).slice(0, remainingSlots)) {
+      for (let i = 0; i < toUpload.length; i += 1) {
+        const file = toUpload[i];
         const dataUrl = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
           reader.onload = () => resolve(String(reader.result));
@@ -154,15 +159,20 @@ export function ProductLibraryView({ products, boards = [], onRefresh, onGenerat
         });
         const { url } = await api.uploadProductImage(dataUrl);
         uploadedUrls.push(url);
+        setUploadProgress({ done: i + 1, total: toUpload.length });
       }
       setForm((prev) => ({
         ...prev,
-        images: [...prev.images, ...uploadedUrls].slice(0, 6),
+        images: [...prev.images, ...uploadedUrls],
       }));
+      if (files.length > remainingSlots) {
+        setError(`Uploaded ${toUpload.length} photos (up to ${MAX_PRODUCT_LIBRARY_PHOTOS} photos per product).`);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Image upload failed.');
     } finally {
       setUploading(false);
+      setUploadProgress(null);
       e.target.value = '';
     }
   };
@@ -185,9 +195,9 @@ export function ProductLibraryView({ products, boards = [], onRefresh, onGenerat
   };
 
   const importPdfPages = async (session: PdfSession, pageNumbers: number[]) => {
-    const remainingSlots = Math.max(0, 6 - form.images.length);
+    const remainingSlots = Math.max(0, MAX_PRODUCT_LIBRARY_PHOTOS - form.images.length);
     if (remainingSlots === 0) {
-      setError('You already have 6 images. Remove one before importing PDF pages.');
+      setError(`You already have ${MAX_PRODUCT_LIBRARY_PHOTOS} photos. Remove one before importing PDF pages.`);
       return;
     }
     const pagesToImport = pageNumbers.slice(0, remainingSlots);
@@ -205,7 +215,7 @@ export function ProductLibraryView({ products, boards = [], onRefresh, onGenerat
       }
       setForm((prev) => ({
         ...prev,
-        images: [...prev.images, ...uploadedUrls].slice(0, 6),
+        images: [...prev.images, ...uploadedUrls],
       }));
       setPdfNotice(
         `Imported ${uploadedUrls.length} ${uploadedUrls.length === 1 ? 'page' : 'pages'} from "${session.fileName}".`
@@ -277,7 +287,7 @@ export function ProductLibraryView({ products, boards = [], onRefresh, onGenerat
         const { url } = await api.uploadProductImage(highResDataUrl);
         setForm((prev) => ({
           ...prev,
-          images: prev.images.length < 6 ? [...prev.images, url].slice(0, 6) : prev.images,
+          images: prev.images.length < MAX_PRODUCT_LIBRARY_PHOTOS ? [...prev.images, url] : prev.images,
           pdfPages: [url],
           pdfFileName: session.fileName,
         }));
@@ -298,13 +308,15 @@ export function ProductLibraryView({ products, boards = [], onRefresh, onGenerat
   };
 
   const togglePdfPageSelection = (pageNumber: number) => {
-    const remainingSlots = Math.max(0, 6 - form.images.length);
+    const remainingSlots = Math.max(0, MAX_PRODUCT_LIBRARY_PHOTOS - form.images.length);
     setSelectedPdfPages((prev) => {
       if (prev.includes(pageNumber)) {
         return prev.filter((p) => p !== pageNumber);
       }
       if (prev.length >= remainingSlots) {
-        setError(`You can import up to ${remainingSlots} more ${remainingSlots === 1 ? 'page' : 'pages'} (max 6 images total).`);
+        setError(
+          `You can import up to ${remainingSlots} more ${remainingSlots === 1 ? 'page' : 'pages'} (up to ${MAX_PRODUCT_LIBRARY_PHOTOS} photos total).`
+        );
         return prev;
       }
       setError(null);
@@ -322,7 +334,7 @@ export function ProductLibraryView({ products, boards = [], onRefresh, onGenerat
     setError(null);
     setForm((prev) => ({
       ...prev,
-      images: [...prev.images, trimmed].slice(0, 6),
+      images: [...prev.images, trimmed],
       imageUrlInput: '',
     }));
   };
@@ -686,16 +698,35 @@ export function ProductLibraryView({ products, boards = [], onRefresh, onGenerat
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-[#22181C]">
-                  Product Photos or PDF Pages (up to 6)
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="block text-xs font-semibold text-[#22181C]">
+                    Product Photos or PDF Pages ({form.images.length}/{MAX_PRODUCT_LIBRARY_PHOTOS})
+                  </label>
+                  {form.images.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setForm((prev) => ({ ...prev, images: [] }))}
+                      className="text-[11px] font-semibold text-[#C83E6B] hover:underline"
+                    >
+                      Clear All Photos
+                    </button>
+                  )}
+                </div>
                 <p className="mt-0.5 text-[11px] text-[#6B5860]">
-                  Upload mockup photos directly, or upload your PDF file to pick cover &amp; interior pages at crisp high resolution.
+                  Add up to {MAX_PRODUCT_LIBRARY_PHOTOS} mockup photos directly (saved with no 6-photo limit), or upload your PDF file to pick cover &amp; interior pages at crisp high resolution.
                 </p>
                 <div className="mt-2 flex flex-wrap items-center gap-2">
                   <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-[#DFD2C8] bg-[#FAF6F2] px-3.5 py-2 text-xs font-semibold text-[#22181C] hover:bg-[#F2EAE2]">
-                    <Upload className="h-3.5 w-3.5 text-[#C83E6B]" />
-                    {uploading ? 'Uploading Photos...' : 'Upload Photos'}
+                    {uploading ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#C83E6B]" />
+                    ) : (
+                      <Upload className="h-3.5 w-3.5 text-[#C83E6B]" />
+                    )}
+                    {uploading && uploadProgress
+                      ? `Uploading ${uploadProgress.done}/${uploadProgress.total}...`
+                      : uploading
+                      ? 'Uploading Photos...'
+                      : 'Upload Photos'}
                     <input
                       type="file"
                       accept="image/*"
@@ -764,7 +795,7 @@ export function ProductLibraryView({ products, boards = [], onRefresh, onGenerat
                           {pdfSession.fileName} ({pdfSession.numPages} pages)
                         </div>
                         <div className="text-[11px] text-[#6B5860]">
-                          Import all pages for random daily pins, or tap up to {Math.max(0, 6 - form.images.length)} specific pages below.
+                          Import all pages for random daily pins, or tap up to {Math.max(0, MAX_PRODUCT_LIBRARY_PHOTOS - form.images.length)} specific pages below.
                         </div>
                       </div>
                       <button
@@ -790,18 +821,24 @@ export function ProductLibraryView({ products, boards = [], onRefresh, onGenerat
                           ? `Extracting ${pdfExtractProgress.done} / ${pdfExtractProgress.total} pages...`
                           : `Use Entire PDF (${Math.min(60, pdfSession.numPages)} pages) for Random Daily Pins`}
                       </button>
-                      {Math.max(0, 6 - form.images.length) > 1 && (
+                      {Math.max(0, MAX_PRODUCT_LIBRARY_PHOTOS - form.images.length) > 1 && (
                         <button
                           type="button"
                           disabled={uploadingPdf}
                           onClick={() => {
-                            const count = Math.min(3, pdfSession.numPages, Math.max(0, 6 - form.images.length));
+                            const count = Math.min(
+                              3,
+                              pdfSession.numPages,
+                              Math.max(0, MAX_PRODUCT_LIBRARY_PHOTOS - form.images.length)
+                            );
                             const pages = Array.from({ length: count }, (_, i) => i + 1);
                             void importPdfPages(pdfSession, pages);
                           }}
                           className="rounded-lg border border-[#DFD2C8] bg-[#FAF6F2] px-3 py-2 text-[11px] font-semibold text-[#22181C] hover:bg-[#F2EAE2] disabled:opacity-50"
                         >
-                          Or Quick-Add First {Math.min(3, pdfSession.numPages, Math.max(0, 6 - form.images.length))} as Photos
+                          Or Quick-Add First{' '}
+                          {Math.min(3, pdfSession.numPages, Math.max(0, MAX_PRODUCT_LIBRARY_PHOTOS - form.images.length))}{' '}
+                          as Photos
                         </button>
                       )}
                     </div>
@@ -870,10 +907,13 @@ export function ProductLibraryView({ products, boards = [], onRefresh, onGenerat
                 )}
 
                 {form.images.length > 0 && (
-                  <div className="mt-3 grid grid-cols-3 gap-2.5 sm:grid-cols-6">
+                  <div className="mt-3 max-h-72 overflow-y-auto pr-1 grid grid-cols-4 gap-2.5 sm:grid-cols-6">
                     {form.images.map((img, idx) => (
                       <div key={`${img}-${idx}`} className="group relative aspect-square rounded-lg border border-[#EAE0D8] overflow-hidden bg-[#FAF6F2]">
                         <img src={img} alt={`Preview ${idx + 1}`} referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+                        <span className="absolute left-1 top-1 rounded bg-black/65 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-white">
+                          #{idx + 1}
+                        </span>
                         <button
                           type="button"
                           onClick={() =>
@@ -882,8 +922,8 @@ export function ProductLibraryView({ products, boards = [], onRefresh, onGenerat
                               images: prev.images.filter((_, i) => i !== idx),
                             }))
                           }
-                          aria-label="Remove image"
-                          className="absolute right-1 top-1 rounded-full bg-black/65 p-1 text-white opacity-90 hover:bg-black"
+                          aria-label={`Remove image ${idx + 1}`}
+                          className="absolute right-1 top-1 rounded-full bg-black/65 p-1 text-white opacity-90 hover:bg-[#B91C1C]"
                         >
                           <X className="h-3 w-3" />
                         </button>

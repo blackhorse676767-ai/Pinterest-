@@ -259,7 +259,6 @@ async function startServer() {
       ? images
           .filter((img) => typeof img === 'string' && (img.startsWith('/media/uploads/') || isValidHttpUrl(img)))
           .map((img) => (img.startsWith('/media/uploads/') ? img.split('?')[0] : img))
-          .slice(0, 6)
       : [];
     const cleanPdfPages = Array.isArray(pdfPages)
       ? pdfPages
@@ -337,7 +336,6 @@ async function startServer() {
         ? images
             .filter((img) => typeof img === 'string' && (img.startsWith('/media/uploads/') || isValidHttpUrl(img)))
             .map((img) => (img.startsWith('/media/uploads/') ? img.split('?')[0] : img))
-            .slice(0, 6)
         : existing.images.map((img) => (img.startsWith('/media/uploads/') ? img.split('?')[0] : img));
     const cleanPdfPages =
       pdfPages !== undefined
@@ -1242,7 +1240,7 @@ async function startServer() {
                   .filter((img) => typeof img === 'string' && (img.startsWith('/media/uploads/') || isValidHttpUrl(img)))
                   .map((img) => (img.startsWith('/media/uploads/') ? img.split('?')[0] : img.trim()))
               )
-            ).slice(0, 6)
+            )
           : [];
         const cleanKeywords = Array.isArray(keywords)
           ? Array.from(new Set(keywords.map((k) => String(k).trim()).filter(Boolean))).slice(0, 20)

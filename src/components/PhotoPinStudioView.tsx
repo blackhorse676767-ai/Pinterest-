@@ -1036,7 +1036,7 @@ function JoinLibraryModal({ compartment, products, boards, onClose, onSuccess }:
     [products, existingProductId]
   );
 
-  const previewImages = compartment.sampleImages.slice(0, 6);
+  const previewImages = compartment.sampleImages.slice(0, 50);
 
   const handleSubmit = async () => {
     setError(null);
@@ -1214,9 +1214,9 @@ function JoinLibraryModal({ compartment, products, boards, onClose, onSuccess }:
               {previewImages.length > 0 && (
                 <div className="space-y-1.5">
                   <div className="text-[11px] font-semibold text-[#22181C]">
-                    Photos Copied to Product Library ({previewImages.length}/6)
+                    Photos Copied to Product Library ({previewImages.length}/50)
                   </div>
-                  <div className="grid grid-cols-6 gap-2">
+                  <div className="grid grid-cols-6 gap-2 max-h-40 overflow-y-auto pr-1">
                     {previewImages.map((imgUrl, idx) => (
                       <div
                         key={`${imgUrl}-${idx}`}
@@ -1604,7 +1604,7 @@ export function PhotoPinStudioView({
       for (const img of imgs) {
         if (!img) continue;
         if (!entry.coverImage) entry.coverImage = img;
-        if (!entry.sampleImages.includes(img) && entry.sampleImages.length < 6) {
+        if (!entry.sampleImages.includes(img) && entry.sampleImages.length < 50) {
           entry.sampleImages.push(img);
         }
       }
