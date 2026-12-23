@@ -11,16 +11,10 @@ import type {
   HistoryEntry,
   ImageSourceMode,
   PdfPresentationFormat,
-  PhotoBoardMatchingMode,
-  PhotoPinFramingMode,
-  PhotoPinStatus,
-  PhotoRotationCampaign,
-  PhotoRotationOrder,
   PinStatus,
   PublishingMode,
   ScheduleDateMode,
   ScheduleTimingMode,
-  ScheduledPhotoPin,
 } from '../src/types.ts';
 import {
   clampCustomImagePrompt,
@@ -116,14 +110,10 @@ function createInMemoryDb(): AppDatabase {
   let nextProductId = 1;
   let nextPinId = 1;
   let nextHistoryId = 1;
-  let nextPhotoPinId = 1;
-  let nextPhotoRotationId = 1;
 
   const products: Record<string, unknown>[] = [];
   const pins: Record<string, unknown>[] = [];
   const pinHistory: Record<string, unknown>[] = [];
-  const scheduledPhotoPins: Record<string, unknown>[] = [];
-  const photoRotationCampaigns: Record<string, unknown>[] = [];
   const oauthStates = new Map<string, { state: string; redirect_uri: string; created_at_ms: number }>();
 
   const automationSettings: Record<string, unknown> = {
@@ -286,22 +276,6 @@ function createInMemoryDb(): AppDatabase {
           if (/^SELECT COUNT\(\*\) AS count FROM pins$/i.test(sql)) {
             return { count: pins.length };
           }
-          if (/^SELECT COUNT\(\*\) AS count FROM scheduled_photo_pins WHERE status = 'published'$/i.test(sql)) {
-            return { count: scheduledPhotoPins.filter((p) => p.status === 'published').length };
-          }
-          if (/^SELECT COUNT\(\*\) AS count FROM scheduled_photo_pins$/i.test(sql)) {
-            return { count: scheduledPhotoPins.length };
-          }
-          if (/^SELECT \* FROM scheduled_photo_pins WHERE id = \?$/i.test(sql)) {
-            const id = Number(params[0]);
-            const row = scheduledPhotoPins.find((p) => Number(p.id) === id);
-            return row ? { ...row } : undefined;
-          }
-          if (/^SELECT \* FROM photo_rotation_campaigns WHERE id = \?$/i.test(sql)) {
-            const id = Number(params[0]);
-            const row = photoRotationCampaigns.find((c) => Number(c.id) === id);
-            return row ? { ...row } : undefined;
-          }
           return null;
         },
         all(...params: unknown[]) {
@@ -367,35 +341,6 @@ function createInMemoryDb(): AppDatabase {
               .slice(0, limit)
               .map((r) => ({ ...r }));
           }
-          if (/^SELECT \* FROM scheduled_photo_pins WHERE status = 'scheduled' AND scheduled_at_utc IS NOT NULL AND scheduled_at_utc <= \?/i.test(sql)) {
-            const nowIso = String(params[0] ?? '');
-            return scheduledPhotoPins
-              .filter((p) => p.status === 'scheduled' && p.scheduled_at_utc && String(p.scheduled_at_utc) <= nowIso)
-              .sort((a, b) => String(a.scheduled_at_utc).localeCompare(String(b.scheduled_at_utc)) || Number(a.id) - Number(b.id))
-              .map((r) => ({ ...r }));
-          }
-          if (/^SELECT \* FROM scheduled_photo_pins\b/i.test(sql)) {
-            let filtered = [...scheduledPhotoPins];
-            if (sql.includes('status = ?')) {
-              const status = String(params[0] ?? '');
-              filtered = filtered.filter((p) => p.status === status);
-            }
-            return filtered
-              .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)) || Number(b.id) - Number(a.id))
-              .map((r) => ({ ...r }));
-          }
-          if (/^SELECT DISTINCT seo_title FROM scheduled_photo_pins\b/i.test(sql)) {
-            const seen = new Set<string>();
-            return [...scheduledPhotoPins]
-              .sort((a, b) => Number(b.id) - Number(a.id))
-              .filter((r) => {
-                const t = String(r.seo_title || '').trim();
-                if (!t || seen.has(t)) return false;
-                seen.add(t);
-                return true;
-              })
-              .map((r) => ({ seo_title: r.seo_title }));
-          }
           if (/^SELECT DISTINCT seo_title FROM pins\b/i.test(sql)) {
             const seen = new Set<string>();
             return [...pins]
@@ -419,17 +364,6 @@ function createInMemoryDb(): AppDatabase {
                 return true;
               })
               .map((r) => ({ seo_title: r.seo_title }));
-          }
-          if (/^SELECT \* FROM photo_rotation_campaigns WHERE enabled = 1\b/i.test(sql)) {
-            return [...photoRotationCampaigns]
-              .filter((c) => Number(c.enabled) === 1)
-              .sort((a, b) => Number(a.id) - Number(b.id))
-              .map((r) => ({ ...r }));
-          }
-          if (/^SELECT \* FROM photo_rotation_campaigns\b/i.test(sql)) {
-            return [...photoRotationCampaigns]
-              .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)) || Number(b.id) - Number(a.id))
-              .map((r) => ({ ...r }));
           }
           return [];
         },
@@ -558,95 +492,6 @@ function createInMemoryDb(): AppDatabase {
             });
             return { changes: 1, lastInsertRowid: id };
           }
-          if (/^INSERT INTO scheduled_photo_pins\b/i.test(sql)) {
-            const id = nextPhotoPinId++;
-            scheduledPhotoPins.push({
-              id,
-              campaign_id: params[0],
-              linked_product_id: params[1],
-              product_name: params[2],
-              product_summary: params[3],
-              target_audience: params[4],
-              etsy_url: params[5],
-              source_images_json: params[6],
-              primary_image_url: params[7],
-              pin_image_path: params[8],
-              framing_mode: params[9],
-              headline_overlay: params[10],
-              seo_title: params[11],
-              seo_description: params[12],
-              keywords_json: params[13],
-              hashtags_json: params[14],
-              board_id: params[15],
-              board_name: params[16],
-              scheduled_date: params[17],
-              scheduled_time: params[18],
-              timezone_label: params[19],
-              scheduled_at_utc: params[20],
-              status: params[21],
-              pinterest_pin_id: null,
-              pinterest_url: null,
-              publish_error: null,
-              created_at: nowSql(),
-              published_at: null,
-            });
-            return { changes: 1, lastInsertRowid: id };
-          }
-          if (/^DELETE FROM scheduled_photo_pins WHERE id = \?$/i.test(sql)) {
-            const id = Number(params[0]);
-            const before = scheduledPhotoPins.length;
-            for (let i = scheduledPhotoPins.length - 1; i >= 0; i--) {
-              if (Number(scheduledPhotoPins[i].id) === id) scheduledPhotoPins.splice(i, 1);
-            }
-            return { changes: before - scheduledPhotoPins.length, lastInsertRowid: 0 };
-          }
-          if (/^UPDATE scheduled_photo_pins SET status = 'publishing' WHERE id = \? AND status = 'scheduled'$/i.test(sql)) {
-            const id = Number(params[0]);
-            const row = scheduledPhotoPins.find((p) => Number(p.id) === id && p.status === 'scheduled');
-            if (!row) return { changes: 0, lastInsertRowid: 0 };
-            row.status = 'publishing';
-            return { changes: 1, lastInsertRowid: 0 };
-          }
-          if (/^INSERT INTO photo_rotation_campaigns\b/i.test(sql)) {
-            const id = nextPhotoRotationId++;
-            photoRotationCampaigns.push({
-              id,
-              linked_product_id: params[0],
-              product_name: params[1],
-              etsy_url: params[2],
-              notes: params[3],
-              images_json: params[4],
-              framing_mode: params[5],
-              board_id: params[6],
-              board_name: params[7],
-              board_matching_mode: params[8],
-              rotation_order: params[9],
-              daily_time: params[10],
-              timezone_label: params[11],
-              start_date: params[12],
-              enabled: params[13],
-              auto_publish: params[14],
-              used_photo_indices_json: '[]',
-              last_photo_index: null,
-              cycle_number: 1,
-              total_runs: 0,
-              last_run_date: null,
-              last_run_at: null,
-              last_run_summary: null,
-              next_scheduled_at: params[15],
-              created_at: nowSql(),
-              updated_at: nowSql(),
-            });
-            return { changes: 1, lastInsertRowid: id };
-          }
-          if (/^DELETE FROM photo_rotation_campaigns WHERE id = \?$/i.test(sql)) {
-            const id = Number(params[0]);
-            const before = photoRotationCampaigns.length;
-            for (let i = photoRotationCampaigns.length - 1; i >= 0; i--) {
-              if (Number(photoRotationCampaigns[i].id) === id) photoRotationCampaigns.splice(i, 1);
-            }
-            return { changes: before - photoRotationCampaigns.length, lastInsertRowid: 0 };
-          }
           const updateMatch = sql.match(/^UPDATE (\w+) SET (.+?) WHERE (.+)$/i);
           if (updateMatch) {
             const [, table, setClause, whereClause] = updateMatch;
@@ -668,20 +513,6 @@ function createInMemoryDb(): AppDatabase {
             if (table === 'pins' && /id = \?/i.test(whereClause)) {
               const targetId = Number(params[params.length - 1]);
               const row = pins.find((p) => Number(p.id) === targetId);
-              if (!row) return { changes: 0, lastInsertRowid: 0 };
-              applySetAssignments(row, setClause, params);
-              return { changes: 1, lastInsertRowid: 0 };
-            }
-            if (table === 'scheduled_photo_pins' && /id = \?/i.test(whereClause)) {
-              const targetId = Number(params[params.length - 1]);
-              const row = scheduledPhotoPins.find((p) => Number(p.id) === targetId);
-              if (!row) return { changes: 0, lastInsertRowid: 0 };
-              applySetAssignments(row, setClause, params);
-              return { changes: 1, lastInsertRowid: 0 };
-            }
-            if (table === 'photo_rotation_campaigns' && /id = \?/i.test(whereClause)) {
-              const targetId = Number(params[params.length - 1]);
-              const row = photoRotationCampaigns.find((c) => Number(c.id) === targetId);
               if (!row) return { changes: 0, lastInsertRowid: 0 };
               applySetAssignments(row, setClause, params);
               return { changes: 1, lastInsertRowid: 0 };
@@ -812,70 +643,6 @@ function initSqliteDb(): AppDatabase | null {
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
 
-      CREATE TABLE IF NOT EXISTS scheduled_photo_pins (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        campaign_id TEXT NOT NULL,
-        linked_product_id INTEGER,
-        product_name TEXT NOT NULL,
-        product_summary TEXT NOT NULL DEFAULT '',
-        target_audience TEXT NOT NULL DEFAULT '',
-        etsy_url TEXT NOT NULL DEFAULT '',
-        source_images_json TEXT NOT NULL DEFAULT '[]',
-        primary_image_url TEXT NOT NULL,
-        pin_image_path TEXT NOT NULL,
-        framing_mode TEXT NOT NULL DEFAULT 'contain_blur',
-        headline_overlay TEXT NOT NULL DEFAULT '',
-        seo_title TEXT NOT NULL,
-        seo_description TEXT NOT NULL,
-        keywords_json TEXT NOT NULL DEFAULT '[]',
-        hashtags_json TEXT NOT NULL DEFAULT '[]',
-        board_id TEXT,
-        board_name TEXT,
-        scheduled_date TEXT NOT NULL,
-        scheduled_time TEXT NOT NULL DEFAULT '19:00',
-        timezone_label TEXT NOT NULL DEFAULT 'Asia/Karachi',
-        scheduled_at_utc TEXT,
-        status TEXT NOT NULL DEFAULT 'draft',
-        pinterest_pin_id TEXT,
-        pinterest_url TEXT,
-        publish_error TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        published_at TEXT
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_scheduled_photo_pins_status ON scheduled_photo_pins(status);
-      CREATE INDEX IF NOT EXISTS idx_scheduled_photo_pins_due ON scheduled_photo_pins(status, scheduled_at_utc);
-
-      CREATE TABLE IF NOT EXISTS photo_rotation_campaigns (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        linked_product_id INTEGER,
-        product_name TEXT NOT NULL DEFAULT '',
-        etsy_url TEXT NOT NULL DEFAULT '',
-        notes TEXT NOT NULL DEFAULT '',
-        images_json TEXT NOT NULL DEFAULT '[]',
-        framing_mode TEXT NOT NULL DEFAULT 'contain_blur',
-        board_id TEXT,
-        board_name TEXT,
-        board_matching_mode TEXT NOT NULL DEFAULT 'selected',
-        rotation_order TEXT NOT NULL DEFAULT 'sequential',
-        daily_time TEXT NOT NULL DEFAULT '19:00',
-        timezone_label TEXT NOT NULL DEFAULT 'Asia/Karachi',
-        start_date TEXT NOT NULL,
-        enabled INTEGER NOT NULL DEFAULT 1,
-        auto_publish INTEGER NOT NULL DEFAULT 1,
-        used_photo_indices_json TEXT NOT NULL DEFAULT '[]',
-        last_photo_index INTEGER,
-        cycle_number INTEGER NOT NULL DEFAULT 1,
-        total_runs INTEGER NOT NULL DEFAULT 0,
-        last_run_date TEXT,
-        last_run_at TEXT,
-        last_run_summary TEXT,
-        next_scheduled_at TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_photo_rotation_enabled ON photo_rotation_campaigns(enabled);
     `);
 
     const alterStatements = [
@@ -907,7 +674,6 @@ function initSqliteDb(): AppDatabase | null {
       `ALTER TABLE automation_settings ADD COLUMN universal_prompt_v3_seeded INTEGER NOT NULL DEFAULT 0`,
       `ALTER TABLE automation_settings ADD COLUMN universal_prompt_v4_seeded INTEGER NOT NULL DEFAULT 0`,
       `ALTER TABLE automation_settings ADD COLUMN universal_prompt_v5_seeded INTEGER NOT NULL DEFAULT 0`,
-      `ALTER TABLE scheduled_photo_pins ADD COLUMN linked_product_id INTEGER`,
     ];
 
     for (const stmt of alterStatements) {
@@ -2073,10 +1839,6 @@ export function getDashboardSummary(): DashboardSummary {
   const totalPinsRow = db.prepare(`SELECT COUNT(*) AS count FROM pins`).get() as { count: number };
   const publishedPinsRow = db.prepare(`SELECT COUNT(*) AS count FROM pins WHERE status = 'published'`).get() as { count: number };
   const awaitingPinsRow = db.prepare(`SELECT COUNT(*) AS count FROM pins WHERE status = 'pending_approval'`).get() as { count: number };
-  const totalPhotoPinsRow = db.prepare(`SELECT COUNT(*) AS count FROM scheduled_photo_pins`).get() as { count: number };
-  const publishedPhotoPinsRow = db
-    .prepare(`SELECT COUNT(*) AS count FROM scheduled_photo_pins WHERE status = 'published'`)
-    .get() as { count: number };
 
   const cycleState = getRotationCycleState();
   const cycleView = getOrderedCycleQueue(
@@ -2098,8 +1860,8 @@ export function getDashboardSummary(): DashboardSummary {
   return {
     totalProducts: Number(totalProductsRow.count),
     activeProducts: Number(activeProductsRow.count),
-    totalPinsCreated: Number(totalPinsRow.count) + Number(totalPhotoPinsRow?.count ?? 0),
-    pinsPublished: Number(publishedPinsRow.count) + Number(publishedPhotoPinsRow?.count ?? 0),
+    totalPinsCreated: Number(totalPinsRow.count),
+    pinsPublished: Number(publishedPinsRow.count),
     pinsAwaitingApproval: Number(awaitingPinsRow.count),
     productsPromoted: Number(promotedProductsRow.count),
     nextScheduledPromotion: {
@@ -2119,284 +1881,6 @@ export function getDashboardSummary(): DashboardSummary {
   };
 }
 
-export function computePhotoPinScheduledAtUtc(
-  scheduledDate: string,
-  scheduledTime: string,
-  timeZone: string = DEFAULT_TIMEZONE
-): string | null {
-  const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(scheduledDate || '').trim());
-  const timeMatch = /^(\d{2}):(\d{2})$/.exec(String(scheduledTime || '').trim());
-  if (!dateMatch || !timeMatch) return null;
-  const year = Number(dateMatch[1]);
-  const monthIndex = Number(dateMatch[2]) - 1;
-  const day = Number(dateMatch[3]);
-  const hour = Number(timeMatch[1]);
-  const minute = Number(timeMatch[2]);
-  if (
-    !Number.isFinite(year) ||
-    !Number.isFinite(monthIndex) ||
-    monthIndex < 0 ||
-    monthIndex > 11 ||
-    !Number.isFinite(day) ||
-    day < 1 ||
-    day > 31 ||
-    !Number.isFinite(hour) ||
-    hour < 0 ||
-    hour > 23 ||
-    !Number.isFinite(minute) ||
-    minute < 0 ||
-    minute > 59
-  ) {
-    return null;
-  }
-  return zonedWallTimeToUtcDate(year, monthIndex, day, hour, minute, resolveIanaTimeZone(timeZone)).toISOString();
-}
-
-export function mapScheduledPhotoPinRow(row: Record<string, unknown>): ScheduledPhotoPin {
-  const rawSources = safeJsonParse<string[]>(row.source_images_json as string, []);
-  const framing = String(row.framing_mode || 'contain_blur');
-  const framingMode: PhotoPinFramingMode =
-    framing === 'cover_crop' || framing === 'headline_card' ? framing : 'contain_blur';
-  const rawStatus = String(row.status || 'draft');
-  const status: PhotoPinStatus =
-    rawStatus === 'scheduled' ||
-    rawStatus === 'publishing' ||
-    rawStatus === 'published' ||
-    rawStatus === 'failed'
-      ? rawStatus
-      : 'draft';
-
-  const rawPrimary = String(row.primary_image_url || '');
-  return {
-    id: Number(row.id),
-    campaignId: String(row.campaign_id),
-    linkedProductId:
-      row.linked_product_id !== null && row.linked_product_id !== undefined && Number(row.linked_product_id) > 0
-        ? Number(row.linked_product_id)
-        : null,
-    productName: String(row.product_name),
-    productSummary: String(row.product_summary ?? ''),
-    targetAudience: String(row.target_audience ?? ''),
-    etsyUrl: String(row.etsy_url ?? ''),
-    sourceImages: rawSources.map((img) => (img.startsWith('/media/') ? signMediaUrl(img) : img)),
-    primaryImageUrl: rawPrimary.startsWith('/media/') ? signMediaUrl(rawPrimary) : rawPrimary,
-    pinImagePath: signMediaUrl(String(row.pin_image_path)),
-    framingMode,
-    headlineOverlay: String(row.headline_overlay ?? ''),
-    seoTitle: String(row.seo_title ?? ''),
-    seoDescription: String(row.seo_description ?? ''),
-    keywords: safeJsonParse<string[]>(row.keywords_json as string, []),
-    hashtags: safeJsonParse<string[]>(row.hashtags_json as string, []),
-    boardId: row.board_id ? String(row.board_id) : null,
-    boardName: row.board_name ? String(row.board_name) : null,
-    scheduledDate: String(row.scheduled_date ?? ''),
-    scheduledTime: String(row.scheduled_time ?? '19:00'),
-    timezoneLabel: resolveIanaTimeZone(String(row.timezone_label || DEFAULT_TIMEZONE)),
-    scheduledAtUtc: row.scheduled_at_utc ? String(row.scheduled_at_utc) : null,
-    status,
-    pinterestPinId: row.pinterest_pin_id ? String(row.pinterest_pin_id) : null,
-    pinterestUrl: row.pinterest_url ? String(row.pinterest_url) : null,
-    publishError: row.publish_error ? String(row.publish_error) : null,
-    createdAt: String(row.created_at),
-    publishedAt: row.published_at ? String(row.published_at) : null,
-  };
-}
-
-export function listScheduledPhotoPins(status?: string): ScheduledPhotoPin[] {
-  const rows =
-    status && status !== 'all'
-      ? (db
-          .prepare(`SELECT * FROM scheduled_photo_pins WHERE status = ? ORDER BY created_at DESC, id DESC`)
-          .all(status) as Record<string, unknown>[])
-      : (db
-          .prepare(`SELECT * FROM scheduled_photo_pins ORDER BY created_at DESC, id DESC`)
-          .all() as Record<string, unknown>[]);
-  return rows.map(mapScheduledPhotoPinRow);
-}
-
-export function getScheduledPhotoPinById(id: number): ScheduledPhotoPin | null {
-  const row = db.prepare(`SELECT * FROM scheduled_photo_pins WHERE id = ?`).get(id) as
-    | Record<string, unknown>
-    | undefined;
-  return row ? mapScheduledPhotoPinRow(row) : null;
-}
-
-export function createScheduledPhotoPin(input: {
-  campaignId: string;
-  linkedProductId?: number | null;
-  productName: string;
-  productSummary: string;
-  targetAudience: string;
-  etsyUrl: string;
-  sourceImages: string[];
-  primaryImageUrl: string;
-  pinImagePath: string;
-  framingMode: PhotoPinFramingMode;
-  headlineOverlay: string;
-  seoTitle: string;
-  seoDescription: string;
-  keywords: string[];
-  hashtags: string[];
-  boardId: string | null;
-  boardName: string | null;
-  scheduledDate: string;
-  scheduledTime: string;
-  timezoneLabel: string;
-  status: PhotoPinStatus;
-}): ScheduledPhotoPin {
-  const resolvedTz = resolveIanaTimeZone(input.timezoneLabel);
-  const scheduledAtUtc = computePhotoPinScheduledAtUtc(input.scheduledDate, input.scheduledTime, resolvedTz);
-  const cleanSources = input.sourceImages.map((img) => (img.startsWith('/media/') ? img.split('?')[0] : img));
-  const cleanPrimary = input.primaryImageUrl.startsWith('/media/')
-    ? input.primaryImageUrl.split('?')[0]
-    : input.primaryImageUrl;
-  const cleanPinImage = input.pinImagePath.startsWith('/media/')
-    ? input.pinImagePath.split('?')[0]
-    : input.pinImagePath;
-
-  const info = db
-    .prepare(
-      `INSERT INTO scheduled_photo_pins (
-        campaign_id, linked_product_id, product_name, product_summary, target_audience, etsy_url,
-        source_images_json, primary_image_url, pin_image_path, framing_mode, headline_overlay,
-        seo_title, seo_description, keywords_json, hashtags_json,
-        board_id, board_name, scheduled_date, scheduled_time, timezone_label, scheduled_at_utc, status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
-      input.campaignId,
-      input.linkedProductId ?? null,
-      input.productName.trim(),
-      input.productSummary.trim(),
-      input.targetAudience.trim(),
-      input.etsyUrl.trim(),
-      JSON.stringify(cleanSources),
-      cleanPrimary,
-      cleanPinImage,
-      input.framingMode,
-      input.headlineOverlay.trim(),
-      input.seoTitle.trim(),
-      input.seoDescription.trim(),
-      JSON.stringify(input.keywords),
-      JSON.stringify(input.hashtags),
-      input.boardId,
-      input.boardName,
-      input.scheduledDate,
-      input.scheduledTime,
-      resolvedTz,
-      scheduledAtUtc,
-      input.status
-    );
-
-  return getScheduledPhotoPinById(Number(info.lastInsertRowid))!;
-}
-
-export function updateScheduledPhotoPin(
-  id: number,
-  patch: Partial<{
-    linkedProductId: number | null;
-    productName: string;
-    etsyUrl: string;
-    pinImagePath: string;
-    framingMode: PhotoPinFramingMode;
-    headlineOverlay: string;
-    seoTitle: string;
-    seoDescription: string;
-    keywords: string[];
-    hashtags: string[];
-    boardId: string | null;
-    boardName: string | null;
-    scheduledDate: string;
-    scheduledTime: string;
-    timezoneLabel: string;
-    status: PhotoPinStatus;
-    publishError: string | null;
-  }>
-): ScheduledPhotoPin | null {
-  const existing = getScheduledPhotoPinById(id);
-  if (!existing) return null;
-
-  const nextDate = patch.scheduledDate ?? existing.scheduledDate;
-  const nextTime = patch.scheduledTime ?? existing.scheduledTime;
-  const nextTz = resolveIanaTimeZone(patch.timezoneLabel ?? existing.timezoneLabel);
-  const nextAtUtc = computePhotoPinScheduledAtUtc(nextDate, nextTime, nextTz);
-  const nextPinPath = patch.pinImagePath
-    ? patch.pinImagePath.startsWith('/media/')
-      ? patch.pinImagePath.split('?')[0]
-      : patch.pinImagePath
-    : existing.pinImagePath.startsWith('/media/')
-    ? existing.pinImagePath.split('?')[0]
-    : existing.pinImagePath;
-
-  db.prepare(
-    `UPDATE scheduled_photo_pins
-     SET linked_product_id = ?,
-         product_name = ?,
-         etsy_url = ?,
-         pin_image_path = ?,
-         framing_mode = ?,
-         headline_overlay = ?,
-         seo_title = ?,
-         seo_description = ?,
-         keywords_json = ?,
-         hashtags_json = ?,
-         board_id = ?,
-         board_name = ?,
-         scheduled_date = ?,
-         scheduled_time = ?,
-         timezone_label = ?,
-         scheduled_at_utc = ?,
-         status = ?,
-         publish_error = ?
-     WHERE id = ?`
-  ).run(
-    patch.linkedProductId !== undefined ? patch.linkedProductId : existing.linkedProductId ?? null,
-    (patch.productName ?? existing.productName).trim(),
-    (patch.etsyUrl ?? existing.etsyUrl).trim(),
-    nextPinPath,
-    patch.framingMode ?? existing.framingMode,
-    (patch.headlineOverlay ?? existing.headlineOverlay).trim(),
-    (patch.seoTitle ?? existing.seoTitle).trim().slice(0, 100),
-    (patch.seoDescription ?? existing.seoDescription).trim(),
-    JSON.stringify(patch.keywords ?? existing.keywords),
-    JSON.stringify(patch.hashtags ?? existing.hashtags),
-    patch.boardId !== undefined ? patch.boardId : existing.boardId,
-    patch.boardName !== undefined ? patch.boardName : existing.boardName,
-    nextDate,
-    nextTime,
-    nextTz,
-    nextAtUtc,
-    patch.status ?? existing.status,
-    patch.publishError !== undefined ? patch.publishError : existing.publishError,
-    id
-  );
-
-  return getScheduledPhotoPinById(id);
-}
-
-export function deleteScheduledPhotoPin(id: number): boolean {
-  const res = db.prepare(`DELETE FROM scheduled_photo_pins WHERE id = ?`).run(id);
-  return res.changes > 0;
-}
-
-export function listDueScheduledPhotoPins(nowIsoUtc: string = new Date().toISOString()): ScheduledPhotoPin[] {
-  const rows = db
-    .prepare(
-      `SELECT * FROM scheduled_photo_pins
-       WHERE status = 'scheduled' AND scheduled_at_utc IS NOT NULL AND scheduled_at_utc <= ?
-       ORDER BY scheduled_at_utc ASC, id ASC`
-    )
-    .all(nowIsoUtc) as Record<string, unknown>[];
-  return rows.map(mapScheduledPhotoPinRow);
-}
-
-export function claimScheduledPhotoPinForPublishing(id: number): boolean {
-  const res = db
-    .prepare(`UPDATE scheduled_photo_pins SET status = 'publishing' WHERE id = ? AND status = 'scheduled'`)
-    .run(id);
-  return res.changes > 0;
-}
-
 export function listAllExistingPinTitles(limit = 500): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
@@ -2408,15 +1892,6 @@ export function listAllExistingPinTitles(limit = 500): string[] {
     seen.add(key);
     out.push(clean);
   };
-
-  try {
-    const photoRows = db
-      .prepare(`SELECT DISTINCT seo_title FROM scheduled_photo_pins WHERE seo_title IS NOT NULL ORDER BY id DESC LIMIT ?`)
-      .all(limit) as Array<{ seo_title?: string }>;
-    photoRows.forEach((r) => addRow(r.seo_title));
-  } catch {
-    // Ignore if table not initialized
-  }
 
   try {
     const pinRows = db
@@ -2437,398 +1912,5 @@ export function listAllExistingPinTitles(limit = 500): string[] {
   }
 
   return out;
-}
-
-function addDaysToYmd(ymd: string, days: number): string {
-  const m = ymd.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (!m) return ymd;
-  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + days));
-  return d.toISOString().slice(0, 10);
-}
-
-export function computeNextPhotoRotationRunUtc(params: {
-  enabled: boolean;
-  startDate: string;
-  dailyTime: string;
-  timezoneLabel: string;
-  lastRunDate: string | null;
-  now?: Date;
-}): string | null {
-  if (!params.enabled) return null;
-  const resolvedTz = resolveIanaTimeZone(params.timezoneLabel);
-  const now = params.now ?? new Date();
-  const nowParts = getNowPartsInZone(resolvedTz, now);
-
-  const timeMatch = String(params.dailyTime || '19:00').trim().match(/^(\d{2}):(\d{2})$/);
-  const targetHour = timeMatch ? Number(timeMatch[1]) : 19;
-  const targetMin = timeMatch ? Number(timeMatch[2]) : 0;
-  const targetTotalMinutes = targetHour * 60 + targetMin;
-
-  let targetDate = nowParts.dateStr;
-  if (params.startDate && params.startDate > nowParts.dateStr) {
-    targetDate = params.startDate;
-  } else if (params.lastRunDate === nowParts.dateStr || nowParts.totalMinutes >= targetTotalMinutes) {
-    targetDate = addDaysToYmd(nowParts.dateStr, 1);
-  }
-
-  return computePhotoPinScheduledAtUtc(targetDate, `${String(targetHour).padStart(2, '0')}:${String(targetMin).padStart(2, '0')}`, resolvedTz);
-}
-
-export function mapPhotoRotationCampaignRow(row: Record<string, unknown>): PhotoRotationCampaign {
-  const rawImages = safeJsonParse<string[]>(row.images_json as string, []);
-  const framing = String(row.framing_mode || 'contain_blur');
-  const framingMode: PhotoPinFramingMode =
-    framing === 'cover_crop' || framing === 'headline_card' ? framing : 'contain_blur';
-  const boardMatchingMode: PhotoBoardMatchingMode =
-    String(row.board_matching_mode || 'selected') === 'auto_match' ? 'auto_match' : 'selected';
-  const rotationOrder: PhotoRotationOrder =
-    String(row.rotation_order || 'sequential') === 'random' ? 'random' : 'sequential';
-  const usedRaw = safeJsonParse<number[]>(row.used_photo_indices_json as string, []);
-  const usedPhotoIndices = Array.isArray(usedRaw)
-    ? usedRaw.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 0 && n < rawImages.length)
-    : [];
-
-  return {
-    id: Number(row.id),
-    linkedProductId:
-      row.linked_product_id !== null && row.linked_product_id !== undefined && Number(row.linked_product_id) > 0
-        ? Number(row.linked_product_id)
-        : null,
-    productName: String(row.product_name ?? ''),
-    etsyUrl: String(row.etsy_url ?? ''),
-    notes: String(row.notes ?? ''),
-    images: rawImages.map((img) => (img.startsWith('/media/') ? signMediaUrl(img) : img)),
-    framingMode,
-    boardId: row.board_id ? String(row.board_id) : null,
-    boardName: row.board_name ? String(row.board_name) : null,
-    boardMatchingMode,
-    rotationOrder,
-    dailyTime: String(row.daily_time ?? '19:00'),
-    timezoneLabel: resolveIanaTimeZone(String(row.timezone_label || DEFAULT_TIMEZONE)),
-    startDate: String(row.start_date ?? ''),
-    enabled: Number(row.enabled) === 1,
-    autoPublish: Number(row.auto_publish) === 1,
-    usedPhotoIndices,
-    lastPhotoIndex:
-      row.last_photo_index !== null && row.last_photo_index !== undefined && Number(row.last_photo_index) >= 0
-        ? Number(row.last_photo_index)
-        : null,
-    cycleNumber: Math.max(1, Number(row.cycle_number || 1)),
-    totalRuns: Math.max(0, Number(row.total_runs || 0)),
-    lastRunDate: row.last_run_date ? String(row.last_run_date) : null,
-    lastRunAt: row.last_run_at ? String(row.last_run_at) : null,
-    lastRunSummary: row.last_run_summary ? String(row.last_run_summary) : null,
-    nextScheduledAt: row.next_scheduled_at ? String(row.next_scheduled_at) : null,
-    createdAt: String(row.created_at),
-    updatedAt: String(row.updated_at ?? row.created_at),
-  };
-}
-
-export function listPhotoRotationCampaigns(): PhotoRotationCampaign[] {
-  const rows = db
-    .prepare(`SELECT * FROM photo_rotation_campaigns ORDER BY created_at DESC, id DESC`)
-    .all() as Record<string, unknown>[];
-  return rows.map(mapPhotoRotationCampaignRow);
-}
-
-export function getPhotoRotationCampaignById(id: number): PhotoRotationCampaign | null {
-  const row = db.prepare(`SELECT * FROM photo_rotation_campaigns WHERE id = ?`).get(id) as
-    | Record<string, unknown>
-    | undefined;
-  return row ? mapPhotoRotationCampaignRow(row) : null;
-}
-
-export function createPhotoRotationCampaign(input: {
-  linkedProductId: number | null;
-  productName: string;
-  etsyUrl: string;
-  notes: string;
-  images: string[];
-  framingMode: PhotoPinFramingMode;
-  boardId: string | null;
-  boardName: string | null;
-  boardMatchingMode: PhotoBoardMatchingMode;
-  rotationOrder: PhotoRotationOrder;
-  dailyTime: string;
-  timezoneLabel: string;
-  startDate: string;
-  enabled: boolean;
-  autoPublish: boolean;
-}): PhotoRotationCampaign {
-  const resolvedTz = resolveIanaTimeZone(input.timezoneLabel);
-  const cleanImages = input.images
-    .map((img) => (img.startsWith('/media/') ? img.split('?')[0] : img.trim()))
-    .filter(Boolean)
-    .slice(0, 30);
-  const nextAt = computeNextPhotoRotationRunUtc({
-    enabled: input.enabled,
-    startDate: input.startDate,
-    dailyTime: input.dailyTime,
-    timezoneLabel: resolvedTz,
-    lastRunDate: null,
-  });
-
-  const info = db
-    .prepare(
-      `INSERT INTO photo_rotation_campaigns (
-        linked_product_id, product_name, etsy_url, notes, images_json,
-        framing_mode, board_id, board_name, board_matching_mode,
-        rotation_order, daily_time, timezone_label, start_date,
-        enabled, auto_publish, next_scheduled_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(
-      input.linkedProductId,
-      input.productName.trim(),
-      input.etsyUrl.trim(),
-      input.notes.trim(),
-      JSON.stringify(cleanImages),
-      input.framingMode,
-      input.boardId,
-      input.boardName,
-      input.boardMatchingMode,
-      input.rotationOrder,
-      input.dailyTime,
-      resolvedTz,
-      input.startDate,
-      input.enabled ? 1 : 0,
-      input.autoPublish ? 1 : 0,
-      nextAt
-    );
-
-  return getPhotoRotationCampaignById(Number(info.lastInsertRowid))!;
-}
-
-export function updatePhotoRotationCampaign(
-  id: number,
-  patch: Partial<{
-    linkedProductId: number | null;
-    productName: string;
-    etsyUrl: string;
-    notes: string;
-    images: string[];
-    framingMode: PhotoPinFramingMode;
-    boardId: string | null;
-    boardName: string | null;
-    boardMatchingMode: PhotoBoardMatchingMode;
-    rotationOrder: PhotoRotationOrder;
-    dailyTime: string;
-    timezoneLabel: string;
-    startDate: string;
-    enabled: boolean;
-    autoPublish: boolean;
-  }>
-): PhotoRotationCampaign | null {
-  const existing = getPhotoRotationCampaignById(id);
-  if (!existing) return null;
-
-  const nextTz = resolveIanaTimeZone(patch.timezoneLabel ?? existing.timezoneLabel);
-  const nextDailyTime = patch.dailyTime ?? existing.dailyTime;
-  const nextStartDate = patch.startDate ?? existing.startDate;
-  const nextEnabled = patch.enabled !== undefined ? patch.enabled : existing.enabled;
-  const rawNextImages = patch.images ?? existing.images;
-  const cleanImages = rawNextImages
-    .map((img) => (img.startsWith('/media/') ? img.split('?')[0] : img.trim()))
-    .filter(Boolean)
-    .slice(0, 30);
-
-  const clampedUsed = existing.usedPhotoIndices.filter((i) => i >= 0 && i < cleanImages.length);
-  const nextLastIdx =
-    existing.lastPhotoIndex !== null && existing.lastPhotoIndex < cleanImages.length
-      ? existing.lastPhotoIndex
-      : null;
-
-  const nextAt = computeNextPhotoRotationRunUtc({
-    enabled: nextEnabled,
-    startDate: nextStartDate,
-    dailyTime: nextDailyTime,
-    timezoneLabel: nextTz,
-    lastRunDate: existing.lastRunDate,
-  });
-
-  db.prepare(
-    `UPDATE photo_rotation_campaigns
-     SET linked_product_id = ?,
-         product_name = ?,
-         etsy_url = ?,
-         notes = ?,
-         images_json = ?,
-         framing_mode = ?,
-         board_id = ?,
-         board_name = ?,
-         board_matching_mode = ?,
-         rotation_order = ?,
-         daily_time = ?,
-         timezone_label = ?,
-         start_date = ?,
-         enabled = ?,
-         auto_publish = ?,
-         used_photo_indices_json = ?,
-         last_photo_index = ?,
-         next_scheduled_at = ?,
-         updated_at = datetime('now')
-     WHERE id = ?`
-  ).run(
-    patch.linkedProductId !== undefined ? patch.linkedProductId : existing.linkedProductId,
-    (patch.productName ?? existing.productName).trim(),
-    (patch.etsyUrl ?? existing.etsyUrl).trim(),
-    (patch.notes ?? existing.notes).trim(),
-    JSON.stringify(cleanImages),
-    patch.framingMode ?? existing.framingMode,
-    patch.boardId !== undefined ? patch.boardId : existing.boardId,
-    patch.boardName !== undefined ? patch.boardName : existing.boardName,
-    patch.boardMatchingMode ?? existing.boardMatchingMode,
-    patch.rotationOrder ?? existing.rotationOrder,
-    nextDailyTime,
-    nextTz,
-    nextStartDate,
-    nextEnabled ? 1 : 0,
-    (patch.autoPublish !== undefined ? patch.autoPublish : existing.autoPublish) ? 1 : 0,
-    JSON.stringify(clampedUsed),
-    nextLastIdx,
-    nextAt,
-    id
-  );
-
-  return getPhotoRotationCampaignById(id);
-}
-
-export function deletePhotoRotationCampaign(id: number): boolean {
-  const res = db.prepare(`DELETE FROM photo_rotation_campaigns WHERE id = ?`).run(id);
-  return res.changes > 0;
-}
-
-export function pickNextPhotoIndexForRotation(campaign: PhotoRotationCampaign): {
-  chosenIndex: number;
-  cycleReset: boolean;
-  nextUsedIndices: number[];
-  nextCycleNumber: number;
-} {
-  const total = campaign.images.length;
-  if (total <= 0) {
-    throw new Error('This photo rotation campaign has no photos left.');
-  }
-  if (total === 1) {
-    const cycleReset = campaign.usedPhotoIndices.includes(0);
-    return {
-      chosenIndex: 0,
-      cycleReset,
-      nextUsedIndices: [0],
-      nextCycleNumber: cycleReset ? campaign.cycleNumber + 1 : campaign.cycleNumber,
-    };
-  }
-
-  const usedSet = new Set(campaign.usedPhotoIndices.filter((i) => i >= 0 && i < total));
-  let candidates: number[] = [];
-  for (let i = 0; i < total; i++) {
-    if (!usedSet.has(i)) candidates.push(i);
-  }
-
-  let cycleReset = false;
-  let nextCycleNumber = campaign.cycleNumber;
-  if (candidates.length === 0) {
-    cycleReset = true;
-    nextCycleNumber = campaign.cycleNumber + 1;
-    usedSet.clear();
-    for (let i = 0; i < total; i++) {
-      if (i !== campaign.lastPhotoIndex) {
-        candidates.push(i);
-      }
-    }
-    if (candidates.length === 0) {
-      candidates = Array.from({ length: total }, (_, i) => i);
-    }
-  }
-
-  const chosenIndex =
-    campaign.rotationOrder === 'random'
-      ? candidates[crypto.randomInt(0, candidates.length)]
-      : candidates[0];
-
-  const nextUsedIndices = cycleReset ? [chosenIndex] : Array.from(new Set([...usedSet, chosenIndex]));
-  return { chosenIndex, cycleReset, nextUsedIndices, nextCycleNumber };
-}
-
-export function recordPhotoRotationRun(params: {
-  id: number;
-  chosenIndex: number;
-  nextUsedIndices: number[];
-  nextCycleNumber: number;
-  runDate: string | null;
-  summary: string;
-}): PhotoRotationCampaign | null {
-  const existing = getPhotoRotationCampaignById(params.id);
-  if (!existing) return null;
-
-  const effectiveRunDate = params.runDate ?? existing.lastRunDate;
-  const nextAt = computeNextPhotoRotationRunUtc({
-    enabled: existing.enabled,
-    startDate: existing.startDate,
-    dailyTime: existing.dailyTime,
-    timezoneLabel: existing.timezoneLabel,
-    lastRunDate: effectiveRunDate,
-  });
-
-  db.prepare(
-    `UPDATE photo_rotation_campaigns
-     SET used_photo_indices_json = ?,
-         last_photo_index = ?,
-         cycle_number = ?,
-         total_runs = ?,
-         last_run_date = ?,
-         last_run_at = datetime('now'),
-         last_run_summary = ?,
-         next_scheduled_at = ?,
-         updated_at = datetime('now')
-     WHERE id = ?`
-  ).run(
-    JSON.stringify(params.nextUsedIndices),
-    params.chosenIndex,
-    params.nextCycleNumber,
-    existing.totalRuns + 1,
-    effectiveRunDate,
-    params.summary,
-    nextAt,
-    params.id
-  );
-
-  return getPhotoRotationCampaignById(params.id);
-}
-
-export function resetPhotoRotationCampaignCycle(id: number): PhotoRotationCampaign | null {
-  const existing = getPhotoRotationCampaignById(id);
-  if (!existing) return null;
-
-  db.prepare(
-    `UPDATE photo_rotation_campaigns
-     SET used_photo_indices_json = '[]',
-         last_photo_index = NULL,
-         cycle_number = 1,
-         last_run_summary = 'Cycle reset — next run will start fresh from photo 1.',
-         updated_at = datetime('now')
-     WHERE id = ?`
-  ).run(id);
-
-  return getPhotoRotationCampaignById(id);
-}
-
-export function listDuePhotoRotationCampaigns(now: Date = new Date()): PhotoRotationCampaign[] {
-  const rows = db
-    .prepare(`SELECT * FROM photo_rotation_campaigns WHERE enabled = 1 ORDER BY id ASC`)
-    .all() as Record<string, unknown>[];
-  const campaigns = rows.map(mapPhotoRotationCampaignRow);
-
-  return campaigns.filter((c) => {
-    if (!c.enabled || c.images.length === 0) return false;
-    const tz = resolveIanaTimeZone(c.timezoneLabel);
-    const zoneNow = getNowPartsInZone(tz, now);
-    if (c.startDate && zoneNow.dateStr < c.startDate) return false;
-    if (c.lastRunDate === zoneNow.dateStr) return false;
-
-    const match = String(c.dailyTime || '19:00').trim().match(/^(\d{2}):(\d{2})$/);
-    if (!match) return false;
-    const targetMinutes = Number(match[1]) * 60 + Number(match[2]);
-    return zoneNow.totalMinutes >= targetMinutes;
-  });
 }
 
