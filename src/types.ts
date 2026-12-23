@@ -165,3 +165,17 @@ export interface DashboardSummary {
   pinterestConnected: boolean;
   selectedBoardName: string | null;
 }
+
+export interface PinterestWorkspaceAccount {
+  id: string;
+  name: string;
+  isDefault: boolean;
+  createdAt: string;
+  pinterestConnected: boolean;
+  pinterestUsername: string | null;
+  selectedBoardName: string | null;
+  productsCount: number;
+  activeProductsCount: number;
+  schedulerEnabled: boolean;
+  pinsPerDay: number;
+}

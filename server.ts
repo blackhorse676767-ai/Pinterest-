@@ -6,18 +6,26 @@ import crypto from 'node:crypto';
 import sharp from 'sharp';
 import { createServer as createViteServer } from 'vite';
 import {
+  accountExists,
   addHistoryEntry,
+  createAccount,
   db,
+  DEFAULT_ACCOUNT_ID,
+  deleteAccount,
   getAutomationSettings,
   getDashboardSummary,
   getPinById,
   getProductById,
   getRotationQueue,
+  isValidAccountId,
+  listAccounts,
   listHistory,
   listPins,
   listProducts,
   PINS_DIR,
+  renameAccount,
   resetPdfRotationCycle,
+  runWithAccount,
   setPdfRotationPlan,
   updateAutomationSettings,
   UPLOADS_DIR,
@@ -46,6 +54,7 @@ import {
   verifyAndRepairPublishedPinTitle,
 } from './server/pinterest.ts';
 import {
+  checkAndRunAllAccountsDueSchedules,
   checkAndRunDueSchedule,
   ensurePinPassesQualityCheck,
   runDailyAutomationCycle,
@@ -68,6 +77,7 @@ import type {
   ImageSourceMode,
   PdfPresentationFormat,
   PinStatus,
+  PinterestWorkspaceAccount,
   ScheduleDateMode,
   ScheduleTimingMode,
 } from './src/types.ts';
@@ -96,6 +106,33 @@ async function startServer() {
 
   app.set('trust proxy', true);
   app.use(express.json({ limit: '15mb' }));
+
+  // Bind isolated workspace database per request via X-Account-Id header (or ?accountId= for cron tick)
+  app.use('/api', (req, res, next) => {
+    if (
+      req.path.startsWith('/auth/') ||
+      req.path.startsWith('/accounts') ||
+      req.path.startsWith('/pinterest/callback')
+    ) {
+      next();
+      return;
+    }
+
+    const headerAccount =
+      typeof req.headers['x-account-id'] === 'string' ? req.headers['x-account-id'].trim() : '';
+    const queryAccount =
+      req.path === '/automation/tick' && typeof req.query.accountId === 'string'
+        ? req.query.accountId.trim()
+        : '';
+    const requestedAccountId = headerAccount || queryAccount || DEFAULT_ACCOUNT_ID;
+
+    if (!isValidAccountId(requestedAccountId) || !accountExists(requestedAccountId)) {
+      res.status(404).json({ error: 'Selected Pinterest account workspace was not found.' });
+      return;
+    }
+
+    runWithAccount(requestedAccountId, () => next());
+  });
 
   // Owner Authentication Endpoints (public)
   app.get('/api/auth/status', (req, res) => {
@@ -128,6 +165,89 @@ async function startServer() {
 
   app.post('/api/auth/logout', (_req, res) => {
     res.json({ ok: true });
+  });
+
+  // Multi-Account Pinterest Workspace Management
+  const buildAccountSummary = (acc: {
+    id: string;
+    name: string;
+    isDefault: boolean;
+    createdAt: string;
+  }): PinterestWorkspaceAccount =>
+    runWithAccount(acc.id, () => {
+      const authRow = db
+        .prepare(`SELECT access_token, username, selected_board_name FROM pinterest_auth WHERE id = 1`)
+        .get() as
+        | { access_token: string | null; username: string | null; selected_board_name: string | null }
+        | undefined;
+      const totalProdRow = db.prepare(`SELECT COUNT(*) AS count FROM products`).get() as { count: number };
+      const activeProdRow = db
+        .prepare(`SELECT COUNT(*) AS count FROM products WHERE is_active = 1`)
+        .get() as { count: number };
+      const auto = getAutomationSettings();
+      return {
+        id: acc.id,
+        name: acc.name,
+        isDefault: acc.isDefault,
+        createdAt: acc.createdAt,
+        pinterestConnected: Boolean(authRow?.access_token),
+        pinterestUsername: authRow?.username || null,
+        selectedBoardName: authRow?.selected_board_name || null,
+        productsCount: Number(totalProdRow?.count ?? 0),
+        activeProductsCount: Number(activeProdRow?.count ?? 0),
+        schedulerEnabled: auto.enabled,
+        pinsPerDay: auto.pinsPerDay,
+      };
+    });
+
+  app.get('/api/accounts', requireOwnerAuth, (_req, res) => {
+    const accounts = listAccounts().map(buildAccountSummary);
+    res.json({ accounts });
+  });
+
+  app.post('/api/accounts', requireOwnerAuth, (req, res) => {
+    try {
+      const { name } = (req.body || {}) as { name?: string };
+      const created = createAccount(name || '');
+      res.status(201).json({
+        account: buildAccountSummary(created),
+        accounts: listAccounts().map(buildAccountSummary),
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create account.' });
+    }
+  });
+
+  app.patch('/api/accounts/:id', requireOwnerAuth, (req, res) => {
+    try {
+      const id = String(req.params.id || '').trim();
+      const { name } = (req.body || {}) as { name?: string };
+      const updated = renameAccount(id, name || '');
+      if (!updated) {
+        res.status(404).json({ error: 'Account not found.' });
+        return;
+      }
+      res.json({
+        account: buildAccountSummary(updated),
+        accounts: listAccounts().map(buildAccountSummary),
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to rename account.' });
+    }
+  });
+
+  app.delete('/api/accounts/:id', requireOwnerAuth, (req, res) => {
+    try {
+      const id = String(req.params.id || '').trim();
+      const deleted = deleteAccount(id);
+      if (!deleted) {
+        res.status(404).json({ error: 'Account not found.' });
+        return;
+      }
+      res.json({ deleted: true, accounts: listAccounts().map(buildAccountSummary) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to delete account.' });
+    }
   });
 
   // Securely serve generated 1000x1500 pin images & uploaded product previews
@@ -869,14 +989,15 @@ async function startServer() {
       if (!code || !state) {
         throw new Error('Missing authorization code or state from Pinterest.');
       }
-      const { username } = await exchangePinterestCode(code, state);
+      const { username, accountId } = await exchangePinterestCode(code, state);
+      const targetAccountName = listAccounts().find((a) => a.id === accountId)?.name || 'Main Account';
       res.send(`<!doctype html><html><body style="font-family:sans-serif;padding:32px;background:#FAF6F2;color:#22181C;">
         <h2>Pinterest Connected${username ? ` (@${escapeHtml(username)})` : ''}</h2>
-        <p>Authorization successful. Redirecting back to BloomCraft Studio...</p>
+        <p>Saved to workspace: <strong>${escapeHtml(targetAccountName)}</strong>. Redirecting back to BloomCraft Studio...</p>
         <p><a href="/?pinterest=connected" style="color:#C83E6B;font-weight:600;">Return to BloomCraft Studio</a></p>
         <script>
           if (window.opener) {
-            window.opener.postMessage({ type: 'PINTEREST_OAUTH_SUCCESS' }, '*');
+            window.opener.postMessage({ type: 'PINTEREST_OAUTH_SUCCESS', accountId: ${JSON.stringify(accountId)} }, '*');
             window.close();
           } else {
             window.location.replace('/?pinterest=connected');
@@ -1020,6 +1141,12 @@ async function startServer() {
     }
     try {
       const wait = req.query.wait === '1' || req.query.wait === 'true';
+      const checkAll = req.query.all === '1' || req.query.all === 'true';
+      if (checkAll && wait) {
+        const allOutcome = await checkAndRunAllAccountsDueSchedules();
+        res.json({ ok: true, ...allOutcome, settings: getAutomationSettings() });
+        return;
+      }
       if (wait) {
         const outcome = await checkAndRunDueSchedule();
         res.json({ ok: true, ...outcome, settings: getAutomationSettings() });

@@ -11,10 +11,20 @@ import type {
   PinStatus,
   PinterestBoard,
   PinterestStatus,
+  PinterestWorkspaceAccount,
 } from './types';
 
 let ownerBearerToken: string | null = null;
 let onUnauthorizedHandler: (() => void) | null = null;
+let activeAccountId = 'default';
+
+export function setActiveAccountId(id: string): void {
+  activeAccountId = (id || 'default').trim() || 'default';
+}
+
+export function getActiveAccountId(): string {
+  return activeAccountId;
+}
 
 export function setAuthToken(token: string | null): void {
   ownerBearerToken = token;
@@ -31,6 +41,9 @@ async function apiRequest<T>(url: string, options?: RequestInit): Promise<T> {
   };
   if (ownerBearerToken) {
     headers.Authorization = `Bearer ${ownerBearerToken}`;
+  }
+  if (!url.startsWith('/api/auth/') && !url.startsWith('/api/accounts')) {
+    headers['X-Account-Id'] = activeAccountId;
   }
 
   const res = await fetch(url, {
@@ -79,6 +92,31 @@ export const api = {
       setAuthToken(null);
     }
   },
+
+  getAccounts: () => apiRequest<{ accounts: PinterestWorkspaceAccount[] }>('/api/accounts'),
+
+  createAccount: (name: string) =>
+    apiRequest<{ account: PinterestWorkspaceAccount; accounts: PinterestWorkspaceAccount[] }>('/api/accounts', {
+      method: 'POST',
+      body: JSON.stringify({ name }),
+    }),
+
+  renameAccount: (id: string, name: string) =>
+    apiRequest<{ account: PinterestWorkspaceAccount; accounts: PinterestWorkspaceAccount[] }>(
+      `/api/accounts/${encodeURIComponent(id)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ name }),
+      }
+    ),
+
+  deleteAccount: (id: string) =>
+    apiRequest<{ deleted: boolean; accounts: PinterestWorkspaceAccount[] }>(
+      `/api/accounts/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+      }
+    ),
 
   getDashboard: () => apiRequest<DashboardSummary>('/api/dashboard'),
 

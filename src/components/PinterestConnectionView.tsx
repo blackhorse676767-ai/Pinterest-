@@ -5,10 +5,17 @@ import type { PinterestStatus } from '../types';
 
 interface PinterestConnectionViewProps {
   status: PinterestStatus | null;
+  activeAccountName?: string;
   onRefresh: (includeBoards?: boolean) => Promise<void>;
+  onOAuthSuccessAccount?: (accountId: string) => Promise<void>;
 }
 
-export function PinterestConnectionView({ status, onRefresh }: PinterestConnectionViewProps) {
+export function PinterestConnectionView({
+  status,
+  activeAccountName,
+  onRefresh,
+  onOAuthSuccessAccount,
+}: PinterestConnectionViewProps) {
   const [connecting, setConnecting] = useState(false);
   const [loadingBoards, setLoadingBoards] = useState(false);
   const [savingBoard, setSavingBoard] = useState(false);
@@ -37,8 +44,13 @@ export function PinterestConnectionView({ status, onRefresh }: PinterestConnecti
       }
       if (event.data?.type === 'PINTEREST_OAUTH_SUCCESS') {
         setConnecting(false);
+        const targetId = typeof event.data.accountId === 'string' ? event.data.accountId : '';
         setFeedback({ type: 'success', message: 'Pinterest account connected successfully.' });
-        await onRefresh(true);
+        if (targetId && onOAuthSuccessAccount) {
+          await onOAuthSuccessAccount(targetId);
+        } else {
+          await onRefresh(true);
+        }
       } else if (event.data?.type === 'PINTEREST_OAUTH_ERROR') {
         setConnecting(false);
         setFeedback({ type: 'error', message: event.data.error || 'Pinterest authorization failed.' });
@@ -47,7 +59,7 @@ export function PinterestConnectionView({ status, onRefresh }: PinterestConnecti
 
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [onRefresh]);
+  }, [onRefresh, onOAuthSuccessAccount]);
 
   const handleConnect = async () => {
     setConnecting(true);
@@ -173,6 +185,7 @@ export function PinterestConnectionView({ status, onRefresh }: PinterestConnecti
             <div>
               <h2 className="font-display text-xl font-semibold text-[#22181C]">Pinterest OAuth & Board Selection</h2>
               <p className="mt-1 text-sm text-[#6B5860]">
+                {activeAccountName ? `Workspace: ${activeAccountName} — ` : ''}
                 Authorize your Pinterest Business or Creator account to publish approved 1000×1500 image pins directly via Pinterest API v5.
               </p>
             </div>

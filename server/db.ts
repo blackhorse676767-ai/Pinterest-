@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createRequire } from 'node:module';
 import type {
   AutomationSettings,
@@ -37,11 +38,15 @@ export const DATA_DIR = path.resolve(
 );
 export const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 export const PINS_DIR = path.join(DATA_DIR, 'pins');
+const WORKSPACES_DIR = path.join(DATA_DIR, 'workspaces');
 const DB_PATH = path.join(DATA_DIR, 'app.db');
+export const DEFAULT_ACCOUNT_ID = 'default';
+const ACCOUNT_ID_REGEX = /^[a-z0-9_-]{2,40}$/;
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 fs.mkdirSync(PINS_DIR, { recursive: true });
+fs.mkdirSync(WORKSPACES_DIR, { recursive: true });
 
 interface DbStatement {
   get(...params: unknown[]): unknown;
@@ -54,6 +59,7 @@ interface AppDatabase {
   exec(source: string): unknown;
   transaction<T extends (...args: unknown[]) => unknown>(fn: T): T;
   prepare(sql: string): DbStatement;
+  close?: () => void;
 }
 
 // MOCKED fallback — in-memory store used only if native better-sqlite3 cannot load
@@ -114,7 +120,10 @@ function createInMemoryDb(): AppDatabase {
   const products: Record<string, unknown>[] = [];
   const pins: Record<string, unknown>[] = [];
   const pinHistory: Record<string, unknown>[] = [];
-  const oauthStates = new Map<string, { state: string; redirect_uri: string; created_at_ms: number }>();
+  const oauthStates = new Map<string, { state: string; redirect_uri: string; account_id: string; created_at_ms: number }>();
+  const pinterestAccounts: Array<{ id: string; name: string; is_default: number; created_at: string }> = [
+    { id: DEFAULT_ACCOUNT_ID, name: 'Main Account', is_default: 1, created_at: nowSql() },
+  ];
 
   const automationSettings: Record<string, unknown> = {
     id: 1,
@@ -232,11 +241,16 @@ function createInMemoryDb(): AppDatabase {
           if (/^SELECT \* FROM pinterest_auth WHERE id = 1$/i.test(sql)) {
             return { ...pinterestAuth };
           }
-          if (/^SELECT state, redirect_uri FROM oauth_states WHERE state = \?/i.test(sql)) {
+          if (/^SELECT state, redirect_uri(?:, account_id)? FROM oauth_states WHERE state = \?/i.test(sql)) {
             const state = String(params[0] ?? '');
             const entry = oauthStates.get(state);
             if (!entry || Date.now() - entry.created_at_ms > 15 * 60 * 1000) return undefined;
-            return { state: entry.state, redirect_uri: entry.redirect_uri };
+            return { state: entry.state, redirect_uri: entry.redirect_uri, account_id: entry.account_id };
+          }
+          if (/^SELECT id, name, is_default, created_at FROM pinterest_accounts WHERE id = \?/i.test(sql)) {
+            const id = String(params[0] ?? '');
+            const found = pinterestAccounts.find((a) => a.id === id);
+            return found ? { ...found } : undefined;
           }
           if (/^SELECT \* FROM products WHERE id = \?$/i.test(sql)) {
             const id = Number(params[0]);
@@ -279,6 +293,11 @@ function createInMemoryDb(): AppDatabase {
           return null;
         },
         all(...params: unknown[]) {
+          if (/^SELECT id, name, is_default, created_at FROM pinterest_accounts/i.test(sql)) {
+            return [...pinterestAccounts]
+              .sort((a, b) => Number(b.is_default) - Number(a.is_default) || String(a.created_at).localeCompare(String(b.created_at)))
+              .map((r) => ({ ...r }));
+          }
           if (/^SELECT \* FROM products ORDER BY created_at DESC, id DESC$/i.test(sql)) {
             return [...products]
               .sort(
@@ -380,7 +399,44 @@ function createInMemoryDb(): AppDatabase {
           if (/^INSERT INTO oauth_states/i.test(sql)) {
             const state = String(params[0] ?? '');
             const redirectUri = String(params[1] ?? '');
-            oauthStates.set(state, { state, redirect_uri: redirectUri, created_at_ms: Date.now() });
+            const accountId = String(params[2] ?? DEFAULT_ACCOUNT_ID) || DEFAULT_ACCOUNT_ID;
+            oauthStates.set(state, { state, redirect_uri: redirectUri, account_id: accountId, created_at_ms: Date.now() });
+            return { changes: 1, lastInsertRowid: 0 };
+          }
+          if (/^INSERT OR IGNORE INTO pinterest_accounts/i.test(sql)) {
+            const id = String(params[0] ?? '');
+            if (!pinterestAccounts.some((a) => a.id === id)) {
+              pinterestAccounts.push({
+                id,
+                name: String(params[1] ?? 'Pinterest Account'),
+                is_default: Number(params[2] ?? 0),
+                created_at: nowSql(),
+              });
+              return { changes: 1, lastInsertRowid: 0 };
+            }
+            return { changes: 0, lastInsertRowid: 0 };
+          }
+          if (/^INSERT INTO pinterest_accounts/i.test(sql)) {
+            const id = String(params[0] ?? '');
+            pinterestAccounts.push({
+              id,
+              name: String(params[1] ?? 'Pinterest Account'),
+              is_default: Number(params[2] ?? 0),
+              created_at: nowSql(),
+            });
+            return { changes: 1, lastInsertRowid: 0 };
+          }
+          if (/^UPDATE pinterest_accounts SET name = \? WHERE id = \?/i.test(sql)) {
+            const row = pinterestAccounts.find((a) => a.id === String(params[1] ?? ''));
+            if (!row) return { changes: 0, lastInsertRowid: 0 };
+            row.name = String(params[0] ?? row.name);
+            return { changes: 1, lastInsertRowid: 0 };
+          }
+          if (/^DELETE FROM pinterest_accounts WHERE id = \?/i.test(sql)) {
+            const id = String(params[0] ?? '');
+            const idx = pinterestAccounts.findIndex((a) => a.id === id && !a.is_default);
+            if (idx === -1) return { changes: 0, lastInsertRowid: 0 };
+            pinterestAccounts.splice(idx, 1);
             return { changes: 1, lastInsertRowid: 0 };
           }
           if (/^DELETE FROM oauth_states WHERE datetime\(created_at\)/i.test(sql)) {
@@ -525,11 +581,11 @@ function createInMemoryDb(): AppDatabase {
   };
 }
 
-function initSqliteDb(): AppDatabase | null {
+function initSqliteDb(dbFilePath: string): AppDatabase | null {
   try {
     const require = createRequire(import.meta.url);
     const BetterSqlite3 = require('better-sqlite3') as new (filename: string) => AppDatabase;
-    const sqlite = new BetterSqlite3(DB_PATH);
+    const sqlite = new BetterSqlite3(dbFilePath);
     sqlite.pragma('journal_mode = WAL');
     sqlite.pragma('foreign_keys = ON');
 
@@ -640,6 +696,14 @@ function initSqliteDb(): AppDatabase | null {
       CREATE TABLE IF NOT EXISTS oauth_states (
         state TEXT PRIMARY KEY,
         redirect_uri TEXT NOT NULL,
+        account_id TEXT NOT NULL DEFAULT 'default',
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS pinterest_accounts (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        is_default INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
 
@@ -674,6 +738,7 @@ function initSqliteDb(): AppDatabase | null {
       `ALTER TABLE automation_settings ADD COLUMN universal_prompt_v3_seeded INTEGER NOT NULL DEFAULT 0`,
       `ALTER TABLE automation_settings ADD COLUMN universal_prompt_v4_seeded INTEGER NOT NULL DEFAULT 0`,
       `ALTER TABLE automation_settings ADD COLUMN universal_prompt_v5_seeded INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE oauth_states ADD COLUMN account_id TEXT NOT NULL DEFAULT 'default'`,
     ];
 
     for (const stmt of alterStatements) {
@@ -879,7 +944,167 @@ function initSqliteDb(): AppDatabase | null {
   }
 }
 
-export const db: AppDatabase = initSqliteDb() ?? createInMemoryDb();
+export const rootDb: AppDatabase = initSqliteDb(DB_PATH) ?? createInMemoryDb();
+rootDb
+  .prepare(`INSERT OR IGNORE INTO pinterest_accounts (id, name, is_default) VALUES (?, ?, 1)`)
+  .run(DEFAULT_ACCOUNT_ID, 'Main Account');
+
+const accountContext = new AsyncLocalStorage<string>();
+const accountDbMap = new Map<string, AppDatabase>();
+accountDbMap.set(DEFAULT_ACCOUNT_ID, rootDb);
+
+export function isValidAccountId(id: string): boolean {
+  return typeof id === 'string' && ACCOUNT_ID_REGEX.test(id);
+}
+
+function getWorkspaceDbPath(accountId: string): string {
+  if (!isValidAccountId(accountId) || accountId === DEFAULT_ACCOUNT_ID) {
+    return DB_PATH;
+  }
+  const resolved = path.resolve(WORKSPACES_DIR, `${accountId}.db`);
+  if (!resolved.startsWith(WORKSPACES_DIR + path.sep)) {
+    throw new Error('Invalid account workspace path.');
+  }
+  return resolved;
+}
+
+export function getCurrentAccountId(): string {
+  return accountContext.getStore() || DEFAULT_ACCOUNT_ID;
+}
+
+export function runWithAccount<T>(accountId: string, fn: () => T): T {
+  const safeId = isValidAccountId(accountId) ? accountId : DEFAULT_ACCOUNT_ID;
+  return accountContext.run(safeId, fn);
+}
+
+function getDbForAccount(accountId: string): AppDatabase {
+  const safeId = isValidAccountId(accountId) ? accountId : DEFAULT_ACCOUNT_ID;
+  const cached = accountDbMap.get(safeId);
+  if (cached) return cached;
+  const opened = initSqliteDb(getWorkspaceDbPath(safeId)) ?? createInMemoryDb();
+  accountDbMap.set(safeId, opened);
+  return opened;
+}
+
+export const db: AppDatabase = new Proxy({} as AppDatabase, {
+  get(_target, prop) {
+    const active = getDbForAccount(getCurrentAccountId());
+    const value = Reflect.get(active as unknown as object, prop);
+    return typeof value === 'function' ? value.bind(active) : value;
+  },
+});
+
+export interface AccountRegistryRow {
+  id: string;
+  name: string;
+  isDefault: boolean;
+  createdAt: string;
+}
+
+export function listAccounts(): AccountRegistryRow[] {
+  const rows = rootDb
+    .prepare(
+      `SELECT id, name, is_default, created_at
+       FROM pinterest_accounts
+       ORDER BY is_default DESC, created_at ASC`
+    )
+    .all() as Array<{ id: string; name: string; is_default: number; created_at: string }>;
+  if (!rows.length) {
+    return [{ id: DEFAULT_ACCOUNT_ID, name: 'Main Account', isDefault: true, createdAt: nowSql() }];
+  }
+  return rows.map((r) => ({
+    id: String(r.id),
+    name: String(r.name),
+    isDefault: Boolean(r.is_default),
+    createdAt: String(r.created_at),
+  }));
+}
+
+export function accountExists(accountId: string): boolean {
+  if (!isValidAccountId(accountId)) return false;
+  if (accountId === DEFAULT_ACCOUNT_ID) return true;
+  const row = rootDb
+    .prepare(`SELECT id, name, is_default, created_at FROM pinterest_accounts WHERE id = ?`)
+    .get(accountId);
+  return Boolean(row);
+}
+
+export function createAccount(rawName: string): AccountRegistryRow {
+  const name = String(rawName || '').trim().slice(0, 60);
+  if (!name) {
+    throw new Error('Account name is required.');
+  }
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 18);
+  const rand = crypto.randomBytes(4).toString('hex');
+  const id = slug ? `${slug}-${rand}` : `acc-${rand}`;
+  rootDb
+    .prepare(`INSERT INTO pinterest_accounts (id, name, is_default) VALUES (?, ?, 0)`)
+    .run(id, name);
+  // Lazily initialize its isolated database immediately
+  getDbForAccount(id);
+  return {
+    id,
+    name,
+    isDefault: false,
+    createdAt: nowSql(),
+  };
+}
+
+export function renameAccount(accountId: string, rawName: string): AccountRegistryRow | null {
+  if (!accountExists(accountId)) return null;
+  const name = String(rawName || '').trim().slice(0, 60);
+  if (!name) {
+    throw new Error('Account name is required.');
+  }
+  rootDb.prepare(`UPDATE pinterest_accounts SET name = ? WHERE id = ?`).run(name, accountId);
+  const row = rootDb
+    .prepare(`SELECT id, name, is_default, created_at FROM pinterest_accounts WHERE id = ?`)
+    .get(accountId) as { id: string; name: string; is_default: number; created_at: string } | undefined;
+  return row
+    ? {
+        id: String(row.id),
+        name: String(row.name),
+        isDefault: Boolean(row.is_default),
+        createdAt: String(row.created_at),
+      }
+    : null;
+}
+
+export function deleteAccount(accountId: string): boolean {
+  if (!isValidAccountId(accountId) || accountId === DEFAULT_ACCOUNT_ID) {
+    throw new Error('The primary Main Account cannot be deleted.');
+  }
+  if (!accountExists(accountId)) return false;
+
+  const existingDb = accountDbMap.get(accountId);
+  if (existingDb?.close) {
+    try {
+      existingDb.close();
+    } catch {
+      // Ignore close error
+    }
+  }
+  accountDbMap.delete(accountId);
+
+  const dbPath = getWorkspaceDbPath(accountId);
+  for (const suffix of ['', '-wal', '-shm']) {
+    const target = `${dbPath}${suffix}`;
+    if (target.startsWith(WORKSPACES_DIR + path.sep) && fs.existsSync(target)) {
+      try {
+        fs.unlinkSync(target);
+      } catch {
+        // Ignore cleanup error
+      }
+    }
+  }
+
+  const res = rootDb.prepare(`DELETE FROM pinterest_accounts WHERE id = ?`).run(accountId);
+  return res.changes > 0;
+}
 
 function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
   if (!raw) return fallback;

@@ -14,7 +14,8 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { api, setOnUnauthorized } from './api';
+import { api, setActiveAccountId as setApiActiveAccountId, setOnUnauthorized } from './api';
+import { AccountSwitcher } from './components/AccountSwitcher';
 import { AutomationSettingsView } from './components/AutomationSettingsView';
 import { DashboardView } from './components/DashboardView';
 import { DesignGalleryView } from './components/DesignGalleryView';
@@ -30,7 +31,27 @@ import type {
   GeneratedPin,
   HistoryEntry,
   PinterestStatus,
+  PinterestWorkspaceAccount,
 } from './types';
+
+const ACTIVE_ACCOUNT_STORAGE_KEY = 'bloomcraft_active_account_id';
+
+function readStoredAccountId(): string {
+  try {
+    const val = window.localStorage.getItem(ACTIVE_ACCOUNT_STORAGE_KEY);
+    return val && val.trim() ? val.trim() : 'default';
+  } catch {
+    return 'default';
+  }
+}
+
+function writeStoredAccountId(id: string): void {
+  try {
+    window.localStorage.setItem(ACTIVE_ACCOUNT_STORAGE_KEY, id);
+  } catch {
+    // Ignore storage quota or privacy-mode errors
+  }
+}
 
 type TabId = 'dashboard' | 'products' | 'generator' | 'gallery' | 'automation' | 'pinterest' | 'history';
 
@@ -61,6 +82,13 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [loading, setLoading] = useState(true);
 
+  const [accounts, setAccounts] = useState<PinterestWorkspaceAccount[]>([]);
+  const [activeAccountId, setActiveAccountId] = useState<string>(() => {
+    const stored = typeof window !== 'undefined' ? readStoredAccountId() : 'default';
+    setApiActiveAccountId(stored);
+    return stored;
+  });
+
   const [dashboard, setDashboard] = useState<DashboardSummary | null>(null);
   const [products, setProducts] = useState<EtsyProduct[]>([]);
   const [rotationQueue, setRotationQueue] = useState<EtsyProduct[]>([]);
@@ -70,33 +98,57 @@ export default function App() {
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [preselectedProductId, setPreselectedProductId] = useState<number | null>(null);
 
-  const refreshAll = useCallback(async (includeBoards = false) => {
-    setLoading(true);
-    try {
-      const [dashRes, prodRes, pinsRes, autoRes, pinStatusRes, histRes] = await Promise.all([
-        api.getDashboard(),
-        api.getProducts(),
-        api.getPins('all'),
-        api.getAutomation(),
-        api.getPinterestStatus(includeBoards),
-        api.getHistory(120),
-      ]);
-      setDashboard(dashRes);
-      setProducts(prodRes.products);
-      setRotationQueue(prodRes.rotationQueue);
-      setPins(pinsRes.pins);
-      setAutomation(autoRes.settings);
-      setPinterest(pinStatusRes);
-      setHistory(histRes.history);
-    } finally {
-      setLoading(false);
-    }
+  const fetchWorkspaceData = useCallback(async (includeBoards: boolean) => {
+    const [dashRes, prodRes, pinsRes, autoRes, pinStatusRes, histRes] = await Promise.all([
+      api.getDashboard(),
+      api.getProducts(),
+      api.getPins('all'),
+      api.getAutomation(),
+      api.getPinterestStatus(includeBoards),
+      api.getHistory(120),
+    ]);
+    setDashboard(dashRes);
+    setProducts(prodRes.products);
+    setRotationQueue(prodRes.rotationQueue);
+    setPins(pinsRes.pins);
+    setAutomation(autoRes.settings);
+    setPinterest(pinStatusRes);
+    setHistory(histRes.history);
   }, []);
 
+  const refreshAll = useCallback(
+    async (includeBoards = false) => {
+      setLoading(true);
+      try {
+        const accountsRes = await api.getAccounts();
+        setAccounts(accountsRes.accounts);
+
+        const currentTarget = activeAccountId;
+        const exists = accountsRes.accounts.some((a) => a.id === currentTarget);
+        const resolvedId = exists ? currentTarget : 'default';
+        setApiActiveAccountId(resolvedId);
+        if (!exists) {
+          setActiveAccountId('default');
+          writeStoredAccountId('default');
+        }
+
+        await fetchWorkspaceData(includeBoards);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [activeAccountId, fetchWorkspaceData]
+  );
+
   const refreshPinterest = useCallback(async (includeBoards = true) => {
-    const [status, dash] = await Promise.all([api.getPinterestStatus(includeBoards), api.getDashboard()]);
+    const [status, dash, accountsRes] = await Promise.all([
+      api.getPinterestStatus(includeBoards),
+      api.getDashboard(),
+      api.getAccounts(),
+    ]);
     setPinterest(status);
     setDashboard(dash);
+    setAccounts(accountsRes.accounts);
   }, []);
 
   useEffect(() => {
@@ -187,6 +239,7 @@ export default function App() {
 
   const handleLogout = async () => {
     await api.logout();
+    setAccounts([]);
     setDashboard(null);
     setProducts([]);
     setRotationQueue([]);
@@ -200,6 +253,80 @@ export default function App() {
       source: prev?.source ?? 'claimed',
     }));
   };
+
+  const handleSelectAccount = useCallback(
+    async (id: string) => {
+      setApiActiveAccountId(id);
+      setActiveAccountId(id);
+      writeStoredAccountId(id);
+      setPreselectedProductId(null);
+      setMobileMenuOpen(false);
+      setLoading(true);
+      try {
+        await fetchWorkspaceData(true);
+        const accountsRes = await api.getAccounts();
+        setAccounts(accountsRes.accounts);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [fetchWorkspaceData]
+  );
+
+  const handleCreateAccount = useCallback(
+    async (name: string) => {
+      const res = await api.createAccount(name);
+      setAccounts(res.accounts);
+      setApiActiveAccountId(res.account.id);
+      setActiveAccountId(res.account.id);
+      writeStoredAccountId(res.account.id);
+      setPreselectedProductId(null);
+      setMobileMenuOpen(false);
+      setLoading(true);
+      try {
+        await fetchWorkspaceData(true);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [fetchWorkspaceData]
+  );
+
+  const handleRenameAccount = useCallback(async (id: string, name: string) => {
+    const res = await api.renameAccount(id, name);
+    setAccounts(res.accounts);
+  }, []);
+
+  const handleDeleteAccount = useCallback(
+    async (id: string) => {
+      const res = await api.deleteAccount(id);
+      setAccounts(res.accounts);
+      if (id === activeAccountId) {
+        setApiActiveAccountId('default');
+        setActiveAccountId('default');
+        writeStoredAccountId('default');
+        setPreselectedProductId(null);
+        setLoading(true);
+        try {
+          await fetchWorkspaceData(true);
+        } finally {
+          setLoading(false);
+        }
+      }
+    },
+    [activeAccountId, fetchWorkspaceData]
+  );
+
+  const handleOAuthSuccessAccount = useCallback(
+    async (accountId: string) => {
+      if (accountId && accountId !== activeAccountId) {
+        await handleSelectAccount(accountId);
+        return;
+      }
+      await refreshPinterest(true);
+    },
+    [activeAccountId, handleSelectAccount, refreshPinterest]
+  );
 
   const handleNavigate = (tab: TabId) => {
     setActiveTab(tab);
@@ -396,6 +523,7 @@ export default function App() {
   }
 
   const activeNav = NAV_ITEMS.find((n) => n.id === activeTab)!;
+  const activeAccount = accounts.find((a) => a.id === activeAccountId) || accounts[0] || null;
 
   return (
     <div className="min-h-screen bg-[#FAF6F2] text-[#22181C] flex flex-col lg:flex-row">
@@ -413,7 +541,18 @@ export default function App() {
           </span>
         </div>
 
-        <nav className="flex-1 space-y-1 px-3 py-5" aria-label="Primary navigation">
+        <AccountSwitcher
+          accounts={accounts}
+          activeAccountId={activeAccountId}
+          onSelectAccount={(id) => {
+            void handleSelectAccount(id);
+          }}
+          onCreateAccount={handleCreateAccount}
+          onRenameAccount={handleRenameAccount}
+          onDeleteAccount={handleDeleteAccount}
+        />
+
+        <nav className="flex-1 space-y-1 px-3 py-4 overflow-y-auto" aria-label="Primary navigation">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
@@ -490,7 +629,18 @@ export default function App() {
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <nav className="flex-1 space-y-1 p-3">
+            <AccountSwitcher
+              accounts={accounts}
+              activeAccountId={activeAccountId}
+              onSelectAccount={(id) => {
+                void handleSelectAccount(id);
+              }}
+              onCreateAccount={handleCreateAccount}
+              onRenameAccount={handleRenameAccount}
+              onDeleteAccount={handleDeleteAccount}
+              compact
+            />
+            <nav className="flex-1 space-y-1 p-3 overflow-y-auto">
               {NAV_ITEMS.map((item) => {
                 const Icon = item.icon;
                 const isActive = activeTab === item.id;
@@ -628,7 +778,12 @@ export default function App() {
           )}
 
           {activeTab === 'pinterest' && (
-            <PinterestConnectionView status={pinterest} onRefresh={refreshPinterest} />
+            <PinterestConnectionView
+              status={pinterest}
+              activeAccountName={activeAccount?.name}
+              onRefresh={refreshPinterest}
+              onOAuthSuccessAccount={handleOAuthSuccessAccount}
+            />
           )}
 
           {activeTab === 'history' && <HistoryView history={history} timeZone={automation?.timezoneLabel} />}

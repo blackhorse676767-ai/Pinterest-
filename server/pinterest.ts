@@ -4,7 +4,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import type { GeneratedPin, PinterestBoard, PinterestStatus } from '../src/types.ts';
 import { signMediaUrl } from './auth.ts';
-import { addHistoryEntry, db, PINS_DIR } from './db.ts';
+import { addHistoryEntry, db, DEFAULT_ACCOUNT_ID, getCurrentAccountId, PINS_DIR, rootDb, runWithAccount } from './db.ts';
 import { stripPinNumberingSuffix } from './gemini.ts';
 
 const PINTEREST_SCOPES = 'boards:read,boards:write,pins:read,pins:write,user_accounts:read';
@@ -130,8 +130,11 @@ export function createPinterestAuthUrl(): string {
   const state = crypto.randomBytes(24).toString('hex');
 
   // Clean up expired OAuth states older than 15 minutes
-  db.prepare(`DELETE FROM oauth_states WHERE datetime(created_at) < datetime('now', '-15 minutes')`).run();
-  db.prepare(`INSERT INTO oauth_states (state, redirect_uri) VALUES (?, ?)`).run(state, redirectUri);
+  const initiatingAccountId = getCurrentAccountId();
+  rootDb.prepare(`DELETE FROM oauth_states WHERE datetime(created_at) < datetime('now', '-15 minutes')`).run();
+  rootDb
+    .prepare(`INSERT INTO oauth_states (state, redirect_uri, account_id) VALUES (?, ?, ?)`)
+    .run(state, redirectUri, initiatingAccountId);
 
   const params = new URLSearchParams({
     client_id: clientId,
@@ -144,16 +147,24 @@ export function createPinterestAuthUrl(): string {
   return `https://www.pinterest.com/oauth/?${params.toString()}`;
 }
 
-export async function exchangePinterestCode(code: string, state: string): Promise<{ username: string | null }> {
-  const stateRow = db
-    .prepare(`SELECT state, redirect_uri FROM oauth_states WHERE state = ? AND datetime(created_at) >= datetime('now', '-15 minutes')`)
-    .get(state) as { state: string; redirect_uri: string } | undefined;
+export async function exchangePinterestCode(
+  code: string,
+  state: string
+): Promise<{ username: string | null; accountId: string }> {
+  const stateRow = rootDb
+    .prepare(
+      `SELECT state, redirect_uri, account_id
+       FROM oauth_states
+       WHERE state = ? AND datetime(created_at) >= datetime('now', '-15 minutes')`
+    )
+    .get(state) as { state: string; redirect_uri: string; account_id?: string } | undefined;
 
   if (!stateRow) {
     throw new Error('Invalid or expired OAuth state parameter.');
   }
 
-  db.prepare(`DELETE FROM oauth_states WHERE state = ?`).run(state);
+  rootDb.prepare(`DELETE FROM oauth_states WHERE state = ?`).run(state);
+  const targetAccountId = stateRow.account_id || DEFAULT_ACCOUNT_ID;
 
   const clientId = cleanEnvValue(process.env.PINTEREST_CLIENT_ID);
   const clientSecret = cleanEnvValue(process.env.PINTEREST_CLIENT_SECRET);
@@ -182,7 +193,9 @@ export async function exchangePinterestCode(code: string, state: string): Promis
   const tokenData = (await tokenRes.json().catch(() => ({}))) as Record<string, unknown>;
   if (!tokenRes.ok || !tokenData.access_token) {
     const errMsg = String(tokenData.message || tokenData.error_description || tokenData.error || `HTTP ${tokenRes.status}`);
-    db.prepare(`UPDATE pinterest_auth SET last_error = ?, updated_at = datetime('now') WHERE id = 1`).run(errMsg);
+    runWithAccount(targetAccountId, () => {
+      db.prepare(`UPDATE pinterest_auth SET last_error = ?, updated_at = datetime('now') WHERE id = 1`).run(errMsg);
+    });
     throw new Error(`Pinterest token exchange failed: ${errMsg}`);
   }
 
@@ -208,22 +221,26 @@ export async function exchangePinterestCode(code: string, state: string): Promis
     profileImage = userJson.profile_image ? String(userJson.profile_image) : null;
   }
 
-  db.prepare(
-    `UPDATE pinterest_auth
-     SET access_token = ?,
-         refresh_token = ?,
-         expires_at = ?,
-         token_type = ?,
-         scope = ?,
-         username = ?,
-         account_type = ?,
-         profile_image = ?,
-         last_error = NULL,
-         updated_at = datetime('now')
-     WHERE id = 1`
-  ).run(accessToken, refreshToken, expiresAt, tokenType, scope, username, accountType, profileImage);
+  runWithAccount(targetAccountId, () => {
+    db.prepare(
+      `UPDATE pinterest_auth
+       SET access_token = ?,
+           refresh_token = ?,
+           expires_at = ?,
+           token_type = ?,
+           scope = ?,
+           username = ?,
+           account_type = ?,
+           profile_image = ?,
+           selected_board_id = NULL,
+           selected_board_name = NULL,
+           last_error = NULL,
+           updated_at = datetime('now')
+       WHERE id = 1`
+    ).run(accessToken, refreshToken, expiresAt, tokenType, scope, username, accountType, profileImage);
+  });
 
-  return { username };
+  return { username, accountId: targetAccountId };
 }
 
 async function getValidAccessToken(): Promise<string> {

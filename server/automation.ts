@@ -11,16 +11,19 @@ import {
   computeNextScheduledAtForSettings,
   db,
   getAutomationSettings,
+  getCurrentAccountId,
   getExistingPinsForProduct,
   getPinById,
   getProductById,
   getRotationCycleState,
+  listAccounts,
   listAllExistingPinTitles,
   listHistory,
   markProductPromoted,
   normalizeContentHash,
   recordPdfRotationAdvance,
   recordScheduleSlotCompletion,
+  runWithAccount,
   selectNextFairProduct,
   selectRandomActiveProduct,
 } from './db.ts';
@@ -578,10 +581,11 @@ export async function runPinGenerationForProduct(options: {
 }
 
 const SCHEDULER_LOCK_TIMEOUT_MS = 6 * 60_000;
-let schedulerStartedAt: number | null = null;
+const schedulerStartedAtByAccount = new Map<string, number>();
 
-function isSchedulerLocked(): boolean {
-  return schedulerStartedAt !== null && Date.now() - schedulerStartedAt < SCHEDULER_LOCK_TIMEOUT_MS;
+function isSchedulerLocked(accountId = getCurrentAccountId()): boolean {
+  const startedAt = schedulerStartedAtByAccount.get(accountId);
+  return startedAt !== undefined && Date.now() - startedAt < SCHEDULER_LOCK_TIMEOUT_MS;
 }
 
 export async function runDailyAutomationCycle(
@@ -592,11 +596,12 @@ export async function runDailyAutomationCycle(
   summary: string;
   result?: GenerationBatchResult;
 }> {
-  if (isSchedulerLocked()) {
-    return { ran: false, summary: 'Scheduled batch is already running.' };
+  const accountId = getCurrentAccountId();
+  if (isSchedulerLocked(accountId)) {
+    return { ran: false, summary: 'Scheduled batch is already running for this account.' };
   }
 
-  schedulerStartedAt = Date.now();
+  schedulerStartedAtByAccount.set(accountId, Date.now());
   try {
     const settings = getAutomationSettings();
     const resolvedTz = resolveIanaTimeZone(settings.timezoneLabel);
@@ -694,7 +699,7 @@ export async function runDailyAutomationCycle(
     ).run(`Error: ${errMsg}`);
     return { ran: false, summary: errMsg };
   } finally {
-    schedulerStartedAt = null;
+    schedulerStartedAtByAccount.delete(accountId);
   }
 }
 
@@ -845,17 +850,42 @@ export function triggerDueScheduleTick(): {
   };
 }
 
+export async function checkAndRunAllAccountsDueSchedules(): Promise<{
+  ran: boolean;
+  accountsChecked: number;
+  results: Array<{ accountId: string; accountName: string; ran: boolean; reason: string; summary?: string }>;
+}> {
+  const accounts = listAccounts();
+  const results: Array<{ accountId: string; accountName: string; ran: boolean; reason: string; summary?: string }> = [];
+  let anyRan = false;
+  for (const acc of accounts) {
+    try {
+      const outcome = await runWithAccount(acc.id, () => checkAndRunDueSchedule());
+      if (outcome.ran) anyRan = true;
+      results.push({ accountId: acc.id, accountName: acc.name, ...outcome });
+    } catch (err) {
+      results.push({
+        accountId: acc.id,
+        accountName: acc.name,
+        ran: false,
+        reason: err instanceof Error ? err.message : 'Scheduler check failed.',
+      });
+    }
+  }
+  return { ran: anyRan, accountsChecked: accounts.length, results };
+}
+
 let schedulerInterval: ReturnType<typeof setInterval> | null = null;
 
 export function startDailyScheduler(): void {
   if (schedulerInterval) return;
 
-  // Check shortly after server startup / wake-up from sleep
+  // Check shortly after server startup / wake-up from sleep across all accounts
   setTimeout(() => {
-    checkAndRunDueSchedule().catch((err) => console.error('Startup scheduler check error:', err));
+    checkAndRunAllAccountsDueSchedules().catch((err) => console.error('Startup scheduler check error:', err));
   }, 2000);
 
   schedulerInterval = setInterval(() => {
-    checkAndRunDueSchedule().catch((err) => console.error('Scheduler check error:', err));
+    checkAndRunAllAccountsDueSchedules().catch((err) => console.error('Scheduler check error:', err));
   }, 25_000);
 }

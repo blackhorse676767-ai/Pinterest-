@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
-import { db } from './db.ts';
+import { db, rootDb } from './db.ts';
 
 const SESSION_SECRET = process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
 const MEDIA_SECRET = crypto.randomBytes(32).toString('hex');
@@ -20,7 +20,7 @@ export function getAuthBootstrapStatus(): AuthBootstrapStatus {
   if (isEnvPasswordConfigured()) {
     return { configured: true, source: 'env' };
   }
-  const row = db.prepare(`SELECT password_hash FROM admin_auth WHERE id = 1`).get() as
+  const row = rootDb.prepare(`SELECT password_hash FROM admin_auth WHERE id = 1`).get() as
     | { password_hash: string | null }
     | undefined;
   if (row?.password_hash) {
@@ -47,17 +47,17 @@ export function claimInitialOwnerPassword(password: string): string {
   const saltHex = crypto.randomBytes(16).toString('hex');
   const hashHex = hashPasswordWithSalt(password, saltHex);
 
-  const claimTx = db.transaction(() => {
+  const claimTx = rootDb.transaction(() => {
     if (isEnvPasswordConfigured()) {
       throw new Error('Owner password is already managed via server environment configuration.');
     }
-    const existing = db.prepare(`SELECT password_hash FROM admin_auth WHERE id = 1`).get() as
+    const existing = rootDb.prepare(`SELECT password_hash FROM admin_auth WHERE id = 1`).get() as
       | { password_hash: string | null }
       | undefined;
     if (existing?.password_hash) {
       throw new Error('Owner password has already been claimed. Please sign in.');
     }
-    db.prepare(
+    rootDb.prepare(
       `INSERT INTO admin_auth (id, password_hash, password_salt, updated_at)
        VALUES (1, ?, ?, datetime('now'))
        ON CONFLICT(id) DO UPDATE SET
@@ -84,7 +84,7 @@ export function verifyOwnerLogin(password: string): string {
     return issueOwnerSessionToken();
   }
 
-  const row = db.prepare(`SELECT password_hash, password_salt FROM admin_auth WHERE id = 1`).get() as
+  const row = rootDb.prepare(`SELECT password_hash, password_salt FROM admin_auth WHERE id = 1`).get() as
     | { password_hash: string | null; password_salt: string | null }
     | undefined;
 
