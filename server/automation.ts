@@ -210,7 +210,7 @@ export interface GenerationBatchResult {
 export async function runPinGenerationForProduct(options: {
   productId?: number | null;
   selectionMode?: 'fair_rotation' | 'specific' | 'random';
-  count?: 1 | 2 | 3;
+  count?: 1 | 2 | 3 | 4 | 5;
   imageMode?: ImageSourceMode;
   referenceImageUrl?: string | null;
   cloudflareModel?: string;
@@ -253,6 +253,7 @@ export async function runPinGenerationForProduct(options: {
         activeProducts: cycleState.activeProducts,
         usedInCycleIds: cycleState.usedInCycleIds,
         lastProductId: cycleState.lastRotatedProductId,
+        customOrderIds: cycleState.rotationOrderIds,
         recentRuns,
       }
     );
@@ -672,7 +673,7 @@ export async function runDailyAutomationCycle(
         scheduledDate: settings.scheduledDate,
         scheduleDateMode: settings.scheduleDateMode,
         runTimePkt: settings.runTimeUtc,
-        runTimesPkt: settings.runTimesPkt ?? ['11:00', '16:00', '21:00'],
+        runTimesPkt: settings.runTimesPkt ?? ['11:00', '16:00', '21:00', '13:30', '18:30'],
         pinsPerDay: settings.pinsPerDay,
         lastRunDate: effectiveLastRunDate,
         todayCompletedSlots: settings.todayCompletedSlots ?? [],
@@ -748,7 +749,7 @@ function evaluateScheduleDue(): ScheduleDueEvaluation {
   }
 
   if (settings.scheduleTimingMode === 'spread_times') {
-    const activeSlots = (settings.runTimesPkt ?? ['11:00', '16:00', '21:00'])
+    const activeSlots = (settings.runTimesPkt ?? ['11:00', '16:00', '21:00', '13:30', '18:30'])
       .slice(0, settings.pinsPerDay)
       .map((timeStr, idx) => {
         const [hStr, mStr] = timeStr.split(':');

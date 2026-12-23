@@ -28,6 +28,7 @@ import {
   PINS_DIR,
   resetPdfRotationCycle,
   resetPhotoRotationCampaignCycle,
+  setPdfRotationPlan,
   updateAutomationSettings,
   updatePhotoRotationCampaign,
   updateScheduledPhotoPin,
@@ -422,7 +423,7 @@ async function startServer() {
     try {
       const { productId, count, imageMode, useFairRotation, selectionMode, referenceImageUrl, cloudflareModel, pollinationsModel, customImagePrompt, autoPublish } = req.body as {
         productId?: number;
-        count?: 1 | 2 | 3;
+        count?: 1 | 2 | 3 | 4 | 5;
         imageMode?: ImageSourceMode;
         useFairRotation?: boolean;
         selectionMode?: 'fair_rotation' | 'specific' | 'random';
@@ -477,7 +478,7 @@ async function startServer() {
       const result = await runPinGenerationForProduct({
         productId: targetProductId,
         selectionMode: resolvedSelectionMode,
-        count: count === 1 ? 1 : count === 3 ? 3 : 2,
+        count: ([1, 2, 3, 4, 5].includes(Number(count)) ? Number(count) : 2) as 1 | 2 | 3 | 4 | 5,
         imageMode: resolvedMode,
         referenceImageUrl: cleanReferenceUrl,
         cloudflareModel: typeof cloudflareModel === 'string' ? cloudflareModel.trim().slice(0, 120) : undefined,
@@ -1803,7 +1804,7 @@ async function startServer() {
   app.put('/api/automation', requireOwnerAuth, (req, res) => {
     const body = req.body as Partial<{
       enabled: boolean;
-      pinsPerDay: 1 | 2 | 3;
+      pinsPerDay: 1 | 2 | 3 | 4 | 5;
       scheduleTimingMode: ScheduleTimingMode;
       scheduledDate: string | null;
       scheduleDateMode: ScheduleDateMode;
@@ -1845,6 +1846,22 @@ async function startServer() {
   app.post('/api/automation/reset-rotation', requireOwnerAuth, (_req, res) => {
     resetPdfRotationCycle();
     res.json({ settings: getAutomationSettings(), rotationQueue: getRotationQueue() });
+  });
+
+  app.post('/api/automation/rotation-plan', requireOwnerAuth, (req, res) => {
+    const body = (req.body || {}) as {
+      orderIds?: number[];
+      startProductId?: number | null;
+    };
+    const plan = setPdfRotationPlan({
+      orderIds: Array.isArray(body.orderIds) ? body.orderIds : undefined,
+      startProductId: body.startProductId,
+    });
+    res.json({
+      plan,
+      settings: getAutomationSettings(),
+      rotationQueue: getRotationQueue(),
+    });
   });
 
   app.all('/api/automation/tick', async (req, res) => {

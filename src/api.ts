@@ -132,7 +132,7 @@ export const api = {
 
   generatePins: (payload: {
     productId?: number | null;
-    count: 1 | 2 | 3;
+    count: 1 | 2 | 3 | 4 | 5;
     imageMode: ImageSourceMode;
     useFairRotation: boolean;
     selectionMode?: 'fair_rotation' | 'specific' | 'random';
@@ -455,6 +455,21 @@ export const api = {
   resetRotationCycle: () =>
     apiRequest<{ settings: AutomationSettings; rotationQueue: EtsyProduct[] }>('/api/automation/reset-rotation', {
       method: 'POST',
+    }),
+
+  setRotationPlan: (payload: { orderIds?: number[]; startProductId?: number | null }) =>
+    apiRequest<{
+      plan: {
+        rotationOrderIds: number[];
+        lastRotatedProductId: number | null;
+        usedInCycleIds: number[];
+        nextProduct: EtsyProduct | null;
+      };
+      settings: AutomationSettings;
+      rotationQueue: EtsyProduct[];
+    }>('/api/automation/rotation-plan', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   getHistory: (limit = 100) => apiRequest<{ history: HistoryEntry[] }>(`/api/history?limit=${limit}`),

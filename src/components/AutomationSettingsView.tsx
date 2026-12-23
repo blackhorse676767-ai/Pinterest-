@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertCircle, CalendarClock, Check, Copy, ExternalLink, Globe, Play, RefreshCw, RotateCcw, Save, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
+import { AlertCircle, ArrowDown, ArrowUp, CalendarClock, Check, Copy, ExternalLink, Globe, ListOrdered, Play, RefreshCw, RotateCcw, Save, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
 import { api } from '../api';
 import { CLOUDFLARE_MODEL_OPTIONS, POLLINATIONS_MODEL_OPTIONS } from '../modelCatalog';
 import {
@@ -70,8 +70,16 @@ export function AutomationSettingsView({
   onRefreshPinterest,
   onOpenProducts,
 }: AutomationSettingsViewProps) {
+  const DEFAULT_SPREAD_TIMES = ['11:00', '16:00', '21:00', '13:30', '18:30'];
+  const padSpreadTimes = (raw?: string[]) =>
+    DEFAULT_SPREAD_TIMES.map((fallback, idx) =>
+      raw && typeof raw[idx] === 'string' && /^\d{2}:\d{2}$/.test(raw[idx].trim())
+        ? raw[idx].trim()
+        : fallback
+    );
+
   const [enabled, setEnabled] = useState(settings?.enabled ?? false);
-  const [pinsPerDay, setPinsPerDay] = useState<1 | 2 | 3>(settings?.pinsPerDay ?? 2);
+  const [pinsPerDay, setPinsPerDay] = useState<1 | 2 | 3 | 4 | 5>(settings?.pinsPerDay ?? 2);
   const [scheduleTimingMode, setScheduleTimingMode] = useState<ScheduleTimingMode>(
     settings?.scheduleTimingMode ?? 'single_batch'
   );
@@ -80,11 +88,7 @@ export function AutomationSettingsView({
     settings?.scheduleDateMode ?? 'daily_from_date'
   );
   const [runTimeUtc, setRunTimeUtc] = useState(settings?.runTimeUtc ?? '19:00');
-  const [runTimesPkt, setRunTimesPkt] = useState<string[]>(
-    settings?.runTimesPkt && settings.runTimesPkt.length >= 3
-      ? settings.runTimesPkt
-      : ['11:00', '16:00', '21:00']
-  );
+  const [runTimesPkt, setRunTimesPkt] = useState<string[]>(() => padSpreadTimes(settings?.runTimesPkt));
   const [timeZone, setTimeZone] = useState<string>(() => resolveIanaTimeZone(settings?.timezoneLabel));
   const [tzSearch, setTzSearch] = useState('');
   const [publishingMode, setPublishingMode] = useState<PublishingMode>(settings?.publishingMode ?? 'manual');
@@ -104,6 +108,10 @@ export function AutomationSettingsView({
   const [refreshingBoards, setRefreshingBoards] = useState(false);
   const [refreshingStatus, setRefreshingStatus] = useState(false);
   const [resettingRotation, setResettingRotation] = useState(false);
+  const [draftOrderIds, setDraftOrderIds] = useState<number[]>([]);
+  const [startPostId, setStartPostId] = useState<string>('');
+  const [sequenceInput, setSequenceInput] = useState<string>('');
+  const [savingRotationPlan, setSavingRotationPlan] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savingPrompt, setSavingPrompt] = useState(false);
   const [promptFeedback, setPromptFeedback] = useState<string | null>(null);
@@ -135,8 +143,8 @@ export function AutomationSettingsView({
       setScheduledDate(settings.scheduledDate ?? '');
       setScheduleDateMode(settings.scheduleDateMode ?? 'daily_from_date');
       setRunTimeUtc(settings.runTimeUtc);
-      if (settings.runTimesPkt && settings.runTimesPkt.length >= 3) {
-        setRunTimesPkt(settings.runTimesPkt);
+      if (settings.runTimesPkt && settings.runTimesPkt.length > 0) {
+        setRunTimesPkt(padSpreadTimes(settings.runTimesPkt));
       }
       setTimeZone(resolveIanaTimeZone(settings.timezoneLabel));
       setPublishingMode(settings.publishingMode);
@@ -356,6 +364,71 @@ export function AutomationSettingsView({
     }
   };
 
+  const catalogActiveProducts = useMemo(() => {
+    const base = (products.length > 0 ? products : rotationQueue).filter((p) => p.isActive);
+    return [...base].sort((a, b) => a.id - b.id);
+  }, [products, rotationQueue]);
+
+  const catalogNumberById = useMemo(() => {
+    const map = new Map<number, number>();
+    catalogActiveProducts.forEach((p, idx) => map.set(p.id, idx + 1));
+    return map;
+  }, [catalogActiveProducts]);
+
+  const savedOrderIds = useMemo(() => {
+    const validSet = new Set(catalogActiveProducts.map((p) => p.id));
+    const seen = new Set<number>();
+    const ordered: number[] = [];
+    for (const rawId of settings?.rotationOrderIds ?? []) {
+      const id = Number(rawId);
+      if (validSet.has(id) && !seen.has(id)) {
+        ordered.push(id);
+        seen.add(id);
+      }
+    }
+    for (const p of catalogActiveProducts) {
+      if (!seen.has(p.id)) {
+        ordered.push(p.id);
+      }
+    }
+    return ordered;
+  }, [catalogActiveProducts, settings?.rotationOrderIds]);
+
+  const savedOrderKey = savedOrderIds.join(',');
+  const activeCatalogKey = catalogActiveProducts.map((p) => p.id).join(',');
+
+  useEffect(() => {
+    setDraftOrderIds(savedOrderIds);
+    const numMap = new Map<number, number>();
+    catalogActiveProducts.forEach((p, idx) => numMap.set(p.id, idx + 1));
+    setSequenceInput(
+      savedOrderIds
+        .map((id) => numMap.get(id))
+        .filter((n): n is number => n !== undefined)
+        .join(', ')
+    );
+  }, [savedOrderKey, activeCatalogKey]);
+
+  const currentNextQueueId = rotationQueue[0]?.id ?? null;
+  useEffect(() => {
+    if (currentNextQueueId !== null) {
+      setStartPostId(String(currentNextQueueId));
+    } else if (catalogActiveProducts[0]) {
+      setStartPostId(String(catalogActiveProducts[0].id));
+    } else {
+      setStartPostId('');
+    }
+  }, [currentNextQueueId, activeCatalogKey]);
+
+  const hasCustomSavedOrder = (settings?.rotationOrderIds?.length ?? 0) > 0;
+  const hasUnsavedOrder = draftOrderIds.join(',') !== savedOrderKey;
+
+  const formatOrderNumbers = (ids: number[]) =>
+    ids
+      .map((id) => catalogNumberById.get(id))
+      .filter((n): n is number => n !== undefined)
+      .join(', ');
+
   const handleResetRotation = async () => {
     setResettingRotation(true);
     setFeedback(null);
@@ -364,12 +437,157 @@ export function AutomationSettingsView({
       await onRefresh();
       setFeedback({
         type: 'success',
-        message: 'PDF rotation cycle reset. Next scheduled run will start cleanly from PDF #1.',
+        message: hasCustomSavedOrder
+          ? 'Rotation cycle reset. Next scheduled run will start cleanly from the first post in your saved sequence.'
+          : 'PDF rotation cycle reset. Next scheduled run will start cleanly from PDF #1.',
       });
     } catch (err) {
       setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Failed to reset rotation cycle.' });
     } finally {
       setResettingRotation(false);
+    }
+  };
+
+  const handleSetStartPost = async (targetProductId?: number) => {
+    const chosenId = targetProductId ?? (startPostId ? Number(startPostId) : NaN);
+    if (!Number.isFinite(chosenId)) return;
+    const chosenProd = catalogActiveProducts.find((p) => p.id === chosenId);
+    if (!chosenProd) return;
+    setSavingRotationPlan(true);
+    setFeedback(null);
+    try {
+      await api.setRotationPlan({
+        orderIds: draftOrderIds.length > 0 ? draftOrderIds : undefined,
+        startProductId: chosenId,
+      });
+      await onRefresh();
+      const num = catalogNumberById.get(chosenId);
+      setFeedback({
+        type: 'success',
+        message: `Cycle will start from ${num ? `#${num} ` : ''}"${chosenProd.name}", continue in order (${formatOrderNumbers(draftOrderIds)}), and repeat automatically.`,
+      });
+    } catch (err) {
+      setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Failed to set start post.' });
+    } finally {
+      setSavingRotationPlan(false);
+    }
+  };
+
+  const handleMoveOrderItem = (index: number, direction: -1 | 1) => {
+    const targetIdx = index + direction;
+    if (targetIdx < 0 || targetIdx >= draftOrderIds.length) return;
+    const next = [...draftOrderIds];
+    const [moved] = next.splice(index, 1);
+    next.splice(targetIdx, 0, moved);
+    setDraftOrderIds(next);
+    setSequenceInput(formatOrderNumbers(next));
+  };
+
+  const handleSaveCustomOrder = async () => {
+    if (draftOrderIds.length === 0) return;
+    setSavingRotationPlan(true);
+    setFeedback(null);
+    try {
+      await api.setRotationPlan({ orderIds: draftOrderIds });
+      await onRefresh();
+      setFeedback({
+        type: 'success',
+        message: `Rotation order saved (${formatOrderNumbers(draftOrderIds)}). It will continue in this order and repeat automatically.`,
+      });
+    } catch (err) {
+      setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Failed to save rotation order.' });
+    } finally {
+      setSavingRotationPlan(false);
+    }
+  };
+
+  const handleApplySequenceNumbers = async () => {
+    const tokens = sequenceInput
+      .split(/[\s,;]+/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    const chosenIds: number[] = [];
+    const seen = new Set<number>();
+    const invalidTokens: string[] = [];
+
+    for (const token of tokens) {
+      const cleaned = token.replace(/^#/, '');
+      const num = Number(cleaned);
+      if (!Number.isInteger(num) || num < 1 || num > catalogActiveProducts.length) {
+        invalidTokens.push(token);
+        continue;
+      }
+      const prod = catalogActiveProducts[num - 1];
+      if (prod && !seen.has(prod.id)) {
+        chosenIds.push(prod.id);
+        seen.add(prod.id);
+      }
+    }
+
+    if (invalidTokens.length > 0) {
+      setFeedback({
+        type: 'error',
+        message: `Invalid post number(s): ${invalidTokens.join(', ')}. Use numbers from 1 to ${catalogActiveProducts.length}.`,
+      });
+      return;
+    }
+
+    if (chosenIds.length === 0) {
+      setFeedback({
+        type: 'error',
+        message: `Enter post numbers separated by commas (for example: ${catalogActiveProducts.length >= 3 ? '3, 1, 2' : '1, 2'}).`,
+      });
+      return;
+    }
+
+    // Append any active products left out of the typed list so every post stays in the repeating cycle
+    for (const prod of catalogActiveProducts) {
+      if (!seen.has(prod.id)) {
+        chosenIds.push(prod.id);
+        seen.add(prod.id);
+      }
+    }
+
+    setSavingRotationPlan(true);
+    setFeedback(null);
+    try {
+      setDraftOrderIds(chosenIds);
+      setSequenceInput(formatOrderNumbers(chosenIds));
+      setStartPostId(String(chosenIds[0]));
+      await api.setRotationPlan({
+        orderIds: chosenIds,
+        startProductId: chosenIds[0],
+      });
+      await onRefresh();
+      const firstProd = catalogActiveProducts.find((p) => p.id === chosenIds[0]);
+      setFeedback({
+        type: 'success',
+        message: `Rotation updated! Starting at #${catalogNumberById.get(chosenIds[0])} "${firstProd?.name ?? ''}" and continuing in order ${formatOrderNumbers(chosenIds)} (auto-repeats).`,
+      });
+    } catch (err) {
+      setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Failed to apply rotation sequence.' });
+    } finally {
+      setSavingRotationPlan(false);
+    }
+  };
+
+  const handleResetDefaultOrder = async () => {
+    setSavingRotationPlan(true);
+    setFeedback(null);
+    try {
+      await api.setRotationPlan({
+        orderIds: [],
+        startProductId: catalogActiveProducts[0]?.id ?? null,
+      });
+      await onRefresh();
+      setFeedback({
+        type: 'success',
+        message: `Rotation order reset to default (${formatOrderNumbers(catalogActiveProducts.map((p) => p.id))}) starting from #1.`,
+      });
+    } catch (err) {
+      setFeedback({ type: 'error', message: err instanceof Error ? err.message : 'Failed to reset rotation order.' });
+    } finally {
+      setSavingRotationPlan(false);
     }
   };
 
@@ -599,34 +817,19 @@ export function AutomationSettingsView({
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
                 <label className="block text-xs font-semibold text-[#22181C]">Daily Pin Volume</label>
-                <div className="mt-2 flex items-center gap-1 rounded-lg bg-[#F5EDE6] p-1">
-                  <button
-                    type="button"
-                    onClick={() => setPinsPerDay(1)}
-                    className={`flex-1 rounded-md px-2.5 py-2 text-xs font-semibold transition-colors ${
-                      pinsPerDay === 1 ? 'bg-white text-[#22181C] shadow-xs' : 'text-[#6B5860]'
-                    }`}
-                  >
-                    1 Pin / Day
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPinsPerDay(2)}
-                    className={`flex-1 rounded-md px-2.5 py-2 text-xs font-semibold transition-colors ${
-                      pinsPerDay === 2 ? 'bg-white text-[#22181C] shadow-xs' : 'text-[#6B5860]'
-                    }`}
-                  >
-                    2 Pins / Day
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPinsPerDay(3)}
-                    className={`flex-1 rounded-md px-2.5 py-2 text-xs font-semibold transition-colors ${
-                      pinsPerDay === 3 ? 'bg-white text-[#22181C] shadow-xs' : 'text-[#6B5860]'
-                    }`}
-                  >
-                    3 Pins / Day
-                  </button>
+                <div className="mt-2 grid grid-cols-5 gap-1 rounded-lg bg-[#F5EDE6] p-1">
+                  {([1, 2, 3, 4, 5] as const).map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      onClick={() => setPinsPerDay(n)}
+                      className={`rounded-md px-1.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                        pinsPerDay === n ? 'bg-white text-[#22181C] shadow-xs' : 'text-[#6B5860] hover:text-[#22181C]'
+                      }`}
+                    >
+                      {n} / Day
+                    </button>
+                  ))}
                 </div>
               </div>
 
@@ -738,7 +941,13 @@ export function AutomationSettingsView({
                 </div>
                 <div
                   className={`grid grid-cols-1 gap-3 ${
-                    pinsPerDay === 3 ? 'sm:grid-cols-3' : pinsPerDay === 2 ? 'sm:grid-cols-2' : 'sm:grid-cols-1'
+                    pinsPerDay >= 4
+                      ? 'sm:grid-cols-2 lg:grid-cols-3'
+                      : pinsPerDay === 3
+                      ? 'sm:grid-cols-3'
+                      : pinsPerDay === 2
+                      ? 'sm:grid-cols-2'
+                      : 'sm:grid-cols-1'
                   }`}
                 >
                   {Array.from({ length: pinsPerDay }, (_, idx) => {
@@ -892,6 +1101,185 @@ export function AutomationSettingsView({
                     </button>
                   )}
                 </div>
+
+                {!scheduledProductId && catalogActiveProducts.length > 0 && (
+                  <div className="mt-3 rounded-lg border border-[#E5D7CE] bg-white p-3 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#22181C]">
+                        <ListOrdered className="h-3.5 w-3.5 text-[#C83E6B]" />
+                        Manual Cycle Start &amp; Continue Order
+                      </div>
+                      {hasCustomSavedOrder && (
+                        <button
+                          type="button"
+                          disabled={savingRotationPlan}
+                          onClick={handleResetDefaultOrder}
+                          className="text-[11px] font-semibold text-[#8C7A80] hover:text-[#C83E6B] hover:underline disabled:opacity-50"
+                        >
+                          Default (1, 2, 3...)
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Row 1: Choose Start Post */}
+                    <div className="space-y-1">
+                      <label htmlFor="rotation-start-post-select" className="block text-[11px] font-semibold text-[#5C4950]">
+                        Start Cycle From (Next Post)
+                      </label>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          id="rotation-start-post-select"
+                          value={startPostId}
+                          onChange={(e) => setStartPostId(e.target.value)}
+                          className="min-w-[180px] flex-1 rounded-lg border border-[#DFD2C8] bg-[#FCF9F6] px-2.5 py-1.5 text-xs text-[#22181C] focus:border-[#C83E6B] focus:outline-none"
+                        >
+                          {catalogActiveProducts.map((p, idx) => (
+                            <option key={p.id} value={String(p.id)}>
+                              #{idx + 1} · {p.name}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={savingRotationPlan || !startPostId}
+                          onClick={() => handleSetStartPost()}
+                          className="rounded-lg border border-[#C83E6B] bg-[#FDF2F6] px-3 py-1.5 text-[11px] font-semibold text-[#9D174D] hover:bg-[#FCE4ED] disabled:opacity-50 shrink-0"
+                        >
+                          {savingRotationPlan ? 'Saving...' : 'Set Start Post'}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Row 2: Type Number Sequence */}
+                    {catalogActiveProducts.length > 1 && (
+                      <div className="space-y-1">
+                        <label htmlFor="rotation-sequence-input" className="block text-[11px] font-semibold text-[#5C4950]">
+                          Continue Order (Type Post Numbers)
+                        </label>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            id="rotation-sequence-input"
+                            type="text"
+                            value={sequenceInput}
+                            onChange={(e) => setSequenceInput(e.target.value)}
+                            placeholder={`e.g. ${catalogActiveProducts.length >= 3 ? '3, 1, 2' : '2, 1'}`}
+                            className="min-w-[180px] flex-1 rounded-lg border border-[#DFD2C8] bg-[#FCF9F6] px-2.5 py-1.5 font-mono text-xs text-[#22181C] placeholder:text-[#9A8890] focus:border-[#C83E6B] focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            disabled={savingRotationPlan}
+                            onClick={handleApplySequenceNumbers}
+                            className="rounded-lg bg-[#C83E6B] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#B0305B] disabled:opacity-50 shrink-0"
+                          >
+                            Apply Order
+                          </button>
+                        </div>
+                        <p className="text-[10px] text-[#7D6A71]">
+                          Type numbers from 1 to {catalogActiveProducts.length} (e.g. 3, 1, 2). Starts at the first number, continues in that order, and repeats automatically.
+                        </p>
+                      </div>
+                    )}
+
+                    {/* Row 3: Interactive Numbered Step List */}
+                    <div className="space-y-1.5">
+                      {draftOrderIds.map((id, idx) => {
+                        const prod = catalogActiveProducts.find((p) => p.id === id);
+                        if (!prod) return null;
+                        const catalogNum = catalogNumberById.get(id) ?? idx + 1;
+                        const isNext = rotationQueue[0]?.id === prod.id;
+                        return (
+                          <div
+                            key={prod.id}
+                            className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs ${
+                              isNext
+                                ? 'border-[#C83E6B] bg-[#FDF2F6]'
+                                : 'border-[#EDE2DA] bg-[#FCF9F6]'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0 flex-1">
+                              <span className="font-mono text-[10px] font-semibold text-[#8C7A80] shrink-0">
+                                Step {idx + 1}
+                              </span>
+                              <span className="font-mono text-[11px] font-semibold text-[#9D174D] shrink-0">
+                                #{catalogNum}
+                              </span>
+                              <span className="truncate font-medium text-[#22181C]">{prod.name}</span>
+                              {isNext && (
+                                <span className="text-[10px] font-semibold text-[#C83E6B] shrink-0">
+                                  · Next
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {!isNext && (
+                                <button
+                                  type="button"
+                                  disabled={savingRotationPlan}
+                                  onClick={() => handleSetStartPost(prod.id)}
+                                  className="rounded border border-[#DEC8D0] bg-white px-2 py-0.5 text-[10px] font-semibold text-[#9D174D] hover:bg-[#FCE4ED] disabled:opacity-50"
+                                >
+                                  Start Here
+                                </button>
+                              )}
+                              {draftOrderIds.length > 1 && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={idx === 0 || savingRotationPlan}
+                                    onClick={() => handleMoveOrderItem(idx, -1)}
+                                    aria-label={`Move ${prod.name} up`}
+                                    className="rounded border border-[#DFD2C8] bg-white p-1 text-[#5C4950] hover:bg-[#F5EDE6] disabled:opacity-30"
+                                  >
+                                    <ArrowUp className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={idx === draftOrderIds.length - 1 || savingRotationPlan}
+                                    onClick={() => handleMoveOrderItem(idx, 1)}
+                                    aria-label={`Move ${prod.name} down`}
+                                    className="rounded border border-[#DFD2C8] bg-white p-1 text-[#5C4950] hover:bg-[#F5EDE6] disabled:opacity-30"
+                                  >
+                                    <ArrowDown className="h-3 w-3" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Row 4: Footer actions & repeat note */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                      <span className="text-[10px] text-[#7D6A71]">
+                        Repeats automatically in this exact order after all active posts finish.
+                      </span>
+                      {hasUnsavedOrder && (
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            disabled={savingRotationPlan}
+                            onClick={() => {
+                              setDraftOrderIds(savedOrderIds);
+                              setSequenceInput(formatOrderNumbers(savedOrderIds));
+                            }}
+                            className="text-[11px] font-semibold text-[#7D6A71] hover:underline disabled:opacity-50"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingRotationPlan}
+                            onClick={handleSaveCustomOrder}
+                            className="rounded-lg bg-[#C83E6B] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#B0305B] disabled:opacity-50"
+                          >
+                            {savingRotationPlan ? 'Saving...' : 'Save Sequence'}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
               </>
             ) : (
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#6B5860]">

@@ -23,15 +23,45 @@ export interface CycleCandidateComputation {
   cycleRepeated: boolean;
 }
 
+export function buildOrderedActiveProducts(
+  activeProducts: EtsyProduct[],
+  customOrderIds?: number[]
+): EtsyProduct[] {
+  const byIdAsc = [...activeProducts].sort((a, b) => a.id - b.id);
+  if (!Array.isArray(customOrderIds) || customOrderIds.length === 0) {
+    return byIdAsc;
+  }
+  const productById = new Map(byIdAsc.map((p) => [p.id, p]));
+  const result: EtsyProduct[] = [];
+  const seen = new Set<number>();
+  for (const rawId of customOrderIds) {
+    const id = Number(rawId);
+    if (!Number.isFinite(id) || seen.has(id)) continue;
+    const prod = productById.get(id);
+    if (prod) {
+      result.push(prod);
+      seen.add(id);
+    }
+  }
+  for (const prod of byIdAsc) {
+    if (!seen.has(prod.id)) {
+      result.push(prod);
+    }
+  }
+  return result;
+}
+
 export function computeNextCycleCandidates(
   activeProducts: EtsyProduct[],
   usedInCycleIds: number[],
-  lastProductId: number | null
+  lastProductId: number | null,
+  customOrderIds?: number[]
 ): CycleCandidateComputation | null {
   if (activeProducts.length === 0) return null;
 
-  // Deterministic catalog order: PDF #1, PDF #2, PDF #3...
-  const orderedActive = [...activeProducts].sort((a, b) => a.id - b.id);
+  // Use custom user-defined order if provided, else deterministic catalog order: #1, #2, #3...
+  const orderedActive = buildOrderedActiveProducts(activeProducts, customOrderIds);
+  const indexMap = new Map(orderedActive.map((p, idx) => [p.id, idx]));
   const activeIdSet = new Set(orderedActive.map((p) => p.id));
   const validUsed = Array.from(new Set(usedInCycleIds.filter((id) => activeIdSet.has(id))));
   const validUsedSet = new Set(validUsed);
@@ -47,9 +77,10 @@ export function computeNextCycleCandidates(
       ? roundPool.filter((p) => p.id !== lastProductId)
       : roundPool;
 
-  // Round-robin step: pick the first eligible PDF after lastProductId, else wrap to the first eligible PDF
+  // Round-robin step by position in orderedActive: pick the first eligible item after lastProductId, else wrap to start
+  const lastIdx = lastProductId !== null ? indexMap.get(lastProductId) ?? -1 : -1;
   const nextAfterLast =
-    lastProductId !== null ? eligiblePool.find((p) => p.id > lastProductId) : undefined;
+    lastIdx >= 0 ? eligiblePool.find((p) => (indexMap.get(p.id) ?? -1) > lastIdx) : undefined;
   const candidate = nextAfterLast ?? eligiblePool[0];
 
   return {
@@ -64,29 +95,30 @@ export function computeNextCycleCandidates(
 export function getOrderedCycleQueue(
   activeProducts: EtsyProduct[],
   usedInCycleIds: number[],
-  lastProductId: number | null
+  lastProductId: number | null,
+  customOrderIds?: number[]
 ): {
   queue: EtsyProduct[];
   usedInCycleIds: number[];
   cycleRepeated: boolean;
 } {
-  const comp = computeNextCycleCandidates(activeProducts, usedInCycleIds, lastProductId);
+  const comp = computeNextCycleCandidates(activeProducts, usedInCycleIds, lastProductId, customOrderIds);
   if (!comp) {
     return { queue: [], usedInCycleIds: [], cycleRepeated: false };
   }
 
-  // Order remaining unused items in round-robin starting at candidate, then already-used items for next cycle
-  const remainingStartIdx = comp.eligiblePool.findIndex((p) => p.id === comp.candidate.id);
-  const rotatedRemaining =
-    remainingStartIdx >= 0
-      ? [...comp.eligiblePool.slice(remainingStartIdx), ...comp.eligiblePool.slice(0, remainingStartIdx)]
-      : [...comp.eligiblePool];
-
-  const remainingSet = new Set(rotatedRemaining.map((p) => p.id));
-  const nextCyclePool = comp.orderedActive.filter((p) => !remainingSet.has(p.id));
+  // Build exact sequence starting at candidate in comp.orderedActive order (wrapping around cleanly)
+  const startIdx = comp.orderedActive.findIndex((p) => p.id === comp.candidate.id);
+  const wrappedOrder =
+    startIdx >= 0
+      ? [...comp.orderedActive.slice(startIdx), ...comp.orderedActive.slice(0, startIdx)]
+      : [...comp.orderedActive];
+  const eligibleSet = new Set(comp.eligiblePool.map((p) => p.id));
+  const remainingInOrder = wrappedOrder.filter((p) => eligibleSet.has(p.id));
+  const alreadyUsedInOrder = wrappedOrder.filter((p) => !eligibleSet.has(p.id));
 
   return {
-    queue: [...rotatedRemaining, ...nextCyclePool],
+    queue: [...remainingInOrder, ...alreadyUsedInOrder],
     usedInCycleIds: comp.usedBefore,
     cycleRepeated: comp.cycleRepeated,
   };
@@ -98,13 +130,16 @@ export async function selectNextPdfWithAiRotationGuard(
     activeProducts: EtsyProduct[];
     usedInCycleIds: number[];
     lastProductId: number | null;
+    customOrderIds?: number[];
     recentRuns?: Array<{ productId: number | null; productName: string; createdAt: string; eventType: string }>;
   }
 ): Promise<RotationSelectionDecision | null> {
+  const hasCustomOrder = Array.isArray(params.customOrderIds) && params.customOrderIds.length > 0;
   const comp = computeNextCycleCandidates(
     params.activeProducts,
     params.usedInCycleIds,
-    params.lastProductId
+    params.lastProductId,
+    params.customOrderIds
   );
   if (!comp) return null;
 
@@ -183,9 +218,12 @@ Verify whether the deterministic candidate is valid and non-duplicating. Only ch
       };
 
       checkedWithAi = true;
-      const aiPick = comp.eligiblePool.find((p) => p.id === Number(parsed.recommendedProductId));
-      if (aiPick) {
-        chosen = aiPick;
+      // If user explicitly set a custom order, always honor the exact deterministic next item
+      if (!hasCustomOrder) {
+        const aiPick = comp.eligiblePool.find((p) => p.id === Number(parsed.recommendedProductId));
+        if (aiPick) {
+          chosen = aiPick;
+        }
       }
       if (parsed.reason?.trim()) {
         reason = parsed.reason.trim();

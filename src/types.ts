@@ -100,12 +100,12 @@ export interface PinQualityReport {
 
 export interface AutomationSettings {
   enabled: boolean;
-  pinsPerDay: 1 | 2 | 3;
+  pinsPerDay: 1 | 2 | 3 | 4 | 5;
   scheduleTimingMode?: ScheduleTimingMode;
   scheduledDate?: string | null; // Optional YYYY-MM-DD in PKT
   scheduleDateMode?: ScheduleDateMode;
   runTimeUtc: string; // HH:mm in 24h PKT format (single batch time)
-  runTimesPkt?: string[]; // 2 or 3 HH:mm slots in PKT (spread times mode)
+  runTimesPkt?: string[]; // Up to 5 HH:mm slots in active time zone (spread times mode)
   todayCompletedSlots?: number[];
   timezoneLabel: string;
   publishingMode: PublishingMode;
@@ -125,6 +125,7 @@ export interface AutomationSettings {
   customImagePrompt?: string;
   generatorCustomImagePrompt?: string;
   scheduledProductId?: number | null;
+  rotationOrderIds?: number[];
   rotationCycleUsedIds?: number[];
   lastRotatedProductId?: number | null;
 }

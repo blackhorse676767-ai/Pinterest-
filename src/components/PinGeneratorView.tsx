@@ -78,7 +78,7 @@ export function PinGeneratorView({
   const [selectedProductId, setSelectedProductId] = useState<number>(
     preselectedProductId ?? rotationQueue[0]?.id ?? products[0]?.id ?? 0
   );
-  const [pinCount, setPinCount] = useState<1 | 2 | 3>(2);
+  const [pinCount, setPinCount] = useState<1 | 2 | 3 | 4 | 5>(2);
   const [imageMode, setImageMode] = useState<ImageSourceMode>(() => {
     const stored = readStoredImageMode();
     if (stored) return stored;
@@ -404,13 +404,13 @@ export function PinGeneratorView({
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
                   <label className="block text-xs font-semibold text-[#22181C]">Pin Concepts to Generate</label>
-                  <div className="mt-2 flex items-center gap-2 rounded-lg bg-[#F5EDE6] p-1">
-                    {[1, 2, 3].map((n) => (
+                  <div className="mt-2 grid grid-cols-5 gap-1 rounded-lg bg-[#F5EDE6] p-1">
+                    {([1, 2, 3, 4, 5] as const).map((n) => (
                       <button
                         key={n}
                         type="button"
-                        onClick={() => setPinCount(n as 1 | 2 | 3)}
-                        className={`flex-1 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                        onClick={() => setPinCount(n)}
+                        className={`rounded-md px-1.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                           pinCount === n ? 'bg-white text-[#22181C] shadow-xs' : 'text-[#6B5860] hover:text-[#22181C]'
                         }`}
                       >

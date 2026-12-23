@@ -34,7 +34,7 @@ import {
   zonedWallTimeToUtcDate,
 } from '../src/timezones.ts';
 import { getEffectiveCronKey, signMediaUrl } from './auth.ts';
-import { computeNextCycleCandidates, getOrderedCycleQueue } from './pdfRotationGuard.ts';
+import { buildOrderedActiveProducts, computeNextCycleCandidates, getOrderedCycleQueue } from './pdfRotationGuard.ts';
 
 export const DATA_DIR = path.resolve(
   process.env.DATA_DIR?.trim() ||
@@ -147,6 +147,7 @@ function createInMemoryDb(): AppDatabase {
     auto_quality_check: 1,
     rotation_cycle_used_ids_json: '[]',
     last_rotated_product_id: null,
+    rotation_order_ids_json: '[]',
     schedule_timing_mode: 'single_batch',
     run_times_pkt_json: '["11:00","16:00","21:00"]',
     last_run_slots_json: '{}',
@@ -222,10 +223,11 @@ function createInMemoryDb(): AppDatabase {
               timezone_label: automationSettings.timezone_label,
             };
           }
-          if (/^SELECT rotation_cycle_used_ids_json, last_rotated_product_id FROM automation_settings WHERE id = 1$/i.test(sql)) {
+          if (/^SELECT rotation_cycle_used_ids_json, last_rotated_product_id, rotation_order_ids_json FROM automation_settings WHERE id = 1$/i.test(sql)) {
             return {
               rotation_cycle_used_ids_json: automationSettings.rotation_cycle_used_ids_json,
               last_rotated_product_id: automationSettings.last_rotated_product_id,
+              rotation_order_ids_json: automationSettings.rotation_order_ids_json,
             };
           }
           if (/^SELECT \* FROM automation_settings WHERE id = 1$/i.test(sql)) {
@@ -891,6 +893,7 @@ function initSqliteDb(): AppDatabase | null {
       `ALTER TABLE automation_settings ADD COLUMN auto_quality_check INTEGER NOT NULL DEFAULT 1`,
       `ALTER TABLE automation_settings ADD COLUMN rotation_cycle_used_ids_json TEXT NOT NULL DEFAULT '[]'`,
       `ALTER TABLE automation_settings ADD COLUMN last_rotated_product_id INTEGER`,
+      `ALTER TABLE automation_settings ADD COLUMN rotation_order_ids_json TEXT NOT NULL DEFAULT '[]'`,
       `ALTER TABLE automation_settings ADD COLUMN schedule_timing_mode TEXT NOT NULL DEFAULT 'single_batch'`,
       `ALTER TABLE automation_settings ADD COLUMN run_times_pkt_json TEXT NOT NULL DEFAULT '["11:00","16:00","21:00"]'`,
       `ALTER TABLE automation_settings ADD COLUMN last_run_slots_json TEXT NOT NULL DEFAULT '{}'`,
@@ -1221,16 +1224,33 @@ export function getActiveProductsOrdered(): EtsyProduct[] {
 export function getRotationCycleState(): {
   usedInCycleIds: number[];
   lastRotatedProductId: number | null;
+  rotationOrderIds: number[];
   activeProducts: EtsyProduct[];
 } {
   const activeProducts = getActiveProductsOrdered();
   const row = db
-    .prepare(`SELECT rotation_cycle_used_ids_json, last_rotated_product_id FROM automation_settings WHERE id = 1`)
-    .get() as { rotation_cycle_used_ids_json?: string; last_rotated_product_id?: number | null } | undefined;
+    .prepare(
+      `SELECT rotation_cycle_used_ids_json, last_rotated_product_id, rotation_order_ids_json FROM automation_settings WHERE id = 1`
+    )
+    .get() as
+    | {
+        rotation_cycle_used_ids_json?: string;
+        last_rotated_product_id?: number | null;
+        rotation_order_ids_json?: string;
+      }
+    | undefined;
 
   const parsedUsed = safeJsonParse<unknown[]>(row?.rotation_cycle_used_ids_json, [])
     .map((id) => Number(id))
     .filter((id) => Number.isFinite(id) && id > 0);
+
+  const parsedOrder = Array.from(
+    new Set(
+      safeJsonParse<unknown[]>(row?.rotation_order_ids_json, [])
+        .map((id) => Number(id))
+        .filter((id) => Number.isFinite(id) && id > 0)
+    )
+  );
 
   let lastRotatedProductId =
     row?.last_rotated_product_id !== null &&
@@ -1239,8 +1259,8 @@ export function getRotationCycleState(): {
       ? Number(row.last_rotated_product_id)
       : null;
 
-  // Bootstrap from existing history once if rotation columns were just added
-  if (lastRotatedProductId === null && activeProducts.length > 0) {
+  // Bootstrap from existing history once only if neither custom order nor cycle progress was set
+  if (lastRotatedProductId === null && parsedOrder.length === 0 && activeProducts.length > 0) {
     const recent = db
       .prepare(
         `SELECT id FROM products
@@ -1257,6 +1277,7 @@ export function getRotationCycleState(): {
   return {
     usedInCycleIds: parsedUsed,
     lastRotatedProductId,
+    rotationOrderIds: parsedOrder,
     activeProducts,
   };
 }
@@ -1269,7 +1290,8 @@ export function recordPdfRotationAdvance(productId: number): {
   const comp = computeNextCycleCandidates(
     state.activeProducts,
     state.usedInCycleIds,
-    state.lastRotatedProductId
+    state.lastRotatedProductId,
+    state.rotationOrderIds
   );
   const usedBefore = comp ? comp.usedBefore : [];
   const nextUsed = Array.from(new Set([...usedBefore, productId]));
@@ -1288,18 +1310,87 @@ export function recordPdfRotationAdvance(productId: number): {
   };
 }
 
+export function setPdfRotationPlan(input: {
+  orderIds?: number[];
+  startProductId?: number | null;
+}): {
+  rotationOrderIds: number[];
+  lastRotatedProductId: number | null;
+  usedInCycleIds: number[];
+  nextProduct: EtsyProduct | null;
+} {
+  const state = getRotationCycleState();
+  const activeIdSet = new Set(state.activeProducts.map((p) => p.id));
+
+  const nextOrderIds =
+    input.orderIds !== undefined
+      ? Array.from(
+          new Set(
+            input.orderIds
+              .map((id) => Number(id))
+              .filter((id) => Number.isFinite(id) && id > 0 && activeIdSet.has(id))
+          )
+        )
+      : state.rotationOrderIds.filter((id) => activeIdSet.has(id));
+
+  const orderedActive = buildOrderedActiveProducts(state.activeProducts, nextOrderIds);
+  let nextUsed = state.usedInCycleIds.filter((id) => activeIdSet.has(id));
+  let nextLastId = state.lastRotatedProductId;
+
+  if (input.startProductId !== undefined) {
+    const startId = input.startProductId ? Number(input.startProductId) : null;
+    if (startId && activeIdSet.has(startId) && orderedActive.length > 0) {
+      const startIdx = orderedActive.findIndex((p) => p.id === startId);
+      nextUsed = [];
+      if (orderedActive.length > 1 && startIdx >= 0) {
+        const prevIdx = startIdx === 0 ? orderedActive.length - 1 : startIdx - 1;
+        nextLastId = orderedActive[prevIdx].id;
+      } else {
+        nextLastId = null;
+      }
+    } else if (startId === null) {
+      nextUsed = [];
+      nextLastId = orderedActive.length > 1 ? orderedActive[orderedActive.length - 1].id : null;
+    }
+  }
+
+  db.prepare(
+    `UPDATE automation_settings
+     SET rotation_order_ids_json = ?,
+         rotation_cycle_used_ids_json = ?,
+         last_rotated_product_id = ?
+     WHERE id = 1`
+  ).run(JSON.stringify(nextOrderIds), JSON.stringify(nextUsed), nextLastId);
+
+  const queueView = getOrderedCycleQueue(state.activeProducts, nextUsed, nextLastId, nextOrderIds);
+  return {
+    rotationOrderIds: nextOrderIds,
+    lastRotatedProductId: nextLastId,
+    usedInCycleIds: nextUsed,
+    nextProduct: queueView.queue[0] ?? null,
+  };
+}
+
 export function resetPdfRotationCycle(): void {
+  const state = getRotationCycleState();
+  const orderedActive = buildOrderedActiveProducts(state.activeProducts, state.rotationOrderIds);
+  const prevOfFirst = orderedActive.length > 1 ? orderedActive[orderedActive.length - 1].id : null;
   db.prepare(
     `UPDATE automation_settings
      SET rotation_cycle_used_ids_json = '[]',
-         last_rotated_product_id = NULL
+         last_rotated_product_id = ?
      WHERE id = 1`
-  ).run();
+  ).run(prevOfFirst);
 }
 
 export function getRotationQueue(): EtsyProduct[] {
   const state = getRotationCycleState();
-  return getOrderedCycleQueue(state.activeProducts, state.usedInCycleIds, state.lastRotatedProductId).queue;
+  return getOrderedCycleQueue(
+    state.activeProducts,
+    state.usedInCycleIds,
+    state.lastRotatedProductId,
+    state.rotationOrderIds
+  ).queue;
 }
 
 export function selectNextFairProduct(): EtsyProduct | null {
@@ -1408,11 +1499,17 @@ export function getPktNowParts(now = new Date(), timeZone: string = DEFAULT_TIME
   return getNowPartsInZone(timeZone, now);
 }
 
-const DEFAULT_SPREAD_TIMES_PKT = ['11:00', '16:00', '21:00'];
+const DEFAULT_SPREAD_TIMES_PKT = ['11:00', '16:00', '21:00', '13:30', '18:30'];
+
+export function normalizePinsPerDay(raw: unknown, fallback: 1 | 2 | 3 | 4 | 5 = 2): 1 | 2 | 3 | 4 | 5 {
+  const n = Number(raw);
+  if (n === 1 || n === 2 || n === 3 || n === 4 || n === 5) return n;
+  return fallback;
+}
 
 export function normalizeRunTimesPkt(raw?: unknown): string[] {
   const arr = Array.isArray(raw) ? raw : [];
-  return [0, 1, 2].map((idx) => {
+  return [0, 1, 2, 3, 4].map((idx) => {
     const val = typeof arr[idx] === 'string' ? arr[idx].trim() : '';
     return /^\d{2}:\d{2}$/.test(val) ? val : DEFAULT_SPREAD_TIMES_PKT[idx];
   });
@@ -1427,7 +1524,7 @@ function parseSlotRecord(raw: unknown, todayStr: string): number[] {
       new Set(
         parsed.completedSlots
           .map((n) => Number(n))
-          .filter((n) => Number.isInteger(n) && n >= 0 && n <= 2)
+          .filter((n) => Number.isInteger(n) && n >= 0 && n <= 4)
       )
     );
   } catch {
@@ -1490,7 +1587,7 @@ export function computeNextScheduledAtForSettings(params: {
   scheduleDateMode?: ScheduleDateMode;
   runTimePkt: string;
   runTimesPkt: string[];
-  pinsPerDay: 1 | 2 | 3;
+  pinsPerDay: 1 | 2 | 3 | 4 | 5;
   lastRunDate: string | null;
   todayCompletedSlots: number[];
   timeZone?: string | null;
@@ -1593,8 +1690,7 @@ export function computeNextScheduledAtForSettings(params: {
 export function getAutomationSettings(): AutomationSettings {
   const row = db.prepare(`SELECT * FROM automation_settings WHERE id = 1`).get() as Record<string, unknown>;
   const enabled = Boolean(row.enabled);
-  const rawPinsPerDay = Number(row.pins_per_day);
-  const pinsPerDay: 1 | 2 | 3 = rawPinsPerDay === 1 ? 1 : rawPinsPerDay === 3 ? 3 : 2;
+  const pinsPerDay = normalizePinsPerDay(row.pins_per_day, 2);
   const runTimeUtc = String(row.run_time_utc || '19:00');
   const timezoneLabel = resolveIanaTimeZone(row.timezone_label ? String(row.timezone_label) : DEFAULT_TIMEZONE);
   const scheduleTimingMode: ScheduleTimingMode =
@@ -1671,6 +1767,9 @@ export function getAutomationSettings(): AutomationSettings {
       row.scheduled_product_id !== null && row.scheduled_product_id !== undefined && Number(row.scheduled_product_id) > 0
         ? Number(row.scheduled_product_id)
         : null,
+    rotationOrderIds: safeJsonParse<unknown[]>(row.rotation_order_ids_json as string, [])
+      .map((id) => Number(id))
+      .filter((id) => Number.isFinite(id) && id > 0),
     rotationCycleUsedIds: safeJsonParse<unknown[]>(row.rotation_cycle_used_ids_json as string, [])
       .map((id) => Number(id))
       .filter((id) => Number.isFinite(id) && id > 0),
@@ -1685,7 +1784,7 @@ export function getAutomationSettings(): AutomationSettings {
 
 export function recordScheduleSlotCompletion(
   slotIndex: number,
-  pinsPerDay: 1 | 2 | 3,
+  pinsPerDay: 1 | 2 | 3 | 4 | 5,
   summary: string
 ): AutomationSettings {
   const current = getAutomationSettings();
@@ -1741,7 +1840,7 @@ export function recordScheduleSlotCompletion(
 
 export function updateAutomationSettings(patch: Partial<{
   enabled: boolean;
-  pinsPerDay: 1 | 2 | 3;
+  pinsPerDay: 1 | 2 | 3 | 4 | 5;
   scheduleTimingMode: ScheduleTimingMode;
   scheduledDate: string | null;
   scheduleDateMode: ScheduleDateMode;
@@ -1761,8 +1860,10 @@ export function updateAutomationSettings(patch: Partial<{
 }>): AutomationSettings {
   const current = getAutomationSettings();
   const nextEnabled = patch.enabled !== undefined ? patch.enabled : current.enabled;
-  const nextPinsPerDay: 1 | 2 | 3 =
-    patch.pinsPerDay === 1 ? 1 : patch.pinsPerDay === 3 ? 3 : patch.pinsPerDay === 2 ? 2 : current.pinsPerDay;
+  const nextPinsPerDay =
+    patch.pinsPerDay !== undefined
+      ? normalizePinsPerDay(patch.pinsPerDay, current.pinsPerDay)
+      : current.pinsPerDay;
   const nextTimingMode: ScheduleTimingMode =
     patch.scheduleTimingMode === 'spread_times'
       ? 'spread_times'
@@ -1981,7 +2082,8 @@ export function getDashboardSummary(): DashboardSummary {
   const cycleView = getOrderedCycleQueue(
     cycleState.activeProducts,
     cycleState.usedInCycleIds,
-    cycleState.lastRotatedProductId
+    cycleState.lastRotatedProductId,
+    cycleState.rotationOrderIds
   );
   const rotationQueue = cycleView.queue;
   const settings = getAutomationSettings();
