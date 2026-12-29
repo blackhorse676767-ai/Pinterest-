@@ -243,9 +243,10 @@ function createInMemoryDb(): AppDatabase {
               scheduler_claim_until_ms: automationSettings.scheduler_claim_until_ms,
             };
           }
-          if (/^SELECT access_token, selected_board_name FROM pinterest_auth WHERE id = 1$/i.test(sql)) {
+          if (/^SELECT access_token, (?:username, )?selected_board_name FROM pinterest_auth WHERE id = 1$/i.test(sql)) {
             return {
               access_token: pinterestAuth.access_token,
+              username: pinterestAuth.username,
               selected_board_name: pinterestAuth.selected_board_name,
             };
           }
@@ -1928,12 +1929,60 @@ export function clearScheduledRunClaim(): void {
   ).run();
 }
 
+export function getActiveSchedulerClaim(): {
+  claimKey: string | null;
+  untilMs: number;
+  active: boolean;
+  isCooldown: boolean;
+} {
+  const row = db
+    .prepare(`SELECT scheduler_claim_key, scheduler_claim_until_ms FROM automation_settings WHERE id = 1`)
+    .get() as { scheduler_claim_key?: string | null; scheduler_claim_until_ms?: number | null } | undefined;
+  const claimKey = row?.scheduler_claim_key ? String(row.scheduler_claim_key) : null;
+  const untilMs = Number(row?.scheduler_claim_until_ms ?? 0);
+  const active = Boolean(claimKey && untilMs > Date.now());
+  return {
+    claimKey,
+    untilMs,
+    active,
+    isCooldown: Boolean(active && claimKey?.endsWith(':cooldown')),
+  };
+}
+
 export function markScheduledRunDateCompleted(dateStr: string): void {
   db.prepare(
     `UPDATE automation_settings
      SET last_run_date = ?
      WHERE id = 1`
   ).run(dateStr);
+}
+
+export function cleanupDeletedProductFromAutomation(productId: number): void {
+  const id = Number(productId);
+  if (!Number.isInteger(id) || id <= 0) return;
+  const settings = getAutomationSettings();
+  const nextScheduledProductId = settings.scheduledProductId === id ? null : (settings.scheduledProductId ?? null);
+  const nextProductPinCounts = { ...(settings.productPinCounts ?? {}) };
+  delete nextProductPinCounts[String(id)];
+  const nextRotationOrderIds = (settings.rotationOrderIds ?? []).filter((pid) => pid !== id);
+  const nextCycleUsedIds = (settings.rotationCycleUsedIds ?? []).filter((pid) => pid !== id);
+  const nextLastRotatedId = settings.lastRotatedProductId === id ? null : (settings.lastRotatedProductId ?? null);
+
+  db.prepare(
+    `UPDATE automation_settings
+     SET scheduled_product_id = ?,
+         product_pin_counts_json = ?,
+         rotation_order_ids_json = ?,
+         rotation_cycle_used_ids_json = ?,
+         last_rotated_product_id = ?
+     WHERE id = 1`
+  ).run(
+    nextScheduledProductId,
+    JSON.stringify(nextProductPinCounts),
+    JSON.stringify(nextRotationOrderIds),
+    JSON.stringify(nextCycleUsedIds),
+    nextLastRotatedId
+  );
 }
 
 export function updateAutomationSettings(patch: Partial<{

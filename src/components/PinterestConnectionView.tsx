@@ -38,8 +38,7 @@ export function PinterestConnectionView({
 
   useEffect(() => {
     const handleMessage = async (event: MessageEvent) => {
-      const origin = event.origin;
-      if (origin !== window.location.origin && !origin.endsWith('.run.app') && !origin.includes('localhost')) {
+      if (event.origin !== window.location.origin) {
         return;
       }
       if (event.data?.type === 'PINTEREST_OAUTH_SUCCESS') {

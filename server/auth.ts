@@ -3,7 +3,10 @@ import type { NextFunction, Request, Response } from 'express';
 import { db, rootDb } from './db.ts';
 
 const SESSION_SECRET = process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
-const MEDIA_SECRET = crypto.randomBytes(32).toString('hex');
+const MEDIA_SECRET = crypto
+  .createHmac('sha256', SESSION_SECRET)
+  .update('bloomcraft-media-signing-v1')
+  .digest('hex');
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 const MEDIA_TTL_MS = 12 * 60 * 60 * 1000;
 

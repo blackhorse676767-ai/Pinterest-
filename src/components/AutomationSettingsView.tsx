@@ -140,6 +140,31 @@ export function AutomationSettingsView({
     setTimeout(() => setCopiedTick(false), 2000);
   };
 
+  const settingsConfigKey = useMemo(() => {
+    if (!settings) return '';
+    return JSON.stringify({
+      enabled: settings.enabled,
+      pinsPerDay: settings.pinsPerDay,
+      pinCountMode: settings.pinCountMode ?? 'uniform',
+      productPinCounts: settings.productPinCounts ?? {},
+      scheduleTimingMode: settings.scheduleTimingMode ?? 'single_batch',
+      scheduledDate: settings.scheduledDate ?? '',
+      scheduleDateMode: settings.scheduleDateMode ?? 'daily_from_date',
+      runTimeUtc: settings.runTimeUtc,
+      runTimesPkt: settings.runTimesPkt ?? [],
+      timezoneLabel: settings.timezoneLabel,
+      publishingMode: settings.publishingMode,
+      autoPublishConfirmed: settings.autoPublishConfirmed,
+      preferredImageMode: settings.preferredImageMode,
+      cloudflareModel: settings.cloudflareModel ?? '',
+      pollinationsModel: settings.pollinationsModel ?? '',
+      customImagePrompt: settings.customImagePrompt ?? '',
+      scheduledProductId: settings.scheduledProductId ?? null,
+      boardSelectionMode: settings.boardSelectionMode,
+      autoQualityCheck: settings.autoQualityCheck ?? true,
+    });
+  }, [settings]);
+
   useEffect(() => {
     if (settings) {
       setEnabled(settings.enabled);
@@ -164,7 +189,10 @@ export function AutomationSettingsView({
       setBoardSelectionMode(settings.boardSelectionMode);
       setAutoQualityCheck(settings.autoQualityCheck ?? true);
     }
-  }, [settings]);
+    // Intentionally depend only on editable config signature so background status polls
+    // never overwrite the user's unsaved form edits.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settingsConfigKey]);
 
   const worldTimeZones = useMemo(() => getWorldTimeZoneOptions(), []);
   const filteredTimeZones = useMemo(() => {
@@ -240,11 +268,18 @@ export function AutomationSettingsView({
     setFeedback(null);
     try {
       const normalizedDate = scheduledDate.trim() || null;
+      const validIds = new Set(allProducts.map((p) => String(p.id)));
+      const cleanedProductPinCounts: Record<string, 1 | 2 | 3 | 4 | 5> = {};
+      for (const [k, v] of Object.entries(productPinCounts)) {
+        if (allProducts.length === 0 || validIds.has(k)) {
+          cleanedProductPinCounts[k] = v;
+        }
+      }
       await api.updateAutomation({
         enabled,
         pinsPerDay,
         pinCountMode,
-        productPinCounts,
+        productPinCounts: cleanedProductPinCounts,
         scheduleTimingMode,
         scheduledDate: normalizedDate,
         scheduleDateMode,
@@ -880,15 +915,19 @@ export function AutomationSettingsView({
                     Use the same pin count for every product in the cycle, or set a custom pin count for specific products.
                   </p>
                 </div>
-                {pinCountMode === 'custom_per_product' && Object.keys(productPinCounts).length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setProductPinCounts({})}
-                    className="text-[11px] font-semibold text-[#C83E6B] hover:underline shrink-0"
-                  >
-                    Clear Custom ({Object.keys(productPinCounts).length})
-                  </button>
-                )}
+                {pinCountMode === 'custom_per_product' && (() => {
+                  const visibleIds = new Set(allProducts.map((p) => String(p.id)));
+                  const visibleCount = Object.keys(productPinCounts).filter((id) => visibleIds.has(id)).length;
+                  return visibleCount > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setProductPinCounts({})}
+                      className="text-[11px] font-semibold text-[#C83E6B] hover:underline shrink-0"
+                    >
+                      Clear Custom ({visibleCount})
+                    </button>
+                  ) : null;
+                })()}
               </div>
 
               <div className="flex items-center gap-1 rounded-lg bg-[#EFE6DE] p-1">

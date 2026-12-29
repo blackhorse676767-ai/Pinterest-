@@ -8,6 +8,7 @@ import { createServer as createViteServer } from 'vite';
 import {
   accountExists,
   addHistoryEntry,
+  cleanupDeletedProductFromAutomation,
   createAccount,
   db,
   DEFAULT_ACCOUNT_ID,
@@ -509,6 +510,7 @@ async function startServer() {
       return;
     }
     db.prepare(`DELETE FROM products WHERE id = ?`).run(id);
+    cleanupDeletedProductFromAutomation(id);
     res.json({ deleted: true });
   });
 

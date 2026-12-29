@@ -221,7 +221,8 @@ export function PinGeneratorView({
   }, [preselectedProductId]);
 
   useEffect(() => {
-    if (!selectedProductId && (rotationQueue[0] || products[0])) {
+    const stillExists = Boolean(selectedProductId && products.some((p) => p.id === selectedProductId));
+    if (!stillExists) {
       setSelectedProductId(rotationQueue[0]?.id ?? products[0]?.id ?? 0);
     }
   }, [products, rotationQueue, selectedProductId]);

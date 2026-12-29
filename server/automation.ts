@@ -11,6 +11,7 @@ import {
   clearScheduledRunClaim,
   computeNextScheduledAtForSettings,
   db,
+  getActiveSchedulerClaim,
   getAutomationSettings,
   getCurrentAccountId,
   getExistingPinsForProduct,
@@ -630,12 +631,13 @@ export async function runDailyAutomationCycle(
   }
 
   const isScheduledTrigger = triggerSource === 'scheduler';
-  const initialSettings = getAutomationSettings();
-  const initialTz = resolveIanaTimeZone(initialSettings.timezoneLabel);
-  const initialTodayStr = getNowPartsInZone(initialTz).dateStr;
+  const settings = getAutomationSettings();
+  const resolvedTz = resolveIanaTimeZone(settings.timezoneLabel);
+  const tzShort = getTimeZoneShortLabel(resolvedTz);
+  const todayStr = getNowPartsInZone(resolvedTz).dateStr;
   const claimKey = slotInfo
-    ? `${initialTodayStr}:slot:${slotInfo.slotIndex}`
-    : `${initialTodayStr}:batch`;
+    ? `${todayStr}:slot:${slotInfo.slotIndex}`
+    : `${todayStr}:batch`;
 
   // Acquire durable DB-level claim before generating anything so restarts,
   // overlapping polls, or external cron ticks cannot double-trigger a scheduled pin.
@@ -650,12 +652,8 @@ export async function runDailyAutomationCycle(
   }
 
   schedulerStartedAtByAccount.set(accountId, Date.now());
-  let committedFirstPin = false;
+  let committedPinCount = 0;
   try {
-    const settings = getAutomationSettings();
-    const resolvedTz = resolveIanaTimeZone(settings.timezoneLabel);
-    const tzShort = getTimeZoneShortLabel(resolvedTz);
-    const todayStr = getNowPartsInZone(resolvedTz).dateStr;
     const isSpreadSlot = Boolean(slotInfo);
     const targetPinCount: 1 | 2 | 3 | 4 | 5 = isSpreadSlot ? 1 : settings.pinsPerDay;
 
@@ -672,15 +670,15 @@ export async function runDailyAutomationCycle(
       triggerSource,
       onPinCreated: isScheduledTrigger
         ? () => {
-            if (committedFirstPin) return;
-            committedFirstPin = true;
+            committedPinCount += 1;
+            if (committedPinCount > 1) return;
             // Immediately mark today's batch/slot done as soon as Pin #1 is stored so a later
             // publish failure or server restart can never trigger a 2nd/3rd duplicate pin.
             if (slotInfo) {
               recordScheduleSlotCompletion(
                 slotInfo.slotIndex,
                 settings.pinsPerDay,
-                `Time ${slotInfo.slotIndex + 1}/${slotInfo.totalSlots} (${slotInfo.slotTimePkt} ${tzShort}): Generating/publishing pin...`
+                `Time ${slotInfo.slotIndex + 1}/${slotInfo.totalSlots} (${slotInfo.slotTimePkt} ${tzShort}): Pin saved (finishing publish if enabled).`
               );
             } else {
               markScheduledRunDateCompleted(todayStr);
@@ -763,19 +761,23 @@ export async function runDailyAutomationCycle(
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : 'Daily scheduled batch failed.';
     if (isScheduledTrigger) {
-      if (committedFirstPin) {
+      if (committedPinCount > 0) {
         clearScheduledRunClaim();
       } else {
         releaseScheduledRunClaim(claimKey, SCHEDULER_ERROR_COOLDOWN_MS);
       }
     }
+    const summaryMsg =
+      committedPinCount > 0
+        ? `Saved ${committedPinCount} ${committedPinCount === 1 ? 'pin' : 'pins'} before error: ${errMsg}`
+        : `Error: ${errMsg}`;
     db.prepare(
       `UPDATE automation_settings
        SET last_run_at = datetime('now'),
            last_run_summary = ?
        WHERE id = 1`
-    ).run(`Error: ${errMsg}`);
-    return { ran: false, summary: errMsg };
+    ).run(summaryMsg);
+    return { ran: false, summary: summaryMsg };
   } finally {
     schedulerStartedAtByAccount.delete(accountId);
   }
@@ -789,6 +791,16 @@ function evaluateScheduleDue(): ScheduleDueEvaluation {
   const settings = getAutomationSettings();
   if (!settings.enabled) {
     return { due: false, reason: 'Daily schedule is paused.' };
+  }
+
+  const claim = getActiveSchedulerClaim();
+  if (claim.active) {
+    return {
+      due: false,
+      reason: claim.isCooldown
+        ? 'Cooling down after a recent scheduled run error.'
+        : 'Scheduled run is already in progress.',
+    };
   }
 
   const resolvedTz = resolveIanaTimeZone(settings.timezoneLabel);
