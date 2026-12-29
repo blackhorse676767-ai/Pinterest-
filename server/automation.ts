@@ -26,6 +26,7 @@ import {
   recordPdfRotationAdvance,
   recordScheduleSlotCompletion,
   releaseScheduledRunClaim,
+  resolvePinCountForProduct,
   runWithAccount,
   selectNextFairProduct,
   selectRandomActiveProduct,
@@ -212,12 +213,13 @@ export async function runPinGenerationForProduct(options: {
   customImagePrompt?: string | null;
   autoPublishIfEnabled?: boolean;
   forceAutoPublish?: boolean;
+  useProductPinCountOverrides?: boolean;
   onPinCreated?: (pin: GeneratedPin) => void;
   triggerSource: 'manual' | 'scheduler';
 }): Promise<GenerationBatchResult> {
   const settings = getAutomationSettings();
   const rawCount = Number(options.count ?? settings.pinsPerDay);
-  const count = (Number.isFinite(rawCount) ? Math.max(1, Math.min(5, Math.trunc(rawCount))) : settings.pinsPerDay) as
+  const baseCount = (Number.isFinite(rawCount) ? Math.max(1, Math.min(5, Math.trunc(rawCount))) : settings.pinsPerDay) as
     | 1
     | 2
     | 3
@@ -264,6 +266,11 @@ export async function runPinGenerationForProduct(options: {
   if (!product) {
     throw new Error('No active digital PDF products available in the library. Add a product first.');
   }
+
+  const count: 1 | 2 | 3 | 4 | 5 =
+    options.useProductPinCountOverrides && settings.pinCountMode === 'custom_per_product'
+      ? resolvePinCountForProduct(settings, product.id)
+      : baseCount;
 
   const existingSignatures = getExistingPinsForProduct(product.id);
   const existingHashSet = new Set(existingSignatures.map((s) => s.contentHash));
@@ -661,6 +668,7 @@ export async function runDailyAutomationCycle(
       pollinationsModel: settings.pollinationsModel,
       customImagePrompt: settings.customImagePrompt || settings.generatorCustomImagePrompt || null,
       autoPublishIfEnabled: true,
+      useProductPinCountOverrides: !isSpreadSlot,
       triggerSource,
       onPinCreated: isScheduledTrigger
         ? () => {

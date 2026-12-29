@@ -24,6 +24,7 @@ import type {
   EtsyProduct,
   GeneratedPin,
   ImageSourceMode,
+  PinCountMode,
   PinterestBoard,
   PublishingMode,
   ScheduleDateMode,
@@ -80,6 +81,10 @@ export function AutomationSettingsView({
 
   const [enabled, setEnabled] = useState(settings?.enabled ?? false);
   const [pinsPerDay, setPinsPerDay] = useState<1 | 2 | 3 | 4 | 5>(settings?.pinsPerDay ?? 2);
+  const [pinCountMode, setPinCountMode] = useState<PinCountMode>(settings?.pinCountMode ?? 'uniform');
+  const [productPinCounts, setProductPinCounts] = useState<Record<string, 1 | 2 | 3 | 4 | 5>>(
+    settings?.productPinCounts ?? {}
+  );
   const [scheduleTimingMode, setScheduleTimingMode] = useState<ScheduleTimingMode>(
     settings?.scheduleTimingMode ?? 'single_batch'
   );
@@ -139,6 +144,8 @@ export function AutomationSettingsView({
     if (settings) {
       setEnabled(settings.enabled);
       setPinsPerDay(settings.pinsPerDay);
+      setPinCountMode(settings.pinCountMode ?? 'uniform');
+      setProductPinCounts(settings.productPinCounts ?? {});
       setScheduleTimingMode(settings.scheduleTimingMode ?? 'single_batch');
       setScheduledDate(settings.scheduledDate ?? '');
       setScheduleDateMode(settings.scheduleDateMode ?? 'daily_from_date');
@@ -236,6 +243,8 @@ export function AutomationSettingsView({
       await api.updateAutomation({
         enabled,
         pinsPerDay,
+        pinCountMode,
+        productPinCounts,
         scheduleTimingMode,
         scheduledDate: normalizedDate,
         scheduleDateMode,
@@ -860,6 +869,116 @@ export function AutomationSettingsView({
                   </button>
                 </div>
               </div>
+            </div>
+
+            {/* Pin Count Rule: Same for All vs Custom per Product */}
+            <div className="rounded-xl border border-[#EAE0D8] bg-[#FAF6F2] p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <label className="block text-xs font-semibold text-[#22181C]">Pins per Product Rule</label>
+                  <p className="text-[11px] text-[#6B5860]">
+                    Use the same pin count for every product in the cycle, or set a custom pin count for specific products.
+                  </p>
+                </div>
+                {pinCountMode === 'custom_per_product' && Object.keys(productPinCounts).length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setProductPinCounts({})}
+                    className="text-[11px] font-semibold text-[#C83E6B] hover:underline shrink-0"
+                  >
+                    Clear Custom ({Object.keys(productPinCounts).length})
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1 rounded-lg bg-[#EFE6DE] p-1">
+                <button
+                  type="button"
+                  onClick={() => setPinCountMode('uniform')}
+                  className={`flex-1 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    pinCountMode === 'uniform'
+                      ? 'bg-white text-[#22181C] shadow-xs'
+                      : 'text-[#6B5860] hover:text-[#22181C]'
+                  }`}
+                >
+                  Same for All Products ({pinsPerDay} {pinsPerDay === 1 ? 'Pin' : 'Pins'})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPinCountMode('custom_per_product')}
+                  className={`flex-1 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    pinCountMode === 'custom_per_product'
+                      ? 'bg-white text-[#22181C] shadow-xs'
+                      : 'text-[#6B5860] hover:text-[#22181C]'
+                  }`}
+                >
+                  Custom per Product
+                </button>
+              </div>
+
+              {pinCountMode === 'custom_per_product' && (
+                <div className="space-y-2.5">
+                  {scheduleTimingMode === 'spread_times' && (
+                    <div className="rounded-lg border border-[#F3D0DC] bg-[#FDF6F8] px-3 py-2 text-[11px] text-[#9D174D]">
+                      Per-product custom pin counts apply in <strong>Same Time (Batch)</strong> mode (and when clicking Run Now). In Spread Times mode, each scheduled time slot posts 1 pin.
+                    </div>
+                  )}
+                  {allProducts.length === 0 ? (
+                    <div className="rounded-lg border border-[#E5D7CE] bg-white px-3 py-2.5 text-xs text-[#6B5860]">
+                      Add products in your Product Library to assign custom pin counts.
+                    </div>
+                  ) : (
+                    <div className="max-h-64 overflow-y-auto rounded-lg border border-[#E5D7CE] bg-white divide-y divide-[#F2E9E2]">
+                      {allProducts.map((p) => {
+                        const override = productPinCounts[String(p.id)];
+                        return (
+                          <div
+                            key={p.id}
+                            className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-xs font-semibold text-[#22181C]">{p.name}</div>
+                              <div className="text-[10px] text-[#6B5860]">
+                                {p.isActive ? 'Active' : 'Paused'} · {override ? `Custom: ${override} ${override === 1 ? 'pin' : 'pins'}` : `Uses default (${pinsPerDay} ${pinsPerDay === 1 ? 'pin' : 'pins'})`}
+                              </div>
+                            </div>
+                            <select
+                              aria-label={`Pin count for ${p.name}`}
+                              value={override ? String(override) : ''}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setProductPinCounts((prev) => {
+                                  const next = { ...prev };
+                                  if (!val) {
+                                    delete next[String(p.id)];
+                                  } else {
+                                    const num = Number(val);
+                                    if (num === 1 || num === 2 || num === 3 || num === 4 || num === 5) {
+                                      next[String(p.id)] = num;
+                                    }
+                                  }
+                                  return next;
+                                });
+                              }}
+                              className="w-36 rounded-md border border-[#DFD2C8] bg-[#FCF9F6] px-2.5 py-1.5 text-xs font-medium text-[#22181C] focus:border-[#C83E6B] focus:outline-none"
+                            >
+                              <option value="">Default ({pinsPerDay} {pinsPerDay === 1 ? 'pin' : 'pins'})</option>
+                              <option value="1">1 pin</option>
+                              <option value="2">2 pins</option>
+                              <option value="3">3 pins</option>
+                              <option value="4">4 pins</option>
+                              <option value="5">5 pins</option>
+                            </select>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                  <p className="text-[11px] text-[#6B5860]">
+                    Products left on <strong>Default</strong> automatically use your global <strong>{pinsPerDay} {pinsPerDay === 1 ? 'pin' : 'pins'}</strong> setting. Click <strong>Save Schedule Settings</strong> below to apply changes.
+                  </p>
+                </div>
+              )}
             </div>
 
             <div className="rounded-xl border border-[#EAE0D8] bg-[#FAF6F2] p-3.5 space-y-2.5">

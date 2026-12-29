@@ -12,6 +12,7 @@ import type {
   HistoryEntry,
   ImageSourceMode,
   PdfPresentationFormat,
+  PinCountMode,
   PinStatus,
   PublishingMode,
   ScheduleDateMode,
@@ -161,6 +162,8 @@ function createInMemoryDb(): AppDatabase {
     universal_prompt_v5_seeded: 1,
     scheduler_claim_key: null,
     scheduler_claim_until_ms: 0,
+    pin_count_mode: 'uniform',
+    product_pin_counts_json: '{}',
   };
 
   const adminAuth: Record<string, unknown> = {
@@ -748,6 +751,8 @@ function initSqliteDb(dbFilePath: string): AppDatabase | null {
       `ALTER TABLE automation_settings ADD COLUMN universal_prompt_v5_seeded INTEGER NOT NULL DEFAULT 0`,
       `ALTER TABLE automation_settings ADD COLUMN scheduler_claim_key TEXT`,
       `ALTER TABLE automation_settings ADD COLUMN scheduler_claim_until_ms INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE automation_settings ADD COLUMN pin_count_mode TEXT NOT NULL DEFAULT 'uniform'`,
+      `ALTER TABLE automation_settings ADD COLUMN product_pin_counts_json TEXT NOT NULL DEFAULT '{}'`,
       `ALTER TABLE oauth_states ADD COLUMN account_id TEXT NOT NULL DEFAULT 'default'`,
     ];
 
@@ -1508,6 +1513,33 @@ export function normalizePinsPerDay(raw: unknown, fallback: 1 | 2 | 3 | 4 | 5 = 
   return fallback;
 }
 
+export function normalizeProductPinCounts(raw: unknown): Record<string, 1 | 2 | 3 | 4 | 5> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, 1 | 2 | 3 | 4 | 5> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const id = Number(k);
+    if (!Number.isInteger(id) || id <= 0) continue;
+    const count = Number(v);
+    if (count === 1 || count === 2 || count === 3 || count === 4 || count === 5) {
+      out[String(id)] = count;
+    }
+  }
+  return out;
+}
+
+export function resolvePinCountForProduct(
+  settings: Pick<AutomationSettings, 'pinsPerDay' | 'pinCountMode' | 'productPinCounts'>,
+  productId: number | null | undefined
+): 1 | 2 | 3 | 4 | 5 {
+  if (settings.pinCountMode === 'custom_per_product' && productId && productId > 0) {
+    const override = settings.productPinCounts?.[String(productId)];
+    if (override === 1 || override === 2 || override === 3 || override === 4 || override === 5) {
+      return override;
+    }
+  }
+  return settings.pinsPerDay;
+}
+
 export function normalizeRunTimesPkt(raw?: unknown): string[] {
   const arr = Array.isArray(raw) ? raw : [];
   return [0, 1, 2, 3, 4].map((idx) => {
@@ -1692,6 +1724,11 @@ export function getAutomationSettings(): AutomationSettings {
   const row = db.prepare(`SELECT * FROM automation_settings WHERE id = 1`).get() as Record<string, unknown>;
   const enabled = Boolean(row.enabled);
   const pinsPerDay = normalizePinsPerDay(row.pins_per_day, 2);
+  const pinCountMode: PinCountMode =
+    String(row.pin_count_mode || '') === 'custom_per_product' ? 'custom_per_product' : 'uniform';
+  const productPinCounts = normalizeProductPinCounts(
+    safeJsonParse<Record<string, unknown>>(row.product_pin_counts_json as string, {})
+  );
   const runTimeUtc = String(row.run_time_utc || '19:00');
   const timezoneLabel = resolveIanaTimeZone(row.timezone_label ? String(row.timezone_label) : DEFAULT_TIMEZONE);
   const scheduleTimingMode: ScheduleTimingMode =
@@ -1739,6 +1776,8 @@ export function getAutomationSettings(): AutomationSettings {
   return {
     enabled,
     pinsPerDay,
+    pinCountMode,
+    productPinCounts,
     scheduleTimingMode,
     scheduledDate,
     scheduleDateMode,
@@ -1900,6 +1939,8 @@ export function markScheduledRunDateCompleted(dateStr: string): void {
 export function updateAutomationSettings(patch: Partial<{
   enabled: boolean;
   pinsPerDay: 1 | 2 | 3 | 4 | 5;
+  pinCountMode: PinCountMode;
+  productPinCounts: Record<string, 1 | 2 | 3 | 4 | 5>;
   scheduleTimingMode: ScheduleTimingMode;
   scheduledDate: string | null;
   scheduleDateMode: ScheduleDateMode;
@@ -1923,6 +1964,16 @@ export function updateAutomationSettings(patch: Partial<{
     patch.pinsPerDay !== undefined
       ? normalizePinsPerDay(patch.pinsPerDay, current.pinsPerDay)
       : current.pinsPerDay;
+  const nextPinCountMode: PinCountMode =
+    patch.pinCountMode === 'custom_per_product'
+      ? 'custom_per_product'
+      : patch.pinCountMode === 'uniform'
+      ? 'uniform'
+      : current.pinCountMode ?? 'uniform';
+  const nextProductPinCounts =
+    patch.productPinCounts !== undefined
+      ? normalizeProductPinCounts(patch.productPinCounts)
+      : normalizeProductPinCounts(current.productPinCounts ?? {});
   const nextTimingMode: ScheduleTimingMode =
     patch.scheduleTimingMode === 'spread_times'
       ? 'spread_times'
@@ -2117,6 +2168,8 @@ export function updateAutomationSettings(patch: Partial<{
     `UPDATE automation_settings
      SET enabled = ?,
          pins_per_day = ?,
+         pin_count_mode = ?,
+         product_pin_counts_json = ?,
          schedule_timing_mode = ?,
          scheduled_date = ?,
          schedule_date_mode = ?,
@@ -2140,6 +2193,8 @@ export function updateAutomationSettings(patch: Partial<{
   ).run(
     nextEnabled ? 1 : 0,
     nextPinsPerDay,
+    nextPinCountMode,
+    JSON.stringify(nextProductPinCounts),
     nextTimingMode,
     nextScheduledDate,
     nextDateMode,

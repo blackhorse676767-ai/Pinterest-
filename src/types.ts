@@ -83,6 +83,7 @@ export type PublishingMode = 'manual' | 'auto';
 export type BoardSelectionMode = 'smart' | 'product_then_default' | 'default_only';
 export type ScheduleTimingMode = 'single_batch' | 'spread_times';
 export type ScheduleDateMode = 'daily_from_date' | 'single_date';
+export type PinCountMode = 'uniform' | 'custom_per_product';
 
 export interface AuthStatus {
   authenticated: boolean;
@@ -101,6 +102,8 @@ export interface PinQualityReport {
 export interface AutomationSettings {
   enabled: boolean;
   pinsPerDay: 1 | 2 | 3 | 4 | 5;
+  pinCountMode?: PinCountMode;
+  productPinCounts?: Record<string, 1 | 2 | 3 | 4 | 5>;
   scheduleTimingMode?: ScheduleTimingMode;
   scheduledDate?: string | null; // Optional YYYY-MM-DD in PKT
   scheduleDateMode?: ScheduleDateMode;

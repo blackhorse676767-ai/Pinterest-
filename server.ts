@@ -76,6 +76,7 @@ import type {
   BoardSelectionMode,
   ImageSourceMode,
   PdfPresentationFormat,
+  PinCountMode,
   PinStatus,
   PinterestWorkspaceAccount,
   ScheduleDateMode,
@@ -1075,6 +1076,8 @@ async function startServer() {
     const body = req.body as Partial<{
       enabled: boolean;
       pinsPerDay: 1 | 2 | 3 | 4 | 5;
+      pinCountMode: PinCountMode;
+      productPinCounts: Record<string, 1 | 2 | 3 | 4 | 5>;
       scheduleTimingMode: ScheduleTimingMode;
       scheduledDate: string | null;
       scheduleDateMode: ScheduleDateMode;
