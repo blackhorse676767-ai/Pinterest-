@@ -159,6 +159,8 @@ function createInMemoryDb(): AppDatabase {
     universal_prompt_v3_seeded: 1,
     universal_prompt_v4_seeded: 1,
     universal_prompt_v5_seeded: 1,
+    scheduler_claim_key: null,
+    scheduler_claim_until_ms: 0,
   };
 
   const adminAuth: Record<string, unknown> = {
@@ -231,6 +233,12 @@ function createInMemoryDb(): AppDatabase {
           }
           if (/^SELECT \* FROM automation_settings WHERE id = 1$/i.test(sql)) {
             return { ...automationSettings };
+          }
+          if (/^SELECT scheduler_claim_key, scheduler_claim_until_ms FROM automation_settings WHERE id = 1$/i.test(sql)) {
+            return {
+              scheduler_claim_key: automationSettings.scheduler_claim_key,
+              scheduler_claim_until_ms: automationSettings.scheduler_claim_until_ms,
+            };
           }
           if (/^SELECT access_token, selected_board_name FROM pinterest_auth WHERE id = 1$/i.test(sql)) {
             return {
@@ -738,6 +746,8 @@ function initSqliteDb(dbFilePath: string): AppDatabase | null {
       `ALTER TABLE automation_settings ADD COLUMN universal_prompt_v3_seeded INTEGER NOT NULL DEFAULT 0`,
       `ALTER TABLE automation_settings ADD COLUMN universal_prompt_v4_seeded INTEGER NOT NULL DEFAULT 0`,
       `ALTER TABLE automation_settings ADD COLUMN universal_prompt_v5_seeded INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE automation_settings ADD COLUMN scheduler_claim_key TEXT`,
+      `ALTER TABLE automation_settings ADD COLUMN scheduler_claim_until_ms INTEGER NOT NULL DEFAULT 0`,
       `ALTER TABLE oauth_states ADD COLUMN account_id TEXT NOT NULL DEFAULT 'default'`,
     ];
 
@@ -1829,6 +1839,64 @@ export function recordScheduleSlotCompletion(
   return getAutomationSettings();
 }
 
+export function tryClaimScheduledRun(claimKey: string, leaseMs: number): boolean {
+  const claimTx = db.transaction(() => {
+    const now = Date.now();
+    const row = db
+      .prepare(`SELECT scheduler_claim_key, scheduler_claim_until_ms FROM automation_settings WHERE id = 1`)
+      .get() as { scheduler_claim_key?: string | null; scheduler_claim_until_ms?: number | null } | undefined;
+    const activeKey = row?.scheduler_claim_key ? String(row.scheduler_claim_key) : null;
+    const activeUntil = Number(row?.scheduler_claim_until_ms ?? 0);
+
+    // Block concurrent duplicate runs OR retries during active cooldown for the same day/slot
+    if (activeUntil > now && (activeKey === claimKey || activeKey === `${claimKey}:cooldown`)) {
+      return false;
+    }
+    // Also block overlapping scheduled runs across slots for the same account while lease is active
+    if (activeUntil > now && activeKey && !activeKey.endsWith(':cooldown')) {
+      return false;
+    }
+
+    db.prepare(
+      `UPDATE automation_settings
+       SET scheduler_claim_key = ?,
+           scheduler_claim_until_ms = ?
+       WHERE id = 1`
+    ).run(claimKey, now + leaseMs);
+    return true;
+  });
+
+  return Boolean(claimTx());
+}
+
+export function releaseScheduledRunClaim(claimKey: string, retryCooldownMs = 0): void {
+  const nextUntil = retryCooldownMs > 0 ? Date.now() + retryCooldownMs : 0;
+  const nextKey = retryCooldownMs > 0 ? `${claimKey}:cooldown` : null;
+  db.prepare(
+    `UPDATE automation_settings
+     SET scheduler_claim_key = ?,
+         scheduler_claim_until_ms = ?
+     WHERE id = 1`
+  ).run(nextKey, nextUntil);
+}
+
+export function clearScheduledRunClaim(): void {
+  db.prepare(
+    `UPDATE automation_settings
+     SET scheduler_claim_key = NULL,
+         scheduler_claim_until_ms = 0
+     WHERE id = 1`
+  ).run();
+}
+
+export function markScheduledRunDateCompleted(dateStr: string): void {
+  db.prepare(
+    `UPDATE automation_settings
+     SET last_run_date = ?
+     WHERE id = 1`
+  ).run(dateStr);
+}
+
 export function updateAutomationSettings(patch: Partial<{
   enabled: boolean;
   pinsPerDay: 1 | 2 | 3 | 4 | 5;
@@ -1942,54 +2010,93 @@ export function updateAutomationSettings(patch: Partial<{
 
   const tzChanged = patch.timezoneLabel !== undefined && nextTz !== resolveIanaTimeZone(current.timezoneLabel);
   const zoneNow = getNowPartsInZone(nextTz);
+  const prevRunTimes = normalizeRunTimesPkt(current.runTimesPkt);
+  const runTimeChanged =
+    patch.runTimeUtc !== undefined &&
+    /^\d{2}:\d{2}$/.test(patch.runTimeUtc) &&
+    patch.runTimeUtc !== current.runTimeUtc;
+  const runTimesChanged =
+    patch.runTimesPkt !== undefined &&
+    nextRunTimesPkt.some((t, idx) => t !== prevRunTimes[idx]);
+  const timingModeChanged =
+    patch.scheduleTimingMode !== undefined &&
+    nextTimingMode !== (current.scheduleTimingMode ?? 'single_batch');
+  const pinsPerDayIncreased = nextPinsPerDay > current.pinsPerDay;
+  const scheduledDateChanged =
+    patch.scheduledDate !== undefined &&
+    nextScheduledDate !== (current.scheduledDate ?? null);
+  const scheduleDateModeChanged =
+    patch.scheduleDateMode !== undefined &&
+    nextDateMode !== (current.scheduleDateMode ?? 'daily_from_date');
+  const enabledTurnedOn = patch.enabled === true && !current.enabled;
+
   let nextCompletedSlots = (current.todayCompletedSlots ?? []).filter((idx) => idx < nextPinsPerDay);
-
-  const timingEdited =
-    patch.scheduleTimingMode !== undefined ||
-    patch.runTimesPkt !== undefined ||
-    patch.pinsPerDay !== undefined ||
-    patch.scheduledDate !== undefined ||
-    patch.scheduleDateMode !== undefined ||
-    tzChanged ||
-    (patch.enabled === true && !current.enabled);
-
-  const singleBatchTimeEdited =
-    patch.runTimeUtc !== undefined ||
-    patch.scheduleTimingMode !== undefined ||
-    patch.scheduledDate !== undefined ||
-    patch.scheduleDateMode !== undefined ||
-    tzChanged ||
-    (patch.enabled === true && !current.enabled);
-
   let nextLastRunDate = current.lastRunDate;
+
   if (nextScheduledDate && nextScheduledDate > zoneNow.dateStr) {
     nextCompletedSlots = [];
     if (nextLastRunDate === zoneNow.dateStr) {
       nextLastRunDate = null;
     }
-  } else if (nextTimingMode === 'spread_times' && timingEdited) {
-    const kept = new Set<number>(
-      patch.runTimesPkt !== undefined || patch.scheduleTimingMode === 'spread_times' || tzChanged
-        ? []
-        : nextCompletedSlots
-    );
-    nextRunTimesPkt.slice(0, nextPinsPerDay).forEach((timeStr, idx) => {
-      const [hStr, mStr] = timeStr.split(':');
-      const slotMinutes = Number(hStr) * 60 + Number(mStr);
-      if (Number.isFinite(slotMinutes) && slotMinutes < zoneNow.totalMinutes - 10) {
-        kept.add(idx);
+  } else if (nextTimingMode === 'spread_times') {
+    const anySlotScheduleChanged =
+      runTimesChanged ||
+      timingModeChanged ||
+      pinsPerDayIncreased ||
+      scheduledDateChanged ||
+      scheduleDateModeChanged ||
+      tzChanged;
+
+    if (anySlotScheduleChanged) {
+      const kept = new Set<number>(nextCompletedSlots);
+      nextRunTimesPkt.slice(0, nextPinsPerDay).forEach((timeStr, idx) => {
+        const [hStr, mStr] = timeStr.split(':');
+        const slotMinutes = Number(hStr) * 60 + Number(mStr);
+        const slotTimeChanged = timeStr !== prevRunTimes[idx];
+        if (!Number.isFinite(slotMinutes)) return;
+
+        // Only re-open a slot if its specific time changed to a future time today
+        if (slotTimeChanged && slotMinutes > zoneNow.totalMinutes) {
+          kept.delete(idx);
+        } else if (timingModeChanged || tzChanged) {
+          // When switching into spread_times, mark already-past slots done only if they aren't future
+          if (slotMinutes < zoneNow.totalMinutes - 10) {
+            kept.add(idx);
+          }
+        }
+      });
+      nextCompletedSlots = Array.from(kept).sort((a, b) => a - b);
+      if (
+        (pinsPerDayIncreased || runTimesChanged || scheduledDateChanged || tzChanged) &&
+        nextCompletedSlots.length < nextPinsPerDay &&
+        nextLastRunDate === zoneNow.dateStr
+      ) {
+        nextLastRunDate = null;
       }
-    });
-    nextCompletedSlots = Array.from(kept).sort((a, b) => a - b);
-    if (nextCompletedSlots.length < nextPinsPerDay && nextLastRunDate === zoneNow.dateStr) {
-      nextLastRunDate = null;
     }
-  } else if (nextTimingMode === 'single_batch' && singleBatchTimeEdited) {
-    const [targetHStr, targetMStr] = nextRunTime.split(':');
-    const targetMinutes = Number(targetHStr) * 60 + Number(targetMStr);
-    if (Number.isFinite(targetMinutes) && targetMinutes >= zoneNow.totalMinutes - 10) {
-      nextLastRunDate = null;
-      nextCompletedSlots = [];
+  } else if (nextTimingMode === 'single_batch') {
+    const singleBatchScheduleChanged =
+      runTimeChanged ||
+      timingModeChanged ||
+      scheduledDateChanged ||
+      scheduleDateModeChanged ||
+      tzChanged ||
+      enabledTurnedOn;
+
+    if (singleBatchScheduleChanged) {
+      const [targetHStr, targetMStr] = nextRunTime.split(':');
+      const targetMinutes = Number(targetHStr) * 60 + Number(targetMStr);
+      // Only clear today's completion flag if the user actually moved the scheduled time
+      // strictly into the future today (or switched to a different date/timezone).
+      // Saving settings with an unchanged time must NEVER wipe today's run and cause duplicates!
+      if (
+        Number.isFinite(targetMinutes) &&
+        targetMinutes > zoneNow.totalMinutes &&
+        (runTimeChanged || scheduledDateChanged || tzChanged || timingModeChanged)
+      ) {
+        nextLastRunDate = null;
+        nextCompletedSlots = [];
+      }
     }
   }
 

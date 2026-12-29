@@ -8,6 +8,7 @@ import {
 } from '../src/timezones.ts';
 import {
   addHistoryEntry,
+  clearScheduledRunClaim,
   computeNextScheduledAtForSettings,
   db,
   getAutomationSettings,
@@ -20,12 +21,15 @@ import {
   listAllExistingPinTitles,
   listHistory,
   markProductPromoted,
+  markScheduledRunDateCompleted,
   normalizeContentHash,
   recordPdfRotationAdvance,
   recordScheduleSlotCompletion,
+  releaseScheduledRunClaim,
   runWithAccount,
   selectNextFairProduct,
   selectRandomActiveProduct,
+  tryClaimScheduledRun,
 } from './db.ts';
 import {
   areTitlesNearDuplicate,
@@ -208,10 +212,17 @@ export async function runPinGenerationForProduct(options: {
   customImagePrompt?: string | null;
   autoPublishIfEnabled?: boolean;
   forceAutoPublish?: boolean;
+  onPinCreated?: (pin: GeneratedPin) => void;
   triggerSource: 'manual' | 'scheduler';
 }): Promise<GenerationBatchResult> {
   const settings = getAutomationSettings();
-  const count = options.count ?? settings.pinsPerDay;
+  const rawCount = Number(options.count ?? settings.pinsPerDay);
+  const count = (Number.isFinite(rawCount) ? Math.max(1, Math.min(5, Math.trunc(rawCount))) : settings.pinsPerDay) as
+    | 1
+    | 2
+    | 3
+    | 4
+    | 5;
   const imageMode = options.imageMode ?? settings.preferredImageMode;
   const resolvedCloudflareModel = options.cloudflareModel ?? settings.cloudflareModel ?? '';
   const resolvedPollinationsModel = options.pollinationsModel ?? settings.pollinationsModel ?? '';
@@ -373,8 +384,10 @@ export async function runPinGenerationForProduct(options: {
     });
   }
 
-  for (let i = 0; i < analysis.concepts.length; i++) {
-    const concept = analysis.concepts[i];
+  const conceptsToGenerate = analysis.concepts.slice(0, count);
+  for (let i = 0; i < conceptsToGenerate.length; i++) {
+    if (createdPins.length >= count) break;
+    const concept = conceptsToGenerate[i];
     const plan = conceptPlans[i] ?? conceptPlans[0];
     const rawCandidate =
       stripPinNumberingSuffix(concept.seoTitle) ||
@@ -473,6 +486,13 @@ export async function runPinGenerationForProduct(options: {
     const newPinId = Number(insertResult.lastInsertRowid);
     const savedPin = getPinById(newPinId);
     if (savedPin) {
+      if (options.onPinCreated) {
+        try {
+          options.onPinCreated(savedPin);
+        } catch (cbErr) {
+          console.warn('[automation] onPinCreated callback error:', cbErr instanceof Error ? cbErr.message : cbErr);
+        }
+      }
       if (imageOutcome.fellBackToEditorial) {
         warnings.push(
           `Pin #${savedPin.id}: AI render failed visual inspection and was rebuilt cleanly using Editorial Composite.`
@@ -580,7 +600,8 @@ export async function runPinGenerationForProduct(options: {
   };
 }
 
-const SCHEDULER_LOCK_TIMEOUT_MS = 6 * 60_000;
+const SCHEDULER_LOCK_TIMEOUT_MS = 15 * 60_000;
+const SCHEDULER_ERROR_COOLDOWN_MS = 5 * 60_000;
 const schedulerStartedAtByAccount = new Map<string, number>();
 
 function isSchedulerLocked(accountId = getCurrentAccountId()): boolean {
@@ -601,27 +622,65 @@ export async function runDailyAutomationCycle(
     return { ran: false, summary: 'Scheduled batch is already running for this account.' };
   }
 
+  const isScheduledTrigger = triggerSource === 'scheduler';
+  const initialSettings = getAutomationSettings();
+  const initialTz = resolveIanaTimeZone(initialSettings.timezoneLabel);
+  const initialTodayStr = getNowPartsInZone(initialTz).dateStr;
+  const claimKey = slotInfo
+    ? `${initialTodayStr}:slot:${slotInfo.slotIndex}`
+    : `${initialTodayStr}:batch`;
+
+  // Acquire durable DB-level claim before generating anything so restarts,
+  // overlapping polls, or external cron ticks cannot double-trigger a scheduled pin.
+  if (isScheduledTrigger) {
+    const dueCheck = evaluateScheduleDue();
+    if (!dueCheck.due) {
+      return { ran: false, summary: dueCheck.reason };
+    }
+    if (!tryClaimScheduledRun(claimKey, SCHEDULER_LOCK_TIMEOUT_MS)) {
+      return { ran: false, summary: 'Scheduled run is already claimed or cooling down after a recent error.' };
+    }
+  }
+
   schedulerStartedAtByAccount.set(accountId, Date.now());
+  let committedFirstPin = false;
   try {
     const settings = getAutomationSettings();
     const resolvedTz = resolveIanaTimeZone(settings.timezoneLabel);
     const tzShort = getTimeZoneShortLabel(resolvedTz);
     const todayStr = getNowPartsInZone(resolvedTz).dateStr;
     const isSpreadSlot = Boolean(slotInfo);
+    const targetPinCount: 1 | 2 | 3 | 4 | 5 = isSpreadSlot ? 1 : settings.pinsPerDay;
 
     const result = await runPinGenerationForProduct({
       productId: settings.scheduledProductId ?? null,
       selectionMode: settings.scheduledProductId ? 'specific' : 'fair_rotation',
-      count: isSpreadSlot ? 1 : settings.pinsPerDay,
+      count: targetPinCount,
       imageMode: settings.preferredImageMode,
       cloudflareModel: settings.cloudflareModel,
       pollinationsModel: settings.pollinationsModel,
       customImagePrompt: settings.customImagePrompt || settings.generatorCustomImagePrompt || null,
       autoPublishIfEnabled: true,
       triggerSource,
+      onPinCreated: isScheduledTrigger
+        ? () => {
+            if (committedFirstPin) return;
+            committedFirstPin = true;
+            // Immediately mark today's batch/slot done as soon as Pin #1 is stored so a later
+            // publish failure or server restart can never trigger a 2nd/3rd duplicate pin.
+            if (slotInfo) {
+              recordScheduleSlotCompletion(
+                slotInfo.slotIndex,
+                settings.pinsPerDay,
+                `Time ${slotInfo.slotIndex + 1}/${slotInfo.totalSlots} (${slotInfo.slotTimePkt} ${tzShort}): Generating/publishing pin...`
+              );
+            } else {
+              markScheduledRunDateCompleted(todayStr);
+            }
+          }
+        : undefined,
     });
 
-    const isScheduledTrigger = triggerSource === 'scheduler';
     const isSingleDateDone =
       isScheduledTrigger &&
       !slotInfo &&
@@ -639,7 +698,7 @@ export async function runDailyAutomationCycle(
       ? `Time ${slotInfo.slotIndex + 1}/${slotInfo.totalSlots} (${slotInfo.slotTimePkt} ${tzShort}): Generated 1 pin for "${result.product.name}" (${
           result.publishedCount > 0 ? 'published via schedule' : 'awaiting approval'
         }${boardSuffix})${titlesSnippet}.${warningsSnippet}`
-      : `Generated ${result.pins.length} pins for "${result.product.name}" (${
+      : `Generated ${result.pins.length} ${result.pins.length === 1 ? 'pin' : 'pins'} for "${result.product.name}" (${
           result.publishedCount > 0
             ? `${result.publishedCount} published via ${isScheduledTrigger ? 'schedule' : 'manual batch'}`
             : 'awaiting approval'
@@ -677,12 +736,16 @@ export async function runDailyAutomationCycle(
       ).run(nextEnabled ? 1 : 0, effectiveLastRunDate, summary, nextAt);
     }
 
+    if (isScheduledTrigger) {
+      clearScheduledRunClaim();
+    }
+
     addHistoryEntry({
       productId: result.product.id,
       productName: result.product.name,
       designConcept: slotInfo
         ? `Scheduled Slot ${slotInfo.slotIndex + 1}/${slotInfo.totalSlots}`
-        : `${result.pins.length} Daily Pins`,
+        : `${result.pins.length} Daily ${result.pins.length === 1 ? 'Pin' : 'Pins'}`,
       seoTitle: pinTitles.join(' · ') || summary,
       eventType: 'scheduler_run',
       details: `${isScheduledTrigger ? 'Scheduled daily run' : 'Manual batch run'}: ${summary}`,
@@ -691,6 +754,13 @@ export async function runDailyAutomationCycle(
     return { ran: true, summary, result };
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : 'Daily scheduled batch failed.';
+    if (isScheduledTrigger) {
+      if (committedFirstPin) {
+        clearScheduledRunClaim();
+      } else {
+        releaseScheduledRunClaim(claimKey, SCHEDULER_ERROR_COOLDOWN_MS);
+      }
+    }
     db.prepare(
       `UPDATE automation_settings
        SET last_run_at = datetime('now'),
